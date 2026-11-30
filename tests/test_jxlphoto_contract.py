@@ -33,6 +33,10 @@ tifffile = pytest.importorskip("tifffile")
 # lossy (1.0), a scan and an 8-bit TIFF lossless (0)
 PROFILE = {"distance": 1.0, "scan_distance": 0, "eight_bit_distance": 0}
 DEVELOPED = "NX Studio 1.9 W"           # a Software tag of a developer, not of a scanner
+CAPTURE_ONE = "Capture One 23 Windows"  # jxl-photo's THUMBNAIL_DROP_SOFTWARE names "Capture One"
+CAPTURE_THUMB = (120, 160)              # the preview page: height, width
+# the real profile of a Capture One TIFF export: distance 0.05, scan and 8-bit lossless
+PROFILE_CAPTURE_ONE = {"distance": 0.05, "scan_distance": 0, "eight_bit_distance": 0}
 TIMEOUT_S = 600
 
 
@@ -61,7 +65,13 @@ def _tiffs(folder):
         writer.write(_image(64, 96, 16, 4), photometric="rgb", software=DEVELOPED)
         writer.write(_image(16, 24, 8, 5), photometric="rgb", subfiletype=1)
     made["multi"] = path
-    path = folder / "corrupt.tif"           # a TIFF header, then nothing that makes sense
+    path = folder / "capture1.tif"          # a Capture One export: the main image + its tiny
+    with tifffile.TiffWriter(path) as writer:  # 8-bit preview (SubfileType 1) that jxl-photo
+        writer.write(_image(64, 96, 16, 6), photometric="rgb", software=CAPTURE_ONE)  # leaves out
+        writer.write(_image(CAPTURE_THUMB[0], CAPTURE_THUMB[1], 8, 7), photometric="rgb",
+                     subfiletype=1, software=CAPTURE_ONE)
+    made["capture1"] = path
+    path = folder / "corrupt.tif"         # a TIFF header, then nothing that makes sense
     path.write_bytes(b"II*\x00" + bytes(range(256)) * 8)
     made["corrupt"] = path
     return made
@@ -111,13 +121,14 @@ def check(tmp_path_factory):
             out = root / f"enc_{name}"
             out.mkdir()
             log_dir = root / f"enc_log_{name}"          # this call's log, as a backup gives it
+            profile = PROFILE_CAPTURE_ONE if name == "capture1" else PROFILE
             run = sb._run_jxlphoto(JXLPHOTO, sb._jxlphoto_encode_args(str(tiff), str(out),
-                                                                     PROFILE), TIMEOUT_S,
+                                                                     profile), TIMEOUT_S,
                                    str(log_dir))
             jxl = sorted(path.name for path in out.iterdir() if path.suffix.casefold() == ".jxl")
             encoded[name] = SimpleNamespace(run=run, out=out, jxl=jxl, log_dir=log_dir)
         decoded = {}
-        for name in ("photo16", "scan16", "photo8", "multi"):
+        for name in ("photo16", "scan16", "photo8", "multi", "capture1"):
             source = encoded[name].out
             folder = root / f"dec_in_{name}"
             shutil.copytree(source, folder)
@@ -305,7 +316,7 @@ def test_jp9_a_failure_never_claims_the_tiff(check):
 
 # ---- the decoder ---------------------------------------------------------------------------
 def test_jp10_the_decode_gives_one_tiff_with_its_pages(check):
-    for name in ("photo16", "scan16", "photo8", "multi"):
+    for name in ("photo16", "scan16", "photo8", "multi"):   # capture1 has its own test below
         result = check.decoded[name]
         assert result.run.returncode == 0, (f"JP-10: {name}: exit {result.run.returncode}: "
                                             f"{_tail(result.run)}")
@@ -316,6 +327,34 @@ def test_jp10_the_decode_gives_one_tiff_with_its_pages(check):
             assert (page_a.dtype, page_a.shape) == (page_b.dtype, page_b.shape), (
                 f"JP-10: {name} page {index}: {page_a.dtype}{page_a.shape} -> "
                 f"{page_b.dtype}{page_b.shape}")
+
+
+def test_jp10_a_capture_one_preview_page_is_left_out_and_may_come_back(check):
+    """The reduced page of a Capture One export is left out of the JXL by the
+    encoder (THUMBNAIL_DROP_SOFTWARE). Before jxl-photo 2.31.1-dev9 the decode
+    gives the TIFF back one page short; from dev9 on it makes that page again
+    from the main image (same size and role, not the same bytes). Both are
+    accepted here; PB-4 will require the second once the minimum has it."""
+    name = "capture1"
+    encoded, result = check.encoded[name], check.decoded[name]
+    assert encoded.run.returncode == 0, f"JP-2: {name}: exit {encoded.run.returncode}: {_tail(encoded.run)}"
+    assert len(encoded.jxl) == 1, f"JP-3: {name}: {encoded.jxl}"   # one JXL: the preview has none
+    assert result.run.returncode == 0, f"JP-10: {name}: exit {result.run.returncode}: {_tail(result.run)}"
+    assert len(result.made) == 1, f"JP-10: {name}: {[path.name for path in result.made]}"
+    assert _stat(check.tiffs[name]) == check.before[name], f"JP-8: {name} changed"
+    original, back = _pages(check.tiffs[name]), _pages(result.made[0])
+    assert (back[0].dtype, back[0].shape) == (original[0].dtype, original[0].shape), (
+        f"JP-10: {name} main page: {original[0].dtype}{original[0].shape} -> "
+        f"{back[0].dtype}{back[0].shape}")
+    assert len(back) in (1, 2), f"JP-10: {name}: 2 pages -> {len(back)} (1 before dev9, 2 after)"
+    if len(back) == 2:
+        assert (back[1].dtype, back[1].shape[:2]) == (numpy.dtype("uint8"), CAPTURE_THUMB), (
+            f"JP-10: {name}: the page made again is {back[1].dtype}{back[1].shape}, "
+            f"not 8-bit {CAPTURE_THUMB}")
+        with tifffile.TiffFile(result.made[0]) as tif:
+            tag = tif.pages[1].tags.get(254)             # NewSubfileType
+            assert tag is not None and int(tag.value) == 1, (
+                f"JP-10: {name}: the page made again is not SubfileType 1 (reduced)")
 
 
 def test_jp11_the_decode_leaves_its_input_alone(check):

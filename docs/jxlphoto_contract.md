@@ -53,6 +53,7 @@ jxl-photo's git tags (`set PHOTOBACKUP_JXLPHOTO=...`, below):
 | **v2.31.0-rc4** | **24 of 24** (2026-11-22) | refuses a temp folder of 261 characters or more (JP-24); a tool's error text in one line, the whole cause (jxl-photo #688) |
 | v2.31.0-rc5 to rc8 | 24 of 24 each (run by jxl-photo, 2026-11-22/23); JP-1 refuses them since v0.14.0-rc8 | rc5 wrote the wrong orientation into the pages after the first (#713, fixed in rc6) |
 | **v2.31.0** | **24 of 24** (2026-11-23) | the release, the code of rc8: the minimum since photo-backup v0.14.0-rc8 |
+| v2.31.1-dev4 to dev8 (development versions) | no item changes | the fixes of those versions close edge cases of refusals and exit codes of runs with a delete, staging, overwrite or adopt, which photo-backup's command lines do not use; JP-1 accepts them while the minimum is 2.31.0 (each is newer than 2.31.0, older than 2.31.1) |
 | `jxl-photo.exe` 2.29.0_beta1 | 16 of 17 | the exe had its backends by name before the script did; JP-1 refused it (one minimum for both) |
 
 (JP-15 to JP-17 were added with photo-backup v0.14.0-rc3 and measured the same
@@ -173,12 +174,19 @@ changing the encoder.
   2.24.0), `--verify-roundtrip` (the page check of JP-20 since 2.31.0-rc1).
 - **If it breaks:** every TIFF is `CONVERT FAILED ... (JP-2)` and copied as it
   is.
+- **A TIFF it cannot read:** since jxl-photo 2.31.1-dev11 it exits non-zero with an
+  `ERROR` line (`CONVERT FAILED ... jxl-photo stopped with exit N (JP-2): <the
+  line>`); before, exit 0 and no JXL (`jxl-photo wrote no JXL (JP-3)`). Both fail
+  the file closed (JP-9).
 
 ### JP-3 — One JXL per page, in that folder
 
 - **Rule:** a TIFF of N pages gives N files ending in `.jxl` in the given
   folder, and no other `*.jxl` there. Page 0 is named `<TIFF stem>.jxl`; the
-  others may have any name (today `<stem>_page<N>.jxl`).
+  others may have any name (today `<stem>_page<N>.jxl`). A reduced preview page
+  that jxl-photo leaves out on purpose (a Capture One export's) has no JXL, so
+  "N pages" counts the pages it keeps; the decode of JP-10 makes that page again
+  since jxl-photo 2.31.1-dev9.
 - **photo-backup:** `_convert_one` takes every `*.jxl` of the folder;
   `_place_group` names each `X.jxl` → `X<the TIFF's extension>.jxl` in the
   backup (`photo.tif.jxl`), and the restore names them back before decoding.
@@ -268,6 +276,11 @@ changing the encoder.
 - **If it breaks:** a bad JXL could replace the TIFF copy in the backup — the
   one silent loss this page guards against. Only the contract test sees it (a
   corrupt TIFF).
+- **jxl-photo, by version:** a TIFF that cannot be read ends with a non-zero exit
+  and an `ERROR` line since jxl-photo 2.31.1-dev11; before that it ended with
+  exit 0 and no JXL (`jxl-photo wrote no JXL (JP-3)`). The test accepts both
+  (`returncode != 0 or not claims`). photo-backup shows the new line in
+  `CONVERT FAILED` (JP-2).
 
 ### JP-10 — The decode command
 
@@ -283,6 +296,12 @@ changing the encoder.
   order, each with its own bit depth and size, the original ICC profile, and
   no preview page of its own; a lossless JXL gives back the same pixels.
   The arguments are `_jxlphoto_decode_args`.
+
+  The page of reduced size that the encoder leaves out of the JXL (a Capture One
+  export has one: the 2nd page, SubfileType 1, 8 bits, small; THUMBNAIL_DROP_SOFTWARE
+  in jxl-photo) comes back made again from the main image since jxl-photo
+  2.31.1-dev9: the same size and role as the original's, not the same bytes. Before
+  that the TIFF comes back with one page less; the contract test accepts both.
 - **photo-backup:** `restore_backup._restore_group` gives that TIFF the
   target's name (never replacing a file) and the original's date.
 - **jxl-photo:** `jxl_photo.py` `_BACKEND_COMMANDS` (`decode` →
@@ -571,6 +590,16 @@ changing the encoder.
   characters or more: exit 2, the variable and the limit on stderr, nothing
   written, the source unchanged, nothing on the serve process's stdout; a
   jxl-photo without JP-24 is stopped after 60 s (it would hang).
+
+## Known limitations (recorded, not fixed)
+
+- **Mixed bit depths (JP-7, JP-17).** A TIFF whose pages have different bit
+  depths can carry class marks per page (`jxlphoto-origin:tiff8` / `tiff16`) that
+  disagree with the one distance applied to the whole TIFF. photo-backup counts
+  such a group as "lossy" (finding A-084 of jxl-photo's audit; not fixed there).
+- **Development versions (JP-1).** When `JXLPHOTO_MIN_VERSION` rises to 2.31.1,
+  the `2.31.1-devN` versions are refused, by design: a test version counts as
+  older than its release.
 
 ## What jxl-photo may change freely
 
