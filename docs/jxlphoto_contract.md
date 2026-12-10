@@ -54,6 +54,7 @@ jxl-photo's git tags (`set PHOTOBACKUP_JXLPHOTO=...`, below):
 | v2.31.0-rc5 to rc8 | 24 of 24 each (run by jxl-photo, 2026-11-22/23); JP-1 refuses them since v0.14.0-rc8 | rc5 wrote the wrong orientation into the pages after the first (#713, fixed in rc6) |
 | **v2.31.0** | **24 of 24** (2026-11-23) | the release, the code of rc8: the minimum since photo-backup v0.14.0-rc8 |
 | v2.31.1-dev4 to dev8 (development versions) | no item changes | the fixes of those versions close edge cases of refusals and exit codes of runs with a delete, staging, overwrite or adopt, which photo-backup's command lines do not use; JP-1 accepts them while the minimum is 2.31.0 (each is newer than 2.31.0, older than 2.31.1) |
+| **v2.31.1** | **24 of 24** (2026-12-11) | the release after 2.31.0 (its development versions dev9 to dev24 included): every output is compared with its source; a "Metadata left out" warning keeps exit 0 and photo-backup does not read `metadata_left_out` yet; JP-1 accepts it, the minimum stays 2.31.0 |
 | `jxl-photo.exe` 2.29.0_beta1 | 16 of 17 | the exe had its backends by name before the script did; JP-1 refused it (one minimum for both) |
 
 (JP-15 to JP-17 were added with photo-backup v0.14.0-rc3 and measured the same
