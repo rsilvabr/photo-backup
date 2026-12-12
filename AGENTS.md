@@ -832,8 +832,9 @@ files):
   before the check runs, and an old Python would show a SyntaxError instead
   of the message (`tests/test_py_versions.py` runs each script with
   `py -3.9` when it is installed).
-- **Real-archive checks**: the owner's `G:` is READ-ONLY for every agent.
-  A `--dry-run` over a `G:` folder is always allowed; a real copy goes only
+- **Real-archive checks**: the owner's photo library, `D:` (it was `G:` until
+  December 2026), is READ-ONLY for every agent.
+  A `--dry-run` over a `D:` folder is always allowed; a real copy goes only
   to `E:\temp_jxl\photo_backup_test` (scratch). The plan lists the exact
   commands and expected results — paste their output into the report.
 - When fixing a bug, prove the new test **fails against the pre-fix code**:
