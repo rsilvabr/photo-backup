@@ -66,7 +66,7 @@ jxl-photo's git tags (`set PHOTOBACKUP_JXLPHOTO=...`, below):
 | v2.31.1-dev4 to dev8 (development versions) | no item changes | the fixes of those versions close edge cases of refusals and exit codes of runs with a delete, staging, overwrite or adopt, which photo-backup's command lines do not use; JP-1 accepts them while the minimum is 2.31.0 (each is newer than 2.31.0, older than 2.31.1) |
 | **v2.31.1** | **24 of 24** (2026-12-11); with rc11's test: 23 of 25 (2026-12-18) | the release after 2.31.0 (its development versions dev9 to dev24 included): every output is compared with its source; a "Metadata left out" warning keeps exit 0. With rc11: JP-1 refuses it, JP-25 fails (no mark) |
 | v2.31.2-dev1 | 23 of 25 (2026-12-18) | the distance floor of cjxl recorded; no `jxlphoto-leftout:` mark yet: JP-25 fails, JP-1 refuses it |
-| **v2.31.2-dev2** | **25 of 25** (2026-12-18, commit `cbed4ed`) | the mark `jxlphoto-leftout:<picture\|metadata>:<what>` and the serve answer's `not_perfect` (JP-25): the minimum of v0.14.0-rc11 |
+| **v2.31.2-dev2** | **25 of 25** (2026-12-18, the tag, commit `3788fc3`; `cbed4ed` before it also 25 of 25) | the mark `jxlphoto-leftout:<picture\|metadata>:<what>` and the serve answer's `not_perfect` (JP-25): the minimum of v0.14.0-rc11 |
 | `jxl-photo.exe` 2.29.0_beta1 | 16 of 17 | the exe had its backends by name before the script did; JP-1 refused it (one minimum for both) |
 
 (JP-15 to JP-17 were added with photo-backup v0.14.0-rc3 and measured the same
@@ -623,15 +623,18 @@ changing the encoder.
   folder.
 - **photo-backup:** `_encode_one` reads the tokens (`_jxl_tokens`, `_leftout`)
   of every page, after every other proof, and the serve answer's
-  `not_perfect` (`_JxlRun.not_perfect`; either one saying it is enough). Any
-  token keeps the TIFF as it is and no JXL (`_keep_as_tiff`: `KEPT AS TIFF ...
+  `not_perfect` (`_JxlRun.not_perfect`): a `picture_left_out` entry is enough
+  without a token; a `metadata_left_out` entry without a token (a finding of
+  the last metadata check) is for a report only, so a single call and serve
+  mode decide the same. Any token keeps the TIFF as it is and no JXL (`_keep_as_tiff`: `KEPT AS TIFF ...
   (JP-25)`, exit 0): a `picture` token or a kind it does not know (fail
   closed), and, the source being a TIFF, a `metadata` token too (the owner's
   answer of 18/12/2026: a private tag of 64 MB that does not come back is not
   "only metadata" in a backup). Not tried again for that file, jxl-photo and
-  settings (`not_converted` row, `_kept_as_tiff_row`). The export selection
-  reads the same token: a JXL with a `picture` token (or a kind it does not
-  know) never stands in for its TIFF (`_Planner._tiffs_with_jxl`).
+  settings (`not_converted` row, `_kept_as_tiff_row`, written before the copy;
+  `_finish_kept_as_tiff` finishes a run stopped before an old JXL left). The
+  export selection reads the same token: a JXL with any `jxlphoto-leftout:`
+  token never stands in for its TIFF (`_Planner._tiffs_with_jxl`).
 - **jxl-photo (since 2.31.2-dev2; the release 2.31.2):** `LEFTOUT_PREFIX`,
   `_leftout_token` (`jxl_photo_common.py`), `_note_leftout`
   (`jxl_tiff_encoder.py`); the serve answer's `not_perfect`.

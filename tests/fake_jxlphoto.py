@@ -45,9 +45,9 @@ picture:photoshop-layers, tag 50740 -> metadata:dng-private-data, any other priv
 (32768+) bigger than FAKE_JXLPHOTO_TAG_MAX bytes (default 64 MiB) ->
 metadata:tifftag-<n>. Synthetic bytes say it too: LEFTOUT=<kind>:<what> marks every page,
 PAGE<n>_LEFTOUT=<kind>:<what> only page n, NOTPERFECT=<class> puts the class in the serve
-answer only (no mark). A serve answer carries "not_perfect": one entry per file, with the
-class of its strongest mark (picture_left_out, else metadata_left_out; an unknown kind
-counts as picture), [] when nothing was left out. FAKE_JXLPHOTO_NO_LEFTOUT (any value): an
+answer only (no mark). A serve answer carries "not_perfect": one entry per finding, as
+jxl-photo gives it (each mark once: picture_left_out or metadata_left_out, an unknown kind
+as picture_left_out; then one per NOTPERFECT class), [] when nothing was left out. FAKE_JXLPHOTO_NO_LEFTOUT (any value): an
 older jxl-photo, which writes no mark and no not_perfect.
 
 Serve mode (jxl-photo 2.31.0-rc3, JP-23): `fake_jxlphoto.py <command> --serve <options>`
@@ -191,12 +191,11 @@ def encode(tiff, folder):
     written = pages - 1 if fail == "short" and pages > 1 else pages
     marks, classes = leftout_marks(data)
     every = [mark for page_marks in marks.values() for mark in page_marks]
-    if every or classes:
-        kinds = {mark.split(":", 1)[0] for mark in every}
-        np_class = (classes[0] if classes else "metadata_left_out" if kinds == {"metadata"}
-                    else "picture_left_out")
-        NOT_PERFECT.append({"file": tiff, "class": np_class,
-                            "reason": ", ".join(every) or np_class,
+    findings = [("metadata_left_out" if mark.split(":", 1)[0] == "metadata"
+                 else "picture_left_out", mark) for mark in dict.fromkeys(every)]
+    findings += [(np_class, np_class) for np_class in classes]
+    for np_class, reason in findings:
+        NOT_PERFECT.append({"file": tiff, "class": np_class, "reason": reason,
                             "output": os.path.join(folder, stem + ".jxl"),
                             "action": "source kept", "retry": "no: this route cannot carry it"})
     for page in range(written):

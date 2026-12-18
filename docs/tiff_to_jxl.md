@@ -211,9 +211,11 @@ G:\2019\190815_Film\DSC_0002_Photoshop.tif  (layers)  ->  H:\BACKUP\2019\190815_
 ```
 
 - The conversion runs as always, with every proof; then photo-backup reads the
-  marks of every page (and the answer's `not_perfect` in serve mode: either one
-  is enough). A `picture` mark, or a kind of mark it does not know, keeps the
-  TIFF. So does a `metadata` mark: from a TIFF it is a private tag or
+  marks of every page (and, in serve mode, the answer's `not_perfect`: a
+  `picture_left_out` entry is enough even without a mark; a metadata finding
+  with no mark is for the report only, so one call per file and serve mode
+  decide the same). A `picture` mark, or a kind of mark it does not know, keeps
+  the TIFF. So does a `metadata` mark: from a TIFF it is a private tag or
   Photoshop's resources over 64 MB, DNG private data or content jxl-photo
   could not check — in a backup that may be the working file itself.
 - The TIFF is copied as it is, by the same route as a failed conversion (a
@@ -230,10 +232,14 @@ G:\2019\190815_Film\DSC_0002_Photoshop.tif  (layers)  ->  H:\BACKUP\2019\190815_
 - With `--reconvert-older`, a layered TIFF whose JXL an older jxl-photo made
   (without the mark) is converted again, the mark appears, the TIFF is copied
   as it is, and only then does the old JXL go to `versions\` (the mirror: its
-  trash). A copy that fails leaves the old JXL where it is (exit 1).
+  trash). A copy that fails leaves the old JXL where it is (exit 1). The
+  decision is in the catalog before anything moves: a run stopped between the
+  copy and the move (Ctrl+C, a kill, the old JXL in use) is finished by the next
+  run, even a plain one (`KEPT AS TIFF UNFINISHED` in the log): the TIFF copy
+  stays, the old JXL is made again and leaves; never the TIFF to `originals\`.
 - The restore, the verify and the mirror see an ordinary TIFF copy.
-- In the export selection, a jxl-photo master that leaves part of the picture
-  out never stands in for its TIFF ([how_it_selects.md](how_it_selects.md#export-formats)).
+- In the export selection, a jxl-photo master that leaves part of its TIFF out
+  (any mark) never stands in for that TIFF ([how_it_selects.md](how_it_selects.md#export-formats)).
 
 A TIFF already kept as JXL by an older jxl-photo is not looked at again by
 itself: `--reconvert-older` does it (every TIFF of an older jxl-photo, once).

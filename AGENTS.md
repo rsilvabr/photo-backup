@@ -230,25 +230,33 @@ from the command line. A future job (e.g. a full mirror) is a new
   **v0.14.0-rc11 (round PB-1, plan `_AI_tools/photo-backup/261218_photo_backup_plan.md`): JP-25
   and the export selection.** `_encode_one`, after every other proof, collects the
   `jxlphoto-leftout:<kind>:<what>` marks of every page (`_leftout`) and the serve answer's
-  `not_perfect` classes `picture_left_out` / `metadata_left_out` (`_JxlRun.not_perfect`, kept
-  only when it is a list of objects; a single call has none): any of them returns the
+  `not_perfect` class `picture_left_out` (`_JxlRun.not_perfect`, kept only when it is a list
+  of objects; a single call has none; a `metadata_left_out` entry without a mark is for the
+  report only, fix pass m1): any of them returns the
   `_Conversion` with `left_out`, and `_convert_all`'s `finish` hands it to `_keep_as_tiff`
   instead of `_place_group`: `KEPT AS TIFF ... (JP-25)` + `_copy_as_is` (a current copy is
   adopted, never retired; `--reconvert-older`'s old group leaves only after the copy) + a
-  `not_converted` row whose reason starts with `_KEPT_AS_TIFF_REASON`; not a failure (exit 0;
+  `not_converted` row whose reason starts with `_KEPT_AS_TIFF_REASON`, written AND committed
+  before the copy (fix pass B3; dropped again when the run stops before a current copy is
+  there); `_finish_kept_as_tiff` (after `_not_converted_again`) turns a TIFF with such a row
+  whose old JXL group is still in the catalog into a `reconvert` (or, without jxl-photo,
+  drops its `replaces`): never the TIFF to originals\ for a flattened JXL; not a failure (exit 0;
   `info["kept_as_tiff"]`, and it counts as a TIFF converted for `_record_not_converted`).
   `_not_converted_again` gives such a row up at once (`FileStatus.kept_as_tiff`, `KEPT AS TIFF
   AGAIN`), whatever `CONVERT_GIVE_UP_AFTER` says; size/date, tool, settings or
   `--retry-conversions` try again. Any mark kind counts from a TIFF: `picture` or unknown
   (`_leaves_picture_out`, fail closed) and `metadata` (the owner's answer (b)). In
   `_apply_formats` (a>b>c only) a `*_jxlphoto-error.jxl` (`_is_jxlphoto_error_name`) is never a
-  format of the photo (`Stats.jxlphoto_error_skipped`, a "Not copied" row); a chosen JXL whose
-  marks say `picture` (or an unknown kind; `_Planner._leaves_picture_out`, cached in
-  `role_cache`) brings the TIFF of its name in its folder, else every TIFF of the photo
+  format of the photo (`Stats.jxlphoto_error_skipped`, a "Not copied" row) -- unless nothing
+  else of the photo is chosen: then it is copied and the photo stays exported
+  (`Stats.jxlphoto_error_copied`; fix pass B1: else its RAW was left out); a chosen JXL with
+  any `jxlphoto-leftout:` mark (`_Planner._leaves_something_out`, cached in `role_cache`; fix
+  pass B2) brings the TIFF of its name in its folder, else every TIFF of the photo
   (`_tiffs_with_jxl`, `Stats.leftout_tiffs`, planned). The fake reads a real TIFF's tags
   (37724 picture, 50740 metadata, a private tag over `FAKE_JXLPHOTO_TAG_MAX`) and
   `LEFTOUT=` / `PAGE<n>_LEFTOUT=` / `NOTPERFECT=` in synthetic bytes; `FAKE_JXLPHOTO_NO_LEFTOUT`
-  plays a jxl-photo without the mark. Tests: `tests/test_pb1_jp25.py`.
+  plays a jxl-photo without the mark; its serve answer has one `not_perfect` entry per finding.
+  Tests: `tests/test_pb1_jp25.py`, `tests/test_pb1_checker_repro.py` (the checker's repros).
 - `manifest_backup.py` — per-folder modes, read from `backup_manifest.csv`
   (gitignored; `backup_manifest.example.csv` is versioned) and
   `backup_modes.csv` (versioned, UTF-8; `--modes` reads another). The code

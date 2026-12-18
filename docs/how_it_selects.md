@@ -166,20 +166,24 @@ error (exit 2). Files dropped by the filter (or by
 With `a>b>c`, two kinds of JXL do not count as "the photo's JXL":
 
 - **A JXL jxl-photo set aside**, `<name>_jxlphoto-error.jxl` (its pixels failed
-  jxl-photo's own check): never copied, never the photo's format. The photo's
-  other formats are chosen as if it were not there (its TIFF, else its JPEG).
-  The summary counts it: `JXL set aside by jxl-photo (_jxlphoto-error.jxl)`.
-- **A master that leaves part of the picture out**: jxl-photo 2.31.2 marks it
-  (`jxlphoto-leftout:picture:<what>`: Photoshop layers, SubIFD images, pages;
-  [JP-25](jxlphoto_contract.md#jp-25--a-jxl-says-what-it-leaves-out)). When a
-  photo's chosen JXL says so, its TIFF comes along: the TIFF of the same name
-  in the same folder (what jxl-photo made it from), else every TIFF of that
-  photo — one too many, never one too few. Only then are the marks read (a few
-  KB per JXL, as for the derivatives). The summary says `+ N TIFF copied ...:
-  TIFF kept with a JXL that leaves part of the picture out (JP-25)`. A JXL
-  that leaves only metadata out (`jxlphoto-leftout:metadata:`) still stands in
-  for its TIFF, and so does a master made before jxl-photo 2.31.2 (no mark:
-  make it again with `--overwrite` to get one).
+  jxl-photo's own check): never the photo's format. The photo's other formats
+  are chosen as if it were not there (its TIFF, else its JPEG), and the summary
+  counts it: `JXL set aside by jxl-photo (_jxlphoto-error.jxl)`. When nothing
+  else of the photo is in the export folders, it is copied all the same and
+  the photo counts as exported: its RAW and sidecars go with it, as before
+  (`+ N JXL set aside by jxl-photo copied`).
+- **A master that leaves part of its TIFF out**: jxl-photo 2.31.2 marks it
+  (`jxlphoto-leftout:<picture|metadata>:<what>`: Photoshop layers, SubIFD
+  images, pages; a private tag of 64 MB or more, DNG private data, content it
+  could not check; [JP-25](jxlphoto_contract.md#jp-25--a-jxl-says-what-it-leaves-out)).
+  When a photo's chosen JXL carries any such mark, its TIFF comes along, as
+  the conversion of a TIFF keeps it for any mark: the TIFF of the same name in
+  the same folder (what jxl-photo made it from), else every TIFF of that photo
+  — one too many, never one too few. Only then are the marks read (a few KB
+  per JXL, as for the derivatives). The summary says `+ N TIFF copied ...: TIFF
+  kept with a JXL that leaves part of it out (JP-25)`. A master made before
+  jxl-photo 2.31.2 has no mark and still stands in for its TIFF (make it again
+  with `--overwrite` to get one).
 
 ```
 _EXPORT\16B_JXL\DSC_0003_v1_jxlphoto-error.jxl   not copied (set aside by jxl-photo)

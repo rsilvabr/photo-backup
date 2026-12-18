@@ -223,6 +223,105 @@ def test_the_serve_answer_alone_is_enough(pb, photobackup_log_dir):
         assert tiff_rel("told.tif") + ".jxl" in have
 
 
+def test_a_metadata_finding_without_a_mark_changes_nothing(pb, photobackup_log_dir):
+    """Fix pass, m1: a metadata_left_out entry in the serve answer with no mark
+    (a finding of jxl-photo's last metadata check: for the report only) keeps
+    the JXL, in serve mode as with one call per file."""
+    make_tree(pb.src, {f"{FOLDER}/noted.tif": "TIFF16 noted NOTPERFECT=metadata_left_out " * 20})
+    assert backup(pb) == 0
+    have = backed(pb.dest)
+    assert tiff_rel("noted.tif") + ".jxl" in have and tiff_rel("noted.tif") not in have
+    assert "KEPT AS TIFF 2019\\" + HOSTILE + "\\noted.tif" not in latest_log(photobackup_log_dir)
+
+
+class Killed(BaseException):
+    """A hard kill: nothing after it runs, nothing more is committed."""
+
+
+def _flattened_then_reconvert(pb, monkeypatch, stop):
+    """A layered TIFF kept as a flattened JXL by a jxl-photo without the mark,
+    then --reconvert-older stopped by `stop(rel)` when the old JXL is about to
+    leave (after the TIFF copy is in place)."""
+    monkeypatch.setenv("FAKE_JXLPHOTO_NO_LEFTOUT", "1")
+    version(monkeypatch, "2.31.2-dev2")
+    assert backup(pb) == 0
+    assert tiff_rel(LAYERED) + ".jxl" in backed(pb.dest)
+    monkeypatch.delenv("FAKE_JXLPHOTO_NO_LEFTOUT")
+    version(monkeypatch, "9.9.9")
+    real = sb._retire_file
+
+    def retire(dest, stamp, rel, *args, **kwargs):
+        if rel.replace("\\", "/").endswith(LAYERED + ".jxl"):
+            stop(rel)
+        return real(dest, stamp, rel, *args, **kwargs)
+    monkeypatch.setattr(sb, "_retire_file", retire)
+    return lambda: monkeypatch.setattr(sb, "_retire_file", real)
+
+
+def _the_tiff_stays_and_the_flattened_jxl_leaves(pb):
+    have = backed(pb.dest)
+    assert tiff_rel(LAYERED) in have and tiff_rel(LAYERED) + ".jxl" not in have
+    assert sha(pb.dest / tiff_rel(LAYERED)) == sha(pb.src / tiff_rel(LAYERED))
+    assert tiff_rel(LAYERED) not in under(pb.dest, sb.ORIGINALS_FOLDER)
+    assert tiff_rel(LAYERED) + ".jxl" in under(pb.dest, "versions")
+    assert not db(pb.dest, "SELECT key FROM converted WHERE key LIKE '%a [1]%'")
+
+
+def test_a_hard_kill_before_the_old_jxl_leaves_is_finished_next_run(pb, monkeypatch,
+                                                                     photobackup_log_dir):
+    """Fix pass, B3: killed after the TIFF copy, before its row and the old
+    JXL's move are committed. The JP-25 row was committed first: the next plain
+    run finishes the job (the TIFF stays, the flattened JXL goes to versions)."""
+    real_commit = sb._Catalog.commit
+
+    def stop(rel):
+        monkeypatch.setattr(sb._Catalog, "commit", lambda self: None)  # nothing more is written
+        raise Killed()
+    put_back = _flattened_then_reconvert(pb, monkeypatch, stop)
+    with pytest.raises(Killed):
+        backup(pb, "--reconvert-older")
+    put_back()
+    monkeypatch.setattr(sb._Catalog, "commit", real_commit)
+    assert tiff_rel(LAYERED) + ".jxl" in backed(pb.dest)          # both are there now
+    assert backup(pb) == 0                                         # a plain scheduled run
+    assert "KEPT AS TIFF UNFINISHED" in latest_log(photobackup_log_dir)
+    _the_tiff_stays_and_the_flattened_jxl_leaves(pb)
+    assert backup(pb) == 0
+    _the_tiff_stays_and_the_flattened_jxl_leaves(pb)
+
+
+def test_an_old_jxl_in_use_is_moved_by_a_later_run(pb, monkeypatch, photobackup_log_dir):
+    """Fix pass, B3: the old JXL cannot be moved (in use): exit 1, both stay;
+    a later plain run never puts the TIFF in originals\\, and moves the JXL once
+    it is free."""
+    def stop(rel):
+        raise PermissionError(13, "the file is in use (test)")
+    put_back = _flattened_then_reconvert(pb, monkeypatch, stop)
+    assert backup(pb, "--reconvert-older") == 1
+    assert {tiff_rel(LAYERED), tiff_rel(LAYERED) + ".jxl"} <= backed(pb.dest)
+    assert backup(pb) == 1                                         # still in use: both stay
+    assert {tiff_rel(LAYERED), tiff_rel(LAYERED) + ".jxl"} <= backed(pb.dest)
+    assert tiff_rel(LAYERED) not in under(pb.dest, sb.ORIGINALS_FOLDER)
+    put_back()
+    assert backup(pb) == 0                                         # free again
+    _the_tiff_stays_and_the_flattened_jxl_leaves(pb)
+
+
+def test_without_jxl_photo_an_unfinished_tiff_is_not_retired(pb, monkeypatch):
+    """Fix pass, B3: the same state and a run with --no-convert: nothing makes
+    the TIFF copy leave; both stay until a run with jxl-photo finishes it."""
+    def stop(rel):
+        raise PermissionError(13, "the file is in use (test)")
+    put_back = _flattened_then_reconvert(pb, monkeypatch, stop)
+    assert backup(pb, "--reconvert-older") == 1
+    put_back()
+    assert backup(pb, "--no-convert") == 0
+    assert {tiff_rel(LAYERED), tiff_rel(LAYERED) + ".jxl"} <= backed(pb.dest)
+    assert tiff_rel(LAYERED) not in under(pb.dest, sb.ORIGINALS_FOLDER)
+    assert backup(pb) == 0
+    _the_tiff_stays_and_the_flattened_jxl_leaves(pb)
+
+
 def test_reconvert_older_puts_the_tiff_in_before_the_old_jxl_leaves(pb, monkeypatch,
                                                                      photobackup_log_dir):
     monkeypatch.setenv("FAKE_JXLPHOTO_NO_LEFTOUT", "1")     # a jxl-photo that writes no mark
@@ -386,6 +485,29 @@ def test_an_error_jxl_never_stands_in_for_its_tiff(tmp_path, capsys):
     assert " 2 " in line
 
 
+def test_an_error_jxl_alone_keeps_its_photo_exported(tmp_path, capsys):
+    """Fix pass, B1: a photo whose only export file is an error JXL stays
+    exported (its RAW and sidecar are copied, as rc10 did) and the error JXL is
+    copied: nothing else of the photo is in the export folders."""
+    code, have = select(tmp_path, {
+        "DSC_0009.NEF": 100,
+        "DSC_0009.xmp": 10,
+        "_EXPORT/16B_JXL/DSC_0009_v1_jxlphoto-error.jxl": 500,
+        "DSC_0010.NEF": 100,
+        "_EXPORT/16B_JXL/DSC_0010_v1_jxlphoto-error.jxl": 501,
+        "_EXPORT/WEB/DSC_0010_v1.jpg": 200,
+    })
+    assert code == 0
+    assert {"DSC_0009.NEF", "DSC_0009.xmp", "_EXPORT/16B_JXL/DSC_0009_v1_jxlphoto-error.jxl",
+            "DSC_0010.NEF", "_EXPORT/WEB/DSC_0010_v1.jpg"} <= have
+    assert "_EXPORT/16B_JXL/DSC_0010_v1_jxlphoto-error.jxl" not in have
+    out = capsys.readouterr().out
+    assert "+ 1 JXL set aside by jxl-photo copied" in out
+    line = next(line for line in out.splitlines()
+                if "JXL set aside by jxl-photo (_jxlphoto-error.jxl)" in line)
+    assert " 1 " in line and "another format of it is copied" in line
+
+
 def test_a_master_that_leaves_the_picture_out_brings_its_tiff(tmp_path, capsys):
     code, have = select(tmp_path, {
         "DSC_0004.NEF": 100,
@@ -401,7 +523,8 @@ def test_a_master_that_leaves_the_picture_out_brings_its_tiff(tmp_path, capsys):
         "DSC_0006.NEF": 100,
         "_EXPORT/16B_JXL/DSC_0006_v1.jxl": jxl_bytes(*MASTER, "jxlphoto-leftout:xyz:abc"),
         "_EXPORT/TIFF16/DSC_0006_v1.tif": 703,
-        # metadata only, and no mark: the JXL stands in for the TIFF, as before
+        # metadata only (fix pass, B2): the TIFF comes along too, as the conversion
+        # keeps it (the owner's answer (b)); no mark: the JXL stands in, as before
         "DSC_0007.NEF": 100,
         "_EXPORT/16B_JXL/DSC_0007_v1.jxl": jxl_bytes(*MASTER,
                                                      "jxlphoto-leftout:metadata:tifftag-51169"),
@@ -412,13 +535,13 @@ def test_a_master_that_leaves_the_picture_out_brings_its_tiff(tmp_path, capsys):
     })
     assert code == 0
     assert {"_EXPORT/TIFF16/DSC_0004_v1.tif", "_EXPORT/16B_JXL/DSC_0005_v1.tif",
-            "_EXPORT/TIFF16/DSC_0006_v1.tif"} <= have
+            "_EXPORT/TIFF16/DSC_0006_v1.tif", "_EXPORT/TIFF16/DSC_0007_v1.tif"} <= have
     assert "_EXPORT/TIFF16/DSC_0005_v1.tif" not in have
     assert "_EXPORT/WEB/DSC_0004_v1.jpg" not in have            # only TIFFs come along
-    assert not {"_EXPORT/TIFF16/DSC_0007_v1.tif", "_EXPORT/TIFF16/DSC_0008_v1.tif"} & have
+    assert "_EXPORT/TIFF16/DSC_0008_v1.tif" not in have
     assert {f"_EXPORT/16B_JXL/DSC_000{n}_v1.jxl" for n in range(4, 9)} <= have
     out = capsys.readouterr().out
-    assert "+ 3 TIFF copied" in out and "a JXL that leaves part of the picture out" in out
+    assert "+ 4 TIFF copied" in out and "a JXL that leaves part of it out" in out
 
 
 def test_every_listed_file_is_still_planned_or_counted(tmp_path):
