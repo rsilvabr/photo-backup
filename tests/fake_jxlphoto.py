@@ -38,6 +38,17 @@ Python's tempfile.gettempdir()) has a '%' in its path prints a usage line and on
     FAKE_JXLPHOTO_REBUILD_WRONG  any value: a rebuilt JPEG is not the original's bytes
     FAKE_JXLPHOTO_CALLS  a folder: each call writes its arguments there (one JSON file)
     FAKE_JXLPHOTO_VERSION  what `encode --version` says (default 9.9.9; "none": no number)
+What a JXL leaves out of its TIFF (JP-25, jxl-photo 2.31.2-dev2): encode reads a real
+TIFF's tags (every IFD of a classic TIFF) and marks every page with
+jxlphoto-leftout:<kind>:<what>, as jxl-photo does: tag 37724 (Photoshop layers) ->
+picture:photoshop-layers, tag 50740 -> metadata:dng-private-data, any other private tag
+(32768+) bigger than FAKE_JXLPHOTO_TAG_MAX bytes (default 64 MiB) ->
+metadata:tifftag-<n>. Synthetic bytes say it too: LEFTOUT=<kind>:<what> marks every page,
+PAGE<n>_LEFTOUT=<kind>:<what> only page n, NOTPERFECT=<class> puts the class in the serve
+answer only (no mark). A serve answer carries "not_perfect": one entry per file, with the
+class of its strongest mark (picture_left_out, else metadata_left_out; an unknown kind
+counts as picture), [] when nothing was left out. FAKE_JXLPHOTO_NO_LEFTOUT (any value): an
+older jxl-photo, which writes no mark and no not_perfect.
 
 Serve mode (jxl-photo 2.31.0-rc3, JP-23): `fake_jxlphoto.py <command> --serve <options>`
 reads one JSON job per line on stdin ({"id", "input", "output"}), does what ONE call
@@ -88,7 +99,66 @@ def boxes(data):
         pos += length
 
 
+PRIVATE_TAG = 32768                     # TIFF tags from here are private
+
+
+def tiff_tags(data):
+    """{tag: size in bytes} of every IFD of a classic TIFF (II or MM); {} for
+    anything else (the synthetic bytes of most tests)."""
+    if data[:4] == b"II*\x00":
+        end = "<"
+    elif data[:4] == b"MM\x00*":
+        end = ">"
+    else:
+        return {}
+    sizes = {1: 1, 2: 1, 3: 2, 4: 4, 5: 8, 6: 1, 7: 1, 8: 2, 9: 4, 10: 8, 11: 4, 12: 8,
+             13: 4, 16: 8, 17: 8, 18: 8}
+    tags = {}
+    seen = set()
+    offset = struct.unpack(end + "I", data[4:8])[0]
+    while offset and offset not in seen and offset + 2 <= len(data):
+        seen.add(offset)
+        count = struct.unpack(end + "H", data[offset:offset + 2])[0]
+        for index in range(count):
+            start = offset + 2 + 12 * index
+            if start + 12 > len(data):
+                return tags
+            tag, kind, number = struct.unpack(end + "HHI", data[start:start + 8])
+            tags[tag] = tags.get(tag, 0) + sizes.get(kind, 1) * number
+        after = offset + 2 + 12 * count
+        if after + 4 > len(data):
+            break
+        offset = struct.unpack(end + "I", data[after:after + 4])[0]
+    return tags
+
+
+def leftout_marks(data):
+    """({page: [marks]}, key None = every page; [serve classes]) of what the
+    JXL of these bytes leaves out (JP-25)."""
+    marks = {None: []}
+    if os.environ.get("FAKE_JXLPHOTO_NO_LEFTOUT"):
+        return marks, []
+    tag_max = int(os.environ.get("FAKE_JXLPHOTO_TAG_MAX", str(64 << 20)))
+    for tag, size in sorted(tiff_tags(data).items()):
+        if tag == 37724:
+            marks[None].append("picture:photoshop-layers")
+        elif tag == 50740:
+            marks[None].append("metadata:dng-private-data")
+        elif tag >= PRIVATE_TAG and size > tag_max:
+            marks[None].append(f"metadata:tifftag-{tag}")
+    for match in re.finditer(rb"(?<![A-Z0-9_])LEFTOUT=([a-z]+:[a-z0-9-]+)", data):
+        marks[None].append(match.group(1).decode())
+    for match in re.finditer(rb"PAGE(\d+)_LEFTOUT=([a-z]+:[a-z0-9-]+)", data):
+        marks.setdefault(int(match.group(1)), []).append(match.group(2).decode())
+    classes = [match.group(1).decode() for match in re.finditer(rb"NOTPERFECT=([a-z_]+)", data)]
+    return marks, classes
+
+
+NOT_PERFECT = []                        # the entries of the last encode, for a serve answer
+
+
 def encode(tiff, folder):
+    del NOT_PERFECT[:]
     data = open(tiff, "rb").read()
     srcsum = hashlib.sha256(hashlib.sha256(data).digest()).hexdigest()[:16]
     fail = os.environ.get("FAKE_JXLPHOTO_FAIL", "")
@@ -119,6 +189,16 @@ def encode(tiff, folder):
     stem = os.path.splitext(os.path.basename(tiff))[0]
     step = -(-len(data) // pages)
     written = pages - 1 if fail == "short" and pages > 1 else pages
+    marks, classes = leftout_marks(data)
+    every = [mark for page_marks in marks.values() for mark in page_marks]
+    if every or classes:
+        kinds = {mark.split(":", 1)[0] for mark in every}
+        np_class = (classes[0] if classes else "metadata_left_out" if kinds == {"metadata"}
+                    else "picture_left_out")
+        NOT_PERFECT.append({"file": tiff, "class": np_class,
+                            "reason": ", ".join(every) or np_class,
+                            "output": os.path.join(folder, stem + ".jxl"),
+                            "action": "source kept", "retry": "no: this route cannot carry it"})
     for page in range(written):
         name = stem if page == 0 else f"{stem}_page{page}"
         # the class marks (JP-17): a TIFF whose bytes say SCAN is a film scan, 8BIT
@@ -132,6 +212,7 @@ def encode(tiff, folder):
         if pages > 1:
             tokens += [f"jxlphoto-pages:{pages}", f"jxlphoto-page:{page}",
                        f"jxlphoto-mpg:{srcsum}"]
+        tokens += [f"jxlphoto-leftout:{mark}" for mark in marks[None] + marks.get(page, [])]
         content = (SIGNATURE + box(b"ftyp", b"jxl \x00\x00\x00\x00jxl ")
                    + box(b"xml ", xmp(tokens)) + box(b"jxlc", data[page * step:(page + 1) * step]))
         with open(os.path.join(folder, name + ".jxl"), "wb") as handle:
@@ -390,6 +471,7 @@ def serve(command, options):
             os._exit(3)
         before = set(os.listdir(job["output"]))
         del LOG[:]
+        del NOT_PERFECT[:]
         captured = io.StringIO()
         with contextlib.redirect_stdout(captured), contextlib.redirect_stderr(captured):
             code = run(argv)
@@ -414,7 +496,8 @@ def serve(command, options):
             answer({"id": job_id, "exit": 2, "outputs": [], "error":
                     "RuntimeError: the fake was told to"})
             return 2
-        answer({"id": job_id, "exit": code, "outputs": outputs, "error": error})
+        answer({"id": job_id, "exit": code, "outputs": outputs, "error": error,
+                "not_perfect": list(NOT_PERFECT)})
     answer({"end": True, "jobs": jobs, "failed": failed})
     return 0
 

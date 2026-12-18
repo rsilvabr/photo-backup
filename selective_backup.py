@@ -52,7 +52,7 @@ from concurrent.futures import (FIRST_COMPLETED, ThreadPoolExecutor, TimeoutErro
 from dataclasses import dataclass, field, replace as _replace_fields
 from datetime import datetime, timedelta, timezone
 
-__version__ = "0.14.0-rc10"
+__version__ = "0.14.0-rc11"
 
 # ---- Export folders -------------------------------------------------------
 EXPORT_NAME_CONTAINS = "export"     # a folder whose name contains this (any case) is an export folder
@@ -165,10 +165,10 @@ SUMMARY_INSIDE_NAMES = 5            # subfolder names shown under "inside sessio
 # ---- TIFF and JPEG as JXL in the backup (jxl-photo) ---------------------------------------
 JXLPHOTO = ""                       # jxl-photo's jxl_photo.py (or jxl-photo.exe): converts a TIFF or a JPEG to
                                     # JXL in the backup and back on restore; "" = no conversion (--jxlphoto)
-JXLPHOTO_MIN_VERSION = "2.31.0"     # the oldest jxl-photo a backup runs (docs/jxlphoto_contract.md):
-                                    # the release; its test versions are refused (2.31.0-rc3 was the
-                                    # first that keeps the contract, rc5 wrote the wrong orientation
-                                    # into the pages after the first of a TIFF); older = exit 2
+JXLPHOTO_MIN_VERSION = "2.31.2-dev2"  # the oldest jxl-photo a backup runs (docs/jxlphoto_contract.md):
+                                    # the first that says what a JXL leaves out of its TIFF (JP-25);
+                                    # the release v0.14.0 says 2.31.2 (its test versions refused);
+                                    # older = exit 2
 JXLPHOTO_RESTORE_MIN_VERSION = "2.30.0"  # the oldest the restore runs to make a file back (the
                                     # decode and the JPEG rebuild did not change since): the
                                     # jxl-photo kept in an older backup still restores it
@@ -551,6 +551,49 @@ def _jxl_tokens(path):
     return tokens
 
 
+_LEFTOUT_TOKEN = "jxlphoto-leftout"     # JP-25: what a JXL does not hold of its source
+_LEFTOUT_CLASSES = {"picture_left_out": "picture",      # ... and the classes of a serve
+                    "metadata_left_out": "metadata"}     # answer's not_perfect that say it
+_JXLPHOTO_ERROR_SUFFIX = "_jxlphoto-error.jxl"  # a JXL jxl-photo set aside: its pixels failed
+
+
+def _leftout(values):
+    """[(kind, what)] of `jxlphoto-leftout` values (JP-25: 'picture:photoshop-
+    layers', 'metadata:tifftag-51169'): kind in lower case as written -- a kind
+    that is neither 'picture' nor 'metadata' is kept as it is, and counts as
+    picture (_leaves_picture_out)."""
+    found = []
+    for value in values or ():
+        kind, _sep, what = str(value).partition(":")
+        found.append((kind.casefold(), what))
+    return found
+
+
+def _leaves_picture_out(left_out):
+    """Whether (kind, what) entries say part of the picture is left out: a
+    `picture` entry, or one of a kind photo-backup does not know (it fails
+    closed: JP-25)."""
+    return any(kind != "metadata" for kind, _what in left_out)
+
+
+def _leftout_text(left_out):
+    """'photoshop-layers, tifftag-51169': what is left out, for a log line."""
+    names = []
+    for kind, what in left_out:
+        name = what or kind or "content"
+        if kind not in ("picture", "metadata"):
+            name = f"{kind}:{what}"
+        if name not in names:
+            names.append(name)
+    return ", ".join(names)
+
+
+def _is_jxlphoto_error_name(name):
+    """A JXL jxl-photo set aside because its pixels failed the check
+    (`<name>_jxlphoto-error.jxl`): never the photo's JXL in a selection."""
+    return os.path.basename(name).casefold().endswith(_JXLPHOTO_ERROR_SUFFIX)
+
+
 def _jxlphoto_srcsum(sha256_hex):
     """The `jxlphoto-srcsum` jxl-photo writes into a JXL made from a file whose
     SHA-256 is `sha256_hex`: its content id of one source, the first 16 hex
@@ -783,6 +826,10 @@ class Stats:
     add_filtered_skipped_bytes: int = 0
     mode_excluded: int = 0              # under a folder that matches the mode's Exclude
     mode_excluded_bytes: int = 0
+    jxlphoto_error_skipped: int = 0     # an a>b>c selection: a JXL jxl-photo set aside
+    jxlphoto_error_skipped_bytes: int = 0   # (`_jxlphoto-error.jxl`), never the photo's JXL (rc11)
+    leftout_tiffs: int = 0              # ... a TIFF export copied with a JXL that leaves part of
+    leftout_tiffs_bytes: int = 0        # the picture out (JP-25; planned, not a "Not copied" one)
 
 
 @dataclass
@@ -849,6 +896,8 @@ class FileStatus:
     from_original: str = None   # a plain TIFF copy that comes back from originals\ by a rename, not a
                                 # copy: the stored_rel of its kept original, proven to be the source
                                 # as it is now (rc9, round 2 of keep-days; _put_back_planned)
+    kept_as_tiff: bool = False  # `given_up` because its JXL would leave part of the TIFF out (JP-25,
+                                # rc11): the TIFF as it is IS its backup, not a failure
 
 
 @dataclass
@@ -955,6 +1004,42 @@ class _Planner:
                     self.stats.derivatives_skipped += 1
                     self.stats.derivatives_skipped_bytes += rec[3]
         return [rec for rec in chosen if id(rec) not in dropped]
+
+    def _leaves_picture_out(self, rec):
+        """Whether a chosen .jxl says it leaves part of its picture out (JP-25:
+        a `jxlphoto-leftout:picture:` mark, or a kind not known). Cached like
+        _role. A JXL whose marks cannot be read says nothing: False."""
+        def read():
+            return _leaves_picture_out(_leftout(_jxl_tokens(rec[2]).get(_LEFTOUT_TOKEN, [])))
+        if self.role_cache is None:
+            return read()
+        key = ("leftout", os.path.normcase(rec[2]), rec[3], rec[4])
+        if key not in self.role_cache:
+            self.role_cache[key] = read()
+        return self.role_cache[key]
+
+    def _tiffs_with_jxl(self, selected, rest):
+        """rc11 (JP-25): the TIFF records of `rest` (the formats an a>b>c
+        selection leaves out for this photo) that come along with its chosen
+        JXL (`selected`): for each JXL that leaves part of the picture out, the
+        TIFF of the same name in the same folder (what jxl-photo made it from);
+        without one, every TIFF of the photo -- one too many, never one too few."""
+        tiff_extensions = FORMAT_GROUPS["tif"]
+        tiffs = [rec for rec in rest if rec[1] in tiff_extensions]
+        if not tiffs:
+            return []
+        brought = {}
+        for jxl in selected:
+            if jxl[1] != ".jxl" or not self._leaves_picture_out(jxl):
+                continue
+            folder = os.path.normcase(os.path.dirname(jxl[2]))
+            stem = os.path.splitext(os.path.basename(jxl[2]))[0].casefold()
+            beside = [rec for rec in tiffs
+                      if os.path.normcase(os.path.dirname(rec[2])) == folder
+                      and os.path.splitext(os.path.basename(rec[2]))[0].casefold() == stem]
+            for rec in beside or tiffs:
+                brought[id(rec)] = rec
+        return [rec for rec in tiffs if id(rec) in brought]
 
     def _role(self, rec):
         """_jxl_role of a chosen record. --analyze plans every line once per
@@ -1257,6 +1342,12 @@ class _Planner:
             by_key = {}
             order = []
             for rec in records:
+                if rec[1] == ".jxl" and _is_jxlphoto_error_name(rec[2]):
+                    # rc11: a JXL jxl-photo set aside (its pixels failed) is never
+                    # the photo's JXL: not copied, counted, its TIFF chosen instead
+                    self.stats.jxlphoto_error_skipped += 1
+                    self.stats.jxlphoto_error_skipped_bytes += rec[3]
+                    continue
                 if rec[0] not in by_key:
                     by_key[rec[0]] = []
                     order.append(rec[0])
@@ -1268,8 +1359,16 @@ class _Planner:
                     extensions = FORMAT_GROUPS[group]
                     selected = [rec for rec in group_records if rec[1] in extensions]
                     if selected:
+                        rest = [rec for rec in group_records if rec[1] not in extensions]
+                        along = self._tiffs_with_jxl(selected, rest) if rest else []
+                        if along:
+                            self.stats.leftout_tiffs += len(along)
+                            self.stats.leftout_tiffs_bytes += sum(rec[3] for rec in along)
+                            brought = {id(rec) for rec in along}
+                            rest = [rec for rec in rest if id(rec) not in brought]
                         chosen.extend(selected)
-                        filtered.extend(rec for rec in group_records if rec[1] not in extensions)
+                        chosen.extend(along)
+                        filtered.extend(rest)
                         break
                 else:
                     filtered.extend(group_records)
@@ -1332,6 +1431,10 @@ class _Planner:
                 if id(rec) in formatted_ids:
                     self.stats.derivatives_skipped -= 1
                     self.stats.derivatives_skipped_bytes -= rec[3]
+                elif (self.formats[0] == "fallback" and rec[1] == ".jxl"
+                      and _is_jxlphoto_error_name(rec[2])):
+                    self.stats.jxlphoto_error_skipped -= 1
+                    self.stats.jxlphoto_error_skipped_bytes -= rec[3]
                 else:
                     self.stats.export_filtered -= 1
                     self.stats.export_filtered_bytes -= rec[3]
@@ -1893,8 +1996,14 @@ def _not_converted_again(statuses, dest, rows, tool, retry=False):
     cjxl cannot read made every run end with exit 1). Only for the very file
     (size and date), jxl-photo (`tool`) and settings that failed; `retry`
     (--retry-conversions), CONVERT_GIVE_UP_AFTER = 0 or an unknown jxl-photo
-    (`tool` None) try every one again."""
-    if retry or CONVERT_GIVE_UP_AFTER <= 0 or not rows or not tool:
+    (`tool` None) try every one again.
+
+    rc11 (JP-25): a row of a TIFF kept as it is because its JXL would leave
+    part of it out (`_kept_as_tiff_row`) is given up at once, whatever
+    CONVERT_GIVE_UP_AFTER says (`kept_as_tiff`): the same file, jxl-photo
+    and settings would give the same JXL. Another size or date, another
+    jxl-photo, another profile or --retry-conversions try it again."""
+    if retry or not rows or not tool:
         return statuses
     tolerance = int(MTIME_TOLERANCE_S * 1_000_000_000)
     result = []
@@ -1902,7 +2011,11 @@ def _not_converted_again(statuses, dest, rows, tool, retry=False):
         planned = status.planned
         if planned.convert and status.status == ST_NEW and status.replaces:
             row = rows.get(status.replaces.casefold())
-            if (row is None or row.failures < CONVERT_GIVE_UP_AFTER or row.tool != tool
+            kept = row is not None and _kept_as_tiff_row(row)
+            if (row is None
+                    or (not kept and (CONVERT_GIVE_UP_AFTER <= 0
+                                      or row.failures < CONVERT_GIVE_UP_AFTER))
+                    or row.tool != tool
                     or row.settings != _profile_settings(planned.convert)
                     or row.size != planned.size
                     or abs(row.mtime_ns - _db_ns(planned.mtime_ns)) > tolerance):
@@ -1912,7 +2025,7 @@ def _not_converted_again(statuses, dest, rows, tool, retry=False):
             if (there is not None and there[0] == planned.size
                     and abs(there[1] - planned.mtime_ns) <= tolerance):
                 status = _replace_fields(status, status=ST_UP_TO_DATE, replaces=None,
-                                         given_up=True)
+                                         given_up=True, kept_as_tiff=kept)
         result.append(status)
     return result
 
@@ -4620,6 +4733,9 @@ class _Conversion:
     seconds: dict = field(default_factory=dict)  # the worker's time: "read" (the source's
                                 # SHA-256), "convert" (jxl-photo), "proof" (the JPEG rebuilt,
                                 # a TIFF's marks), for the TIMING line (v0.14.0-rc6 review, P0)
+    left_out: list = None   # JP-25 (rc11): [(kind, what)] the JXL would leave out of its TIFF
+                            # (its marks, or the serve answer's not_perfect): the TIFF is kept
+                            # as it is and no JXL is placed (`files` then has no hashes)
 
 
 def _tiff_lossless(profile, tokens):
@@ -4654,18 +4770,20 @@ def _group_lossless(values):
     return None
 
 
-_TEST_KINDS = {"alpha": 0, "a": 0, "beta": 1, "b": 1, "rc": 2}
-_TEST_SUFFIX = re.compile(r"^[-_.]?(alpha|a|beta|b|rc)\.?(\d+)", re.IGNORECASE)
+_TEST_KINDS = {"dev": 0, "alpha": 1, "a": 1, "beta": 2, "b": 2, "rc": 3}
+_TEST_SUFFIX = re.compile(r"^[-_.]?(dev|alpha|a|beta|b|rc)\.?(\d+)", re.IGNORECASE)
 
 
 def _version_key(text):
     """(major, minor, patch, final, kind, number) of the first X.Y.Z in `text`,
     or None. A test version of X.Y.Z (2.30.0-rc1, 2.17.0_beta1) comes before
     X.Y.Z itself: it may not hold what X.Y.Z holds. Test versions of one number
-    go alpha < beta < rc, then by their own number (2.31.0_beta4 < 2.31.0-rc1 <
-    2.31.0-rc3 < 2.31.0; v0.14.0-rc7: before, any suffix's number counted, and
-    beta4 passed for rc3). A suffix that is none of them is the oldest of its
-    X.Y.Z: the conservative answer."""
+    go dev < alpha < beta < rc, then by their own number (2.31.2-dev1 <
+    2.31.2-dev2 < 2.31.2; 2.31.0_beta4 < 2.31.0-rc1 < 2.31.0-rc3 < 2.31.0;
+    v0.14.0-rc7: before, any suffix's number counted, and beta4 passed for
+    rc3; v0.14.0-rc11: `dev` -- before, every devN was the oldest of its
+    X.Y.Z, so dev1 passed for dev2). A suffix that is none of them is older
+    than all of them: the conservative answer."""
     match = re.search(r"(\d+)\.(\d+)\.(\d+)(\S*)", str(text or ""))
     if not match:
         return None
@@ -4675,7 +4793,7 @@ def _version_key(text):
         return numbers + (1, 0, 0)
     suffix = _TEST_SUFFIX.match(rest)
     if not suffix:
-        return numbers + (0, 0, 0)
+        return numbers + (0, -1, 0)
     return numbers + (0, _TEST_KINDS[suffix.group(1).casefold()], int(suffix.group(2)))
 
 
@@ -5277,9 +5395,13 @@ def _cap_said(text):
 @dataclass
 class _JxlRun:
     """What one jxl-photo command did: its exit code and what it said about a
-    failure (_jxlphoto_said of a single call, the answer's error of a job)."""
+    failure (_jxlphoto_said of a single call, the answer's error of a job).
+    `not_perfect` (rc11): a serve answer's list of what did not become a
+    perfect JXL ([{file, class, reason, output, action, retry}], jxl-photo
+    2.31.2), only when it is a list of objects; None from a single call."""
     returncode: int
     said: str
+    not_perfect: list = None
 
 
 class _ServeUnavailable(Exception):
@@ -5490,7 +5612,11 @@ class _JxlServer:
             self.kill()
             raise _ConvertFailed("jxl-photo's serve process answered something else than its "
                                  f"file (JP-23): {line[:200]!r}", counts=False)
-        result = _JxlRun(answer["exit"], _cap_said(answer["error"]))
+        not_perfect = answer.get("not_perfect")
+        if not (isinstance(not_perfect, list)
+                and all(isinstance(item, dict) for item in not_perfect)):
+            not_perfect = None          # missing or not the shape: ignored (JP-25)
+        result = _JxlRun(answer["exit"], _cap_said(answer["error"]), not_perfect)
         if result.returncode != 0:
             self._keep_log(start, keep_log_in, job_id)
             self.close()
@@ -5767,7 +5893,11 @@ def _encode_one(status, work, jxlphoto, flush=True, servers=None):
     """A TIFF: jxl-photo checked every page against the TIFF (JP-20: else it
     exits with an error), every JXL must carry the jxlphoto-srcsum of the bytes
     this run hashed, a group must be whole, and the TIFF must be the same at
-    the end."""
+    the end. Then (JP-25, rc11): a JXL that leaves anything of its TIFF out --
+    a `jxlphoto-leftout:` mark on any page, or a serve answer whose
+    not_perfect says picture_left_out or metadata_left_out -- is no backup of
+    the TIFF: the conversion comes back with `left_out`, and the TIFF is kept
+    as it is (_keep_as_tiff)."""
     planned = status.planned
     tiff = planned.src
     started = time.monotonic()
@@ -5803,10 +5933,12 @@ def _encode_one(status, work, jxlphoto, flush=True, servers=None):
     stem = os.path.splitext(os.path.basename(tiff))[0].casefold()
     files = []
     page_lossless = []
+    left_out = []
     for name in names:
         path = os.path.join(work, name)
         tokens = _jxl_tokens(path)
         page_lossless.append(_tiff_lossless(profile, tokens))
+        left_out += _leftout(tokens.get(_LEFTOUT_TOKEN, []))
         if want not in [value.casefold() for value in tokens.get("jxlphoto-srcsum", [])]:
             raise _ConvertFailed(f"{name} does not say it was made from these bytes "
                                  f"(jxlphoto-srcsum, JP-4/JP-5)")
@@ -5828,6 +5960,16 @@ def _encode_one(status, work, jxlphoto, flush=True, servers=None):
         raise _ConvertFailed(f"the TIFF cannot be read any more: {exc}", counts=False)
     if (stat1.st_size, stat1.st_mtime_ns) != (stat0.st_size, stat0.st_mtime_ns):
         raise _ConvertFailed("the TIFF changed while it was converted (JP-8)", counts=False)
+    for entry in run.not_perfect or ():       # either one saying it is enough (JP-25)
+        kind = _LEFTOUT_CLASSES.get(str(entry.get("class", "")).casefold())
+        if kind and not any(have == kind for have, _what in left_out):
+            left_out.append((kind, re.sub(r"[^a-z0-9]+", "-",
+                                          str(entry.get("reason") or "").casefold()).strip("-")))
+    if left_out:
+        return _Conversion(stat0.st_size, stat0.st_mtime_ns, source_sha, work,
+                           [tuple(item) for item in files], kind="tiff", left_out=left_out,
+                           seconds={"read": read - started, "convert": converted - read,
+                                    "proof": time.monotonic() - converted})
     taken = {item[5] for item in files if item[5] is not None}
     spare = (number for number in range(len(files)) if number not in taken)
     for item in files:
@@ -6114,6 +6256,40 @@ def _copy_as_is(status, dest, stamp, catalog, log, keep_old_file, args,
     return size
 
 
+_KEPT_AS_TIFF_REASON = "KEPT AS TIFF (JP-25): "  # a not_converted row's reason: given up at once
+
+
+def _kept_as_tiff_row(row):
+    """Whether a `not_converted` row is of a TIFF kept as it is because its
+    JXL would leave part of it out (JP-25, rc11), not of a failure."""
+    return str(row.reason or "").startswith(_KEPT_AS_TIFF_REASON)
+
+
+def _keep_as_tiff(status, conversion, dest, stamp, catalog, log, keep_old_file, args, tool,
+                  info):
+    """JP-25 (rc11): the TIFF whose JXL would leave part of it out (picture
+    content, or, the TIFF being the source, metadata: the owner's answer (b))
+    is backed up as it is, by the route of a failed conversion (_copy_as_is:
+    a current copy there stays where it is; the JXL of an older jxl-photo,
+    --reconvert-older, leaves only after the copy is in place), and no JXL of
+    it is placed. Not a failure: exit 0. Its `not_converted` row says so, so
+    the next run does not convert it again (_not_converted_again) while the
+    file, jxl-photo and settings are the same. Raises what _copy_as_is
+    raises (the row is then not written)."""
+    rel = status.planned.rel[:-len(".jxl")]
+    left_out = conversion.left_out
+    why = ("its JXL would leave part of the picture out" if _leaves_picture_out(left_out)
+           else "its JXL would leave metadata out")
+    what = _leftout_text(left_out)
+    log.log(f"KEPT AS TIFF {rel}: {why} ({what}; {tool}) (JP-25)")
+    _copy_as_is(status, dest, stamp, catalog, log, keep_old_file, args, why=f"{why}, JP-25")
+    info["kept_as_tiff"] = info.get("kept_as_tiff", 0) + 1
+    info["bytes_kept_as_tiff"] = info.get("bytes_kept_as_tiff", 0) + status.planned.size
+    catalog.record_not_converted(rel, status.planned.size, status.planned.mtime_ns, tool,
+                                 _profile_settings(status.planned.convert),
+                                 f"{_KEPT_AS_TIFF_REASON}{why} ({what})")
+
+
 def _copy_without_conversion(todo, args, dest, stamp, catalog, log, keep_old_file, info):
     """--no-convert: every TIFF or JPEG that would be converted is copied as it
     is, on the main thread (no jxl-photo, no work folder). Not a failure: the
@@ -6325,7 +6501,8 @@ def _record_not_converted(failures, info, catalog, log, tool):
                  if (status.planned.convert == JPEG_CONVERT) == (kind == "jpeg")]
         if not these:
             continue
-        if not info.get(kind):
+        # a TIFF kept as it is by JP-25 was converted too: jxl-photo works here (rc11)
+        if not info.get(kind) and not (kind == "tiff" and info.get("kept_as_tiff")):
             log.log(f"NOT COUNTED: {_num(len(these))} {kind.upper()} conversions failed and none "
                     f"worked in this run, so they are not counted towards CONVERT_GIVE_UP_AFTER")
             continue
@@ -6370,7 +6547,8 @@ def _convert_all(args, statuses, dest, stamp, catalog, log, keep_old_file=None, 
     Returns True when interrupted (Ctrl+C)."""
     info = {} if info is None else info
     for name in ("converted", "failed", "retired", "retired_deleted", "bytes_in", "bytes_out",
-                 "errors", "as_is", "bytes_as_is"):
+                 "errors", "as_is", "bytes_as_is", "kept_as_tiff",
+                 "bytes_kept_as_tiff"):
         info.setdefault(name, 0)
     keep_old_file = keep_old_file or _keep_old_file
     todo = [status for status in statuses
@@ -6480,6 +6658,7 @@ def _convert_all(args, statuses, dest, stamp, catalog, log, keep_old_file=None, 
             log.out(f"JXL-PHOTO SERVE NOT USED: {servers.unavailable}; one jxl-photo per file "
                     f"from now on")
         recordable = False
+        kept = None                     # JP-25: a JXL that would leave part of its TIFF out
         if future is not None:
             try:
                 conversion = future.result()
@@ -6488,6 +6667,10 @@ def _convert_all(args, statuses, dest, stamp, catalog, log, keep_old_file=None, 
                 recordable = exc.counts and not _STOPPING.is_set()
             except Exception as exc:
                 why = f"{type(exc).__name__}: {exc}"
+        if conversion is not None and conversion.left_out:
+            kept, conversion = conversion, None
+            for name, seconds in kept.seconds.items():
+                timing[name] += seconds
         if conversion is not None:
             for name, seconds in conversion.seconds.items():
                 timing[name] += seconds
@@ -6518,7 +6701,18 @@ def _convert_all(args, statuses, dest, stamp, catalog, log, keep_old_file=None, 
                 info["errors"] += 1
                 log.log(f"ERROR retiring {status.replaces}: {exc}")
             timing["retire"] += time.monotonic() - retiring
-        if conversion is None and status.reconvert and _old_group_whole(status, dest, catalog):
+        if kept is not None:
+            # the TIFF as it is is its backup; an old JXL (--reconvert-older) leaves
+            # only once that copy is in place (_copy_as_is)
+            copying = time.monotonic()
+            try:
+                _keep_as_tiff(status, kept, dest, stamp, catalog, log, keep_old_file, args,
+                              tool, info)
+            except Exception as exc:
+                info["errors"] += 1
+                log.log(f"ERROR {status.planned.rel[:-len('.jxl')]}: {exc}")
+            timing["as_is"] += time.monotonic() - copying
+        elif conversion is None and status.reconvert and _old_group_whole(status, dest, catalog):
             # --reconvert-older: the JXL made by the older jxl-photo is still whole
             # in the backup, with its rows (the failure came before any of it
             # left): it stays; nothing is copied as it is, nothing is retired
@@ -6566,8 +6760,9 @@ def _convert_all(args, statuses, dest, stamp, catalog, log, keep_old_file=None, 
         progress["bytes"] += status.planned.size     # converted or kept as it is
         now = time.monotonic()
         if now - progress["last_report"] >= PROGRESS_EVERY_S or finished == total:
+            as_is = info["failed"] + info["kept_as_tiff"]
             print(f"[{finished}/{total}] to JXL: {_gb(info['bytes_in'])} -> "
-                  f"{_gb(info['bytes_out'])}, {info['failed']} kept as they are  "
+                  f"{_gb(info['bytes_out'])}, {as_is} kept as they are  "
                   f"{speed.text(progress['bytes'], total_bytes)}")
             progress["last_report"] = now
 
@@ -6948,6 +7143,15 @@ def _not_copied_lines(planned):
     if planned.stats.mode_excluded:
         lines.append(_summary_row("excluded by the mode (Exclude)", planned.stats.mode_excluded,
                                   planned.stats.mode_excluded_bytes))
+    if planned.stats.jxlphoto_error_skipped:
+        lines.append(_summary_row("JXL set aside by jxl-photo (_jxlphoto-error.jxl)",
+                                  planned.stats.jxlphoto_error_skipped,
+                                  planned.stats.jxlphoto_error_skipped_bytes,
+                                  "never the photo's JXL: its other formats are chosen"))
+    if planned.stats.leftout_tiffs:
+        lines.append(f"    + {_num(planned.stats.leftout_tiffs)} TIFF copied, "
+                     f"{_gb(planned.stats.leftout_tiffs_bytes)}: TIFF kept with a JXL that "
+                     f"leaves part of the picture out (JP-25)")
     if planned.stats.derivatives_skipped:
         lines.append(_summary_row("jxl-photo derivatives (their master is copied)",
                                   planned.stats.derivatives_skipped,
@@ -7783,6 +7987,10 @@ def _run_backup(args, log, stamp, plan_fn=None, mirror=None, plan_extra=None):
             if status.given_up:
                 rel = status.planned.rel[:-len(".jxl")]
                 row = not_converted[rel.casefold()]
+                if status.kept_as_tiff:
+                    log.log(f"KEPT AS TIFF AGAIN {rel}: {row.reason[len(_KEPT_AS_TIFF_REASON):]}"
+                            f" ({row.tool}, JP-25); not converted again")
+                    continue
                 log.log(f"NOT CONVERTED AGAIN {rel}: jxl-photo could not convert it in "
                         f"{row.failures} runs in a row ({row.tool}); last: {row.reason}")
     adopt_report = {}
@@ -7895,7 +8103,8 @@ def _run_backup(args, log, stamp, plan_fn=None, mirror=None, plan_extra=None):
         to_make = [status for status in these if _will_copy(status, args)]
         same = [status for status in these
                 if status.status == ST_UP_TO_DATE and not status.given_up]
-        given = [status for status in these if status.given_up]
+        given = [status for status in these if status.given_up and not status.kept_as_tiff]
+        kept_tiff = [status for status in these if status.kept_as_tiff]
         if getattr(args, "no_convert", False):
             extra_lines.append(_summary_row(f"{kind}: copied as they are (conversion off)",
                                             len(to_make),
@@ -7920,6 +8129,12 @@ def _run_backup(args, log, stamp, plan_fn=None, mirror=None, plan_extra=None):
                 sum(status.planned.size for status in given),
                 f"jxl-photo could not in {CONVERT_GIVE_UP_AFTER} runs; --retry-conversions "
                 f"(menu: [4] Settings) tries again"))
+        if kept_tiff:
+            extra_lines.append(_summary_row(
+                f"{kind}: kept as they are (JP-25)", len(kept_tiff),
+                sum(status.planned.size for status in kept_tiff),
+                "their JXL would leave part of them out; tried again when the file, "
+                "jxl-photo or the profile changes"))
     # the copies that do leave in this run: of a JXL already there, or of a file
     # this run converts -- a changed one waits for --update-changed (rc6 review, S3)
     retire = [status for status in converts if status.replaces
@@ -8508,6 +8723,11 @@ def _run_backup(args, log, stamp, plan_fn=None, mirror=None, plan_extra=None):
             log.out(f"  {_num(convert_info['reconvert_as_is'])} TIFF could not be made again "
                     f"after their old JXL had left: copied as it is (RECONVERT FAILED in the "
                     f"log); the next run converts it again")
+        if convert_info.get("kept_as_tiff"):
+            log.out(f"TIFF kept as they are: {_num(convert_info['kept_as_tiff'])} "
+                    f"({_gb(convert_info['bytes_kept_as_tiff'])}): their JXL would leave part "
+                    f"of them out (KEPT AS TIFF in the log, JP-25); not converted again while "
+                    f"the file, jxl-photo and the profile stay the same")
         if convert_info.get("as_is"):
             log.out(f"Conversion off: {_num(convert_info['as_is'])} TIFF/JPEG kept as they are "
                     f"({_gb(convert_info['bytes_as_is'])} copied); a run without --no-convert "

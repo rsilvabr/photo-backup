@@ -34,6 +34,7 @@ COUNTERS = (
     ("only_filtered", "only_filtered_bytes"),
     ("add_filtered_skipped", "add_filtered_skipped_bytes"),
     ("mode_excluded", "mode_excluded_bytes"),
+    ("jxlphoto_error_skipped", "jxlphoto_error_skipped_bytes"),     # rc11: an a>b>c selection
 )
 
 

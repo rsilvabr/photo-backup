@@ -5,7 +5,7 @@ one (its jxl_photo.py or jxl-photo.exe):
     set PHOTOBACKUP_JXLPHOTO=C:\\path\\to\\jxl-photo\\jxl_photo.py
     python -m pytest tests/test_jxlphoto_contract.py -v
 
-Each test is one item of the contract (JP-1 ... JP-24): a failure names the
+Each test is one item of the contract (JP-1 ... JP-25): a failure names the
 item, and the document says where that item lives in both programs. Needs
 numpy and tifffile (jxl-photo needs them too), and djxl on PATH (jxl-photo
 checks every page of an encode with it: JP-20). About a minute: every call is
@@ -785,3 +785,90 @@ def test_jp24_serve_refuses_a_temp_folder_of_261_characters_or_more(tmp_path):
             sb._kill_tree(process)
         process.stdout.close()
         process.stderr.close()
+
+
+# ---- JP-25: a JXL says what it leaves out (v0.14.0-rc11, jxl-photo 2.31.2) ----
+LAYERS = [(37724, 7, 4096, b"\x01" * 4096, False)]        # Photoshop layers
+DNG_PRIVATE = [(50740, 1, 64, b"\x02" * 64, False)]       # DNG private data: metadata only
+LEFTOUT = "jxlphoto-leftout"
+
+
+def _leftout_tiffs(folder):
+    """The TIFFs of JP-25: layered, DNG private data, a multipage layered one
+    (the main image + a reduced page, as NX Studio writes) and a plain one."""
+    made = {}
+    path = folder / "layered.tif"
+    tifffile.imwrite(path, _image(64, 96, 16, 11), photometric="rgb", software=DEVELOPED,
+                     extratags=LAYERS)
+    made["layered"] = path
+    path = folder / "dngprivate.tif"
+    tifffile.imwrite(path, _image(64, 96, 16, 12), photometric="rgb", software=DEVELOPED,
+                     extratags=DNG_PRIVATE)
+    made["dngprivate"] = path
+    path = folder / "multilayered.tif"
+    with tifffile.TiffWriter(path) as writer:
+        writer.write(_image(64, 96, 16, 13), photometric="rgb", software=DEVELOPED,
+                     extratags=LAYERS)
+        writer.write(_image(16, 24, 8, 14), photometric="rgb", subfiletype=1)
+    made["multilayered"] = path
+    path = folder / "plain.tif"
+    tifffile.imwrite(path, _image(64, 96, 16, 15), photometric="rgb", software=DEVELOPED)
+    made["plain"] = path
+    return made
+
+
+def test_jp25_a_jxl_says_what_it_leaves_out(tmp_path, servers):
+    folder = tmp_path / "jp25 吾妻山 [x] 5%"
+    folder.mkdir()
+    tiffs = _leftout_tiffs(folder)
+    expect = {"layered": {"picture"}, "dngprivate": {"metadata"}, "multilayered": {"picture"},
+              "plain": set()}
+    classes = {"picture": "picture_left_out", "metadata": "metadata_left_out"}
+    for name, tiff in tiffs.items():
+        before = _stat(tiff)
+        # a single call, photo-backup's command line (JP-2)
+        out = tmp_path / f"jp25_{name}"
+        out.mkdir()
+        run = sb._run_jxlphoto(JXLPHOTO, sb._jxlphoto_encode_args(str(tiff), str(out), PROFILE),
+                               TIMEOUT_S)
+        assert run.returncode == 0, f"JP-25: {name}: exit {run.returncode}: {_tail(run)}"
+        jxl = sorted(path for path in out.iterdir() if path.suffix.casefold() == ".jxl")
+        assert jxl, f"JP-25: {name}: no JXL"
+        if name == "multilayered":
+            assert len(jxl) > 1, f"JP-25: {name}: one JXL per page expected: {jxl}"
+        for path in jxl:
+            values = sb._jxl_tokens(str(path)).get(LEFTOUT, [])
+            kinds = {value.partition(":")[0] for value in values}
+            assert kinds == expect[name], f"JP-25: {name}: {path.name}: {LEFTOUT}: {values}"
+            for value in values:
+                what = value.partition(":")[2]
+                assert re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", what), (
+                    f"JP-25: {name}: {path.name}: <what> is not lower-case words joined by '-': "
+                    f"{value}")
+        # what photo-backup decides from those marks (_encode_one, the selection)
+        left_out = sb._leftout(sb._jxl_tokens(str(jxl[0])).get(LEFTOUT, []))
+        assert sb._leaves_picture_out(left_out) == ("picture" in expect[name]), (
+            f"JP-25: {name}: photo-backup reads {left_out}")
+        assert not [path.name for path in out.iterdir()
+                    if path.suffix.casefold() in (".tif", ".tiff")], (
+            f"JP-25: {name}: a copy of the TIFF in the output folder (no --on-imperfect given)")
+        # a serve job, photo-backup's own client (JP-23): the same marks, and the class
+        job = tmp_path / f"jp25_job_{name}"
+        job.mkdir()
+        answer = servers.run(sb._jxlphoto_encode_args(str(tiff), str(job), PROFILE), TIMEOUT_S)
+        assert answer.returncode == 0 and answer.said == "", (
+            f"JP-25: {name}: serve exit {answer.returncode}: {answer.said}")
+        assert isinstance(answer.not_perfect, list), (
+            f"JP-25: {name}: the serve answer has no not_perfect list")
+        found = {str(entry.get("class")) for entry in answer.not_perfect}
+        assert found == {classes[kind] for kind in expect[name]}, (
+            f"JP-25: {name}: not_perfect classes {found}")
+        for path in sorted(job.iterdir()):
+            if path.suffix.casefold() == ".jxl":
+                kinds = {value.partition(":")[0]
+                         for value in sb._jxl_tokens(str(path)).get(LEFTOUT, [])}
+                assert kinds == expect[name], f"JP-25: {name}: serve: {path.name}: {kinds}"
+        assert not [path.name for path in job.iterdir()
+                    if path.suffix.casefold() in (".tif", ".tiff")], (
+            f"JP-25: {name}: serve: a copy of the TIFF in the output folder")
+        assert _stat(tiff) == before, f"JP-25: {name}: the TIFF changed"
