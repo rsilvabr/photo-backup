@@ -147,7 +147,7 @@ TIFF and JPEG kept as JXL in the backup, and the programs kept in it
 | Constant | Default | Meaning |
 |---|---|---|
 | `JXLPHOTO` | `""` | jxl-photo's `jxl_photo.py` or `jxl-photo.exe` (default `--jxlphoto`); `""` = no conversion |
-| `JXLPHOTO_MIN_VERSION` | `2.31.0` | the oldest jxl-photo a backup runs: [the contract](jxlphoto_contract.md) between the two programs (the release; its test versions are refused: rc5 wrote the wrong orientation into later pages) |
+| `JXLPHOTO_MIN_VERSION` | `2.31.2-dev2` | the oldest jxl-photo a backup runs: [the contract](jxlphoto_contract.md) between the two programs (the first that says what a JXL leaves out of its TIFF, [JP-25](jxlphoto_contract.md#jp-25--a-jxl-says-what-it-leaves-out); the release v0.14.0 says `2.31.2`, its test versions refused) |
 | `JXLPHOTO_RESTORE_MIN_VERSION` | `2.30.0` | the oldest jxl-photo the restore runs (the one an older backup keeps still brings its files back) |
 | `TIFF_JXL_PROFILES` | `{"jxl": {"distance": 0.05, "scan_distance": 0, "eight_bit_distance": 0}}` | the profiles a manifest's `Tiff` column (or `--tiff`) names; jxl-photo picks the distance per TIFF (0 = lossless) |
 | `TIFF_EXTENSIONS` | `.tif`, `.tiff` | what a profile converts (never in an export folder) |

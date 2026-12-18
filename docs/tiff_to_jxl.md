@@ -194,6 +194,50 @@ mirror always) converts the new version or copies it as it is; the old copy
 keeps its name until the new one is on the disk, then goes to `originals\` (a
 TIFF, converted or not; a JPEG: `versions\`; the mirror: its trash).
 
+## A TIFF whose JXL would leave part of it out
+
+*(v0.14.0-rc11, [JP-25](jxlphoto_contract.md#jp-25--a-jxl-says-what-it-leaves-out))*
+A TIFF can hold more than one picture: Photoshop's layers (tag 37724), images
+in SubIFDs, pages a JXL cannot carry. jxl-photo 2.31.2 still converts it — the
+JXL holds the picture you see, flattened — and says what it left out: a mark
+in the JXL itself, `jxlphoto-leftout:picture:photoshop-layers`, and the same
+in its answer to photo-backup. Before rc11 the backup kept that JXL alone and
+the restore gave back a TIFF without the layers, saying OK.
+
+Now **the TIFF is kept as it is, and no JXL of it**:
+
+```
+G:\2019\190815_Film\DSC_0002_Photoshop.tif  (layers)  ->  H:\BACKUP\2019\190815_Film\DSC_0002_Photoshop.tif
+```
+
+- The conversion runs as always, with every proof; then photo-backup reads the
+  marks of every page (and the answer's `not_perfect` in serve mode: either one
+  is enough). A `picture` mark, or a kind of mark it does not know, keeps the
+  TIFF. So does a `metadata` mark: from a TIFF it is a private tag or
+  Photoshop's resources over 64 MB, DNG private data or content jxl-photo
+  could not check — in a backup that may be the working file itself.
+- The TIFF is copied as it is, by the same route as a failed conversion (a
+  current copy already in the backup stays where it is; it never goes to
+  `originals\`). The log says `KEPT AS TIFF <file>: its JXL would leave part
+  of the picture out (photoshop-layers; jxl-photo 2.31.2) (JP-25)` (or
+  `... would leave metadata out`), the summary `TIFF kept as they are: N`.
+  **Not a failure: exit 0.**
+- **It is not converted again** on the next runs while the file, jxl-photo and
+  the profile stay the same (the catalog's `not_converted` table says why;
+  `CONVERT_GIVE_UP_AFTER` plays no part): `KEPT AS TIFF AGAIN` in the log, a
+  row `TIFF: kept as they are (JP-25)` in the summary. An edited file, another
+  jxl-photo, another profile or `--retry-conversions` try it once more.
+- With `--reconvert-older`, a layered TIFF whose JXL an older jxl-photo made
+  (without the mark) is converted again, the mark appears, the TIFF is copied
+  as it is, and only then does the old JXL go to `versions\` (the mirror: its
+  trash). A copy that fails leaves the old JXL where it is (exit 1).
+- The restore, the verify and the mirror see an ordinary TIFF copy.
+- In the export selection, a jxl-photo master that leaves part of the picture
+  out never stands in for its TIFF ([how_it_selects.md](how_it_selects.md#export-formats)).
+
+A TIFF already kept as JXL by an older jxl-photo is not looked at again by
+itself: `--reconvert-older` does it (every TIFF of an older jxl-photo, once).
+
 ## How the conversions run: serve mode
 
 *(v0.14.0-rc7)* jxl-photo 2.31.0-rc3 can run as a server: one process

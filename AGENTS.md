@@ -118,11 +118,13 @@ from the command line. A future job (e.g. a full mirror) is a new
   JP-19: its bytecode is kept, a start is 0.08 s instead of 0.3-0.5 s) and
   `jxl_photo.py` with `-B` only when that script is not there. **What
   photo-backup needs from jxl-photo is a contract,
-  `docs/jxlphoto_contract.md` (仕様書, JP-1 to JP-24):**
+  `docs/jxlphoto_contract.md` (仕様書, JP-1 to JP-25):**
   the two command lines live once, in `_jxlphoto_encode_args` and
   `_jxlphoto_decode_args`; `_jxlphoto_problem` refuses a jxl-photo older than
-  `JXLPHOTO_MIN_VERSION` (2.31.0 since v0.14.0-rc8: the release, its test
-  versions refused; 2.31.0-rc3 refuses a `%` temp folder, JP-22; 2.31.0-rc1
+  `JXLPHOTO_MIN_VERSION` (2.31.2-dev2 since v0.14.0-rc11, JP-25 -- **the
+  release v0.14.0 must say `2.31.2`**: the release step changes it, after
+  the contract test passes on jxl-photo's tag v2.31.2; 2.31.0 from rc8 to
+  rc10: the release, its test versions refused; 2.31.0-rc3 refuses a `%` temp folder, JP-22; 2.31.0-rc1
   was the first that checks every page it encodes, JP-20; the restore passes its own `JXLPHOTO_RESTORE_MIN_VERSION`,
   2.30.0, so a backup comes back with the jxl-photo it keeps) or one that
   does not say its version; a `Tiff` profile without djxl on PATH
@@ -191,9 +193,9 @@ from the command line. A future job (e.g. a full mirror) is a new
   `servers.close()` runs in `_convert_all`'s `finally`, before
   `_remove_work_root`; every process is in `_CONVERTERS`, so Ctrl+C ends them.
   `_jxl_timeout_s()` is the one place JXL_TIMEOUT_MIN becomes seconds (tests
-  patch it). `_version_key` orders test versions alpha < beta < rc, then by
-  their number (`2.31.0_beta4` < `2.31.0-rc1`; an unknown suffix is the
-  oldest). `_conversion_temp` is gone (a single call's temp folder is made in
+  patch it). `_version_key` orders test versions dev < alpha < beta < rc
+  (`dev` since rc11), then by their number (`2.31.0_beta4` < `2.31.0-rc1`,
+  `2.31.2-dev1` < `2.31.2-dev2`; an unknown suffix is older than all). `_conversion_temp` is gone (a single call's temp folder is made in
   `_jxlphoto_call`). The fake (`tests/fake_jxlphoto.py`) has a serve mode and
   knobs (`FAKE_JXLPHOTO_SERVE`, `FAKE_JXLPHOTO_SERVE_PIDS`); a test of one
   call's own shape pins `JXLPHOTO_SERVE = False`, its serve counterpart is in
@@ -225,6 +227,28 @@ from the command line. A future job (e.g. a full mirror) is a new
   commits after a placed group once `CONVERT_COMMIT_S` passed (the hard kill of 26–27/11 lost the
   rows of 45 groups with the every-50 cadence). `_run_backup` logs one `TIMING before the copy:`
   line.
+  **v0.14.0-rc11 (round PB-1, plan `_AI_tools/photo-backup/261218_photo_backup_plan.md`): JP-25
+  and the export selection.** `_encode_one`, after every other proof, collects the
+  `jxlphoto-leftout:<kind>:<what>` marks of every page (`_leftout`) and the serve answer's
+  `not_perfect` classes `picture_left_out` / `metadata_left_out` (`_JxlRun.not_perfect`, kept
+  only when it is a list of objects; a single call has none): any of them returns the
+  `_Conversion` with `left_out`, and `_convert_all`'s `finish` hands it to `_keep_as_tiff`
+  instead of `_place_group`: `KEPT AS TIFF ... (JP-25)` + `_copy_as_is` (a current copy is
+  adopted, never retired; `--reconvert-older`'s old group leaves only after the copy) + a
+  `not_converted` row whose reason starts with `_KEPT_AS_TIFF_REASON`; not a failure (exit 0;
+  `info["kept_as_tiff"]`, and it counts as a TIFF converted for `_record_not_converted`).
+  `_not_converted_again` gives such a row up at once (`FileStatus.kept_as_tiff`, `KEPT AS TIFF
+  AGAIN`), whatever `CONVERT_GIVE_UP_AFTER` says; size/date, tool, settings or
+  `--retry-conversions` try again. Any mark kind counts from a TIFF: `picture` or unknown
+  (`_leaves_picture_out`, fail closed) and `metadata` (the owner's answer (b)). In
+  `_apply_formats` (a>b>c only) a `*_jxlphoto-error.jxl` (`_is_jxlphoto_error_name`) is never a
+  format of the photo (`Stats.jxlphoto_error_skipped`, a "Not copied" row); a chosen JXL whose
+  marks say `picture` (or an unknown kind; `_Planner._leaves_picture_out`, cached in
+  `role_cache`) brings the TIFF of its name in its folder, else every TIFF of the photo
+  (`_tiffs_with_jxl`, `Stats.leftout_tiffs`, planned). The fake reads a real TIFF's tags
+  (37724 picture, 50740 metadata, a private tag over `FAKE_JXLPHOTO_TAG_MAX`) and
+  `LEFTOUT=` / `PAGE<n>_LEFTOUT=` / `NOTPERFECT=` in synthetic bytes; `FAKE_JXLPHOTO_NO_LEFTOUT`
+  plays a jxl-photo without the mark. Tests: `tests/test_pb1_jp25.py`.
 - `manifest_backup.py` — per-folder modes, read from `backup_manifest.csv`
   (gitignored; `backup_manifest.example.csv` is versioned) and
   `backup_modes.csv` (versioned, UTF-8; `--modes` reads another). The code
@@ -912,7 +936,7 @@ Same as the sibling repo `jxl-photo`. Documents live in `AI_tools/`
 - `docs/captureone.md` — `captureone_backup.py`: what is kept, the restore,
   force and undo, its options and settings.
 - `docs/jxlphoto_contract.md` — the contract with jxl-photo (仕様書): every
-  item JP-1 to JP-24 with its rule, where it lives in both programs and what
+  item JP-1 to JP-25 with its rule, where it lives in both programs and what
   breaks; the minimum version and how it was measured; how to run the
   contract test against any jxl-photo or an old tag.
 - `docs/tiff_to_jxl.md` — a TIFF or JPEG kept as JXL in the backup (the file

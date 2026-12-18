@@ -142,6 +142,12 @@ added the newer parts. The restore has its own guarantees
   replaces it). A page of a multipage TIFF never takes the name of another file
   of the backup (`x_page1.tif.jxl` of `x.tif` beside an `x_page1.tif`): that
   TIFF is copied as it is instead (exit 1), and both files have a copy.
+  *(rc11)* A TIFF whose JXL would leave part of it out (jxl-photo's
+  `jxlphoto-leftout:` mark or its answer:
+  [JP-25](jxlphoto_contract.md#jp-25--a-jxl-says-what-it-leaves-out)) is kept as
+  the TIFF only, never as that JXL (exit 0); in an `a>b>c` export selection such
+  a JXL, or one jxl-photo set aside (`_jxlphoto-error.jxl`), never takes its
+  TIFF's place ([how_it_selects.md](how_it_selects.md#export-formats)).
 - **The conversions never run inside the backup or a source** *(v0.14.0-rc4)*:
   each one has a folder of its own in `JXL_WORK_DIR` (or `--work-dir`,
   *rc5*) + `JXL_WORK_FOLDER` (the system's temp folder by default; a work

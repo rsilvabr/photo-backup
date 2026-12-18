@@ -8,7 +8,7 @@ work: change anything else in jxl-photo freely; change one of these items and
 photo-backup breaks — safely (it stops, or keeps the TIFF as it is), but it
 breaks.
 
-Each item has a number, **JP-1** to **JP-24**, used in three places:
+Each item has a number, **JP-1** to **JP-25**, used in three places:
 
 - here: the rule, where it lives in each program, what breaks;
 - in photo-backup's messages: `CONVERT FAILED <file>: ... (JP-5)`, a restore's
@@ -18,10 +18,20 @@ Each item has a number, **JP-1** to **JP-24**, used in three places:
 
 ## The minimum version
 
-A backup refuses a jxl-photo older than **`JXLPHOTO_MIN_VERSION` = 2.31.0**
+A backup refuses a jxl-photo older than **`JXLPHOTO_MIN_VERSION` = 2.31.2-dev2**
 (top of `selective_backup.py`): a backup with a `Tiff` or `Jpeg` profile stops
-before reading anything (exit 2). Since photo-backup v0.14.0-rc8 it is the
-release, and its test versions are refused: 2.31.0-rc3 was the first that keeps
+before reading anything (exit 2). Since photo-backup v0.14.0-rc11 it is the
+first jxl-photo that says what a JXL leaves out of its TIFF
+([JP-25](#jp-25--a-jxl-says-what-it-leaves-out)): without that mark a layered
+TIFF would be kept as a flattened JXL only, and nothing at run time could tell.
+**The release v0.14.0 says `2.31.2`** (the release; its development versions
+refused, as below): the step that releases photo-backup changes it, after the
+contract test passes on jxl-photo's tag `v2.31.2`. `2.31.2-dev1` writes no mark
+and is refused already (`dev` versions are in order by their number since
+rc11; before, every `devN` counted as the oldest of its `X.Y.Z`).
+
+From v0.14.0-rc8 to rc10 the minimum was 2.31.0, the
+release, and its test versions were refused: 2.31.0-rc3 was the first that keeps
 the contract, but its test versions had bugs of their own (rc5 wrote the wrong
 orientation into the JXL of every page after the first of a multipage TIFF,
 jxl-photo #713; up to rc7 a restore whose ICC profile could not be read made a
@@ -32,7 +42,7 @@ made a master without its XMP block or its EXIF and said OK; an error since
 2.31.0-rc3). 2.31.0-rc1 was the first that checks every page it converts
 (JP-20). A test version counts as older than its release, so
 `2.31.0` refuses every `2.31.0-rcN`; test versions of one number are in order
-of their kind (alpha, beta, rc) and their own number.
+of their kind (dev, alpha, beta, rc) and their own number.
 
 The restore has a minimum of its own, **`JXLPHOTO_RESTORE_MIN_VERSION` =
 2.30.0**: making a file back (JP-10, JP-11, JP-13, JP-16, JP-18) did not change
@@ -54,7 +64,9 @@ jxl-photo's git tags (`set PHOTOBACKUP_JXLPHOTO=...`, below):
 | v2.31.0-rc5 to rc8 | 24 of 24 each (run by jxl-photo, 2026-11-22/23); JP-1 refuses them since v0.14.0-rc8 | rc5 wrote the wrong orientation into the pages after the first (#713, fixed in rc6) |
 | **v2.31.0** | **24 of 24** (2026-11-23) | the release, the code of rc8: the minimum since photo-backup v0.14.0-rc8 |
 | v2.31.1-dev4 to dev8 (development versions) | no item changes | the fixes of those versions close edge cases of refusals and exit codes of runs with a delete, staging, overwrite or adopt, which photo-backup's command lines do not use; JP-1 accepts them while the minimum is 2.31.0 (each is newer than 2.31.0, older than 2.31.1) |
-| **v2.31.1** | **24 of 24** (2026-12-11) | the release after 2.31.0 (its development versions dev9 to dev24 included): every output is compared with its source; a "Metadata left out" warning keeps exit 0 and photo-backup does not read `metadata_left_out` yet; JP-1 accepts it, the minimum stays 2.31.0 |
+| **v2.31.1** | **24 of 24** (2026-12-11); with rc11's test: 23 of 25 (2026-12-18) | the release after 2.31.0 (its development versions dev9 to dev24 included): every output is compared with its source; a "Metadata left out" warning keeps exit 0. With rc11: JP-1 refuses it, JP-25 fails (no mark) |
+| v2.31.2-dev1 | 23 of 25 (2026-12-18) | the distance floor of cjxl recorded; no `jxlphoto-leftout:` mark yet: JP-25 fails, JP-1 refuses it |
+| **v2.31.2-dev2** | **25 of 25** (2026-12-18, commit `cbed4ed`) | the mark `jxlphoto-leftout:<picture\|metadata>:<what>` and the serve answer's `not_perfect` (JP-25): the minimum of v0.14.0-rc11 |
 | `jxl-photo.exe` 2.29.0_beta1 | 16 of 17 | the exe had its backends by name before the script did; JP-1 refused it (one minimum for both) |
 
 (JP-15 to JP-17 were added with photo-backup v0.14.0-rc3 and measured the same
@@ -67,7 +79,10 @@ v0.14.0-rc6, moved it to 2.31.0-rc3. JP-23, v0.14.0-rc7, is the serve mode that
 it, so the minimum did not move. JP-24, after v0.14.0-rc7, is a second guard
 behind photo-backup's own (a temp folder under 240 characters): 2.31.0-rc4
 has it, 2.31.0-rc3 does not and stayed the minimum. v0.14.0-rc8 moved it to
-the release, 2.31.0: no new item, the test versions' own bugs.)
+the release, 2.31.0: no new item, the test versions' own bugs. JP-25,
+v0.14.0-rc11, moved it to 2.31.2-dev2, and the release v0.14.0 to 2.31.2: a
+jxl-photo without the mark leaves the hole open, and photo-backup cannot see
+it.)
 
 ## When you change jxl-photo
 
@@ -130,10 +145,11 @@ It fails closed; nothing is ever left without a copy:
 - **In the selection** (JP-14): a derivative whose marks cannot be read is
   copied (more space), never left out.
 
-Four items cannot be seen at run time — only the contract test sees them:
+Five items cannot be seen at run time — only the contract test sees them:
 **JP-7** (a lossless class that became lossy), **JP-9** (a bad JXL that claims
-its TIFF), **JP-17** (a class mark that changed) and **JP-21** (a settings
-overlay that a backup no longer turns off). JP-22 is seen at run time (exit 2,
+its TIFF), **JP-17** (a class mark that changed), **JP-21** (a settings
+overlay that a backup no longer turns off) and **JP-25** (a JXL that leaves
+part of its TIFF out without saying so). JP-22 is seen at run time (exit 2,
 nothing converted). Since JP-20 a JXL that decodes to
 something else than its TIFF page is seen when it is made. Run the test after
 changing the encoder.
@@ -592,15 +608,50 @@ changing the encoder.
   written, the source unchanged, nothing on the serve process's stdout; a
   jxl-photo without JP-24 is stopped after 60 s (it would hang).
 
+### JP-25 — A JXL says what it leaves out
+
+- **Rule:** a JXL made by the encode of JP-2 that does not hold part of its
+  TIFF's picture (Photoshop layers, images in SubIFDs, pages) carries, in the
+  XMP of JP-4, at least one token `jxlphoto-leftout:picture:<what>`; one that
+  leaves only metadata out carries `jxlphoto-leftout:metadata:<what>` and no
+  `picture` token; a JXL that holds all of its TIFF carries no
+  `jxlphoto-leftout:` token. `<what>` is lower-case words joined by `-`. Every
+  page of a multipage TIFF carries the TIFF's tokens. The exit code stays 0. A
+  serve answer (JP-23) names the same file in `not_perfect` with the class
+  `picture_left_out` or `metadata_left_out`. With the command of JP-2 as it is
+  (no `--on-imperfect`), jxl-photo puts no copy of the TIFF in the output
+  folder.
+- **photo-backup:** `_encode_one` reads the tokens (`_jxl_tokens`, `_leftout`)
+  of every page, after every other proof, and the serve answer's
+  `not_perfect` (`_JxlRun.not_perfect`; either one saying it is enough). Any
+  token keeps the TIFF as it is and no JXL (`_keep_as_tiff`: `KEPT AS TIFF ...
+  (JP-25)`, exit 0): a `picture` token or a kind it does not know (fail
+  closed), and, the source being a TIFF, a `metadata` token too (the owner's
+  answer of 18/12/2026: a private tag of 64 MB that does not come back is not
+  "only metadata" in a backup). Not tried again for that file, jxl-photo and
+  settings (`not_converted` row, `_kept_as_tiff_row`). The export selection
+  reads the same token: a JXL with a `picture` token (or a kind it does not
+  know) never stands in for its TIFF (`_Planner._tiffs_with_jxl`).
+- **jxl-photo (since 2.31.2-dev2; the release 2.31.2):** `LEFTOUT_PREFIX`,
+  `_leftout_token` (`jxl_photo_common.py`), `_note_leftout`
+  (`jxl_tiff_encoder.py`); the serve answer's `not_perfect`.
+- **If it breaks:** no error at run time: a layered TIFF is kept as a
+  flattened JXL only (the restore gives a TIFF without its layers back and says
+  `RESTORED_FROM_JXL`). Only the contract test sees it: a layered TIFF, a TIFF
+  with DNG private data (tag 50740: `metadata` only), a multipage layered TIFF
+  (every page marked) and a plain one (no token), each by a single call and by
+  a serve job through photo-backup's own client; no copy of the TIFF in the
+  output folder.
+
 ## Known limitations (recorded, not fixed)
 
 - **Mixed bit depths (JP-7, JP-17).** A TIFF whose pages have different bit
   depths can carry class marks per page (`jxlphoto-origin:tiff8` / `tiff16`) that
   disagree with the one distance applied to the whole TIFF. photo-backup counts
   such a group as "lossy" (finding A-084 of jxl-photo's audit; not fixed there).
-- **Development versions (JP-1).** When `JXLPHOTO_MIN_VERSION` rises to 2.31.1,
-  the `2.31.1-devN` versions are refused, by design: a test version counts as
-  older than its release.
+- **Development versions (JP-1).** When `JXLPHOTO_MIN_VERSION` rises to 2.31.2
+  (the release v0.14.0), the `2.31.2-devN` versions are refused, by design: a
+  test version counts as older than its release.
 
 ## What jxl-photo may change freely
 
@@ -608,7 +659,8 @@ Everything else: the menu and presets, the other modes and backends
 (`recompress`), its own defaults for anything photo-backup does
 not pass (the compression of a decoded TIFF, workers, buffering), its speed,
 its logs' content, the names of pages after page 0, more marks in the XMP,
-files in the output folder that do not end in `.jxl`, which non-zero exit code
+files in the output folder that do not end in `.jxl` (but never a copy of the
+TIFF with the command of JP-2: JP-25), which non-zero exit code
 a failure has. Two things that changed in 2.31.0-rc3 and cost nothing: its
 end-of-run recap (WARNING lines `Errors (N):` and `  -> <file>: <reason>`:
 `_jxlphoto_said` reads ERROR lines and the lines under them, never a WARNING
