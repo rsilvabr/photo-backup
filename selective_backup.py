@@ -52,7 +52,7 @@ from concurrent.futures import (FIRST_COMPLETED, ThreadPoolExecutor, TimeoutErro
 from dataclasses import dataclass, field, replace as _replace_fields
 from datetime import datetime, timedelta, timezone
 
-__version__ = "0.14.0-rc11"
+__version__ = "0.14.0-rc12"
 
 # ---- Export folders -------------------------------------------------------
 EXPORT_NAME_CONTAINS = "export"     # a folder whose name contains this (any case) is an export folder
@@ -1381,6 +1381,15 @@ class _Planner:
                     filtered.extend(group_records)
             chosen_keys = {rec[0] for rec in chosen}
             for key, errors in set_aside.items():
+                if key.startswith("?"):
+                    # no original beside the exports (a scan): its key is its own name,
+                    # so `SCAN_0010_jxlphoto-error` is the photo of `SCAN_0010` (rc12,
+                    # PB-1b item 5: it was copied next to that TIFF and counted as
+                    # "nothing else of their photo")
+                    own = "?" + os.path.basename(errors[0][2])[
+                        :-len(_JXLPHOTO_ERROR_SUFFIX)].casefold()
+                    if own in chosen_keys:
+                        key = own
                 if key in chosen_keys:      # another format of the photo is copied
                     self.stats.jxlphoto_error_skipped += len(errors)
                     self.stats.jxlphoto_error_skipped_bytes += sum(rec[3] for rec in errors)
@@ -4755,6 +4764,10 @@ class _Conversion:
     left_out: list = None   # JP-25 (rc11): [(kind, what)] the JXL would leave out of its TIFF
                             # (its marks, or the serve answer's not_perfect): the TIFF is kept
                             # as it is and no JXL is placed (`files` then has no hashes)
+    notes: list = None      # rc12 (PB-1b, item 1): [(class, reason)] of the serve answer's
+                            # not_perfect entries that decided nothing (no mark says them: a
+                            # metadata finding of the last check): the JXL is kept, and they
+                            # are logged (NOT PERFECT) and counted, for the owner to see
 
 
 def _tiff_lossless(profile, tokens):
@@ -5918,7 +5931,8 @@ def _encode_one(status, work, jxlphoto, flush=True, servers=None):
     conversion comes back with `left_out`, and the TIFF is kept as it is
     (_keep_as_tiff). A metadata_left_out entry without a mark (a finding of
     jxl-photo's last metadata check) changes nothing: serve and one call per
-    file decide the same (fix pass, m1)."""
+    file decide the same (fix pass, m1); it comes back in `notes`, for the
+    log and the summary (rc12, PB-1b item 1)."""
     planned = status.planned
     tiff = planned.src
     started = time.monotonic()
@@ -5991,6 +6005,12 @@ def _encode_one(status, work, jxlphoto, flush=True, servers=None):
                            [tuple(item) for item in files], kind="tiff", left_out=left_out,
                            seconds={"read": read - started, "convert": converted - read,
                                     "proof": time.monotonic() - converted})
+    # no mark and no picture_left_out: what the answer still names decided nothing, but
+    # it is not dropped silently (PB-1b, item 1): the caller logs it once the JXL is placed
+    notes = list(dict.fromkeys(                 # each finding once
+        (" ".join(str(entry.get("class") or "?").split()),
+         " ".join(str(entry.get("reason") or "").split())[:_JXLPHOTO_SAID_CHARS])
+        for entry in run.not_perfect or ())) or None
     taken = {item[5] for item in files if item[5] is not None}
     spare = (number for number in range(len(files)) if number not in taken)
     for item in files:
@@ -6006,7 +6026,7 @@ def _encode_one(status, work, jxlphoto, flush=True, servers=None):
     return _Conversion(stat0.st_size, stat0.st_mtime_ns, source_sha, work,
                        [tuple(item) for item in files], kind="tiff", lossless=lossless,
                        seconds={"read": read - started, "convert": converted - read,
-                                "proof": time.monotonic() - converted})
+                                "proof": time.monotonic() - converted}, notes=notes)
 
 
 class _SetAside:
@@ -6326,6 +6346,11 @@ def _keep_as_tiff(status, conversion, dest, stamp, catalog, log, keep_old_file, 
             with _ctrl_c_after():           # no current copy: the decision is not done
                 catalog.forget_not_converted(rel.casefold())
         raise
+    # the copy's row and an old JXL's move go to the disk now, not at the next periodic
+    # commit: a kill before it left a catalog that names a JXL already in versions\
+    # (MISSING_IN_BACKUP in the restore; rc12, PB-1b item 3). Kept TIFFs are few.
+    with _ctrl_c_after():
+        catalog.commit()
     info["kept_as_tiff"] = info.get("kept_as_tiff", 0) + 1
     info["bytes_kept_as_tiff"] = info.get("bytes_kept_as_tiff", 0) + planned.size
 
@@ -6342,12 +6367,13 @@ def _finish_kept_as_tiff(statuses, groups, rows_by_key, not_converted, dest, con
     `old_outputs`): the conversion says JP-25 again and the old group leaves
     once the TIFF copy is in place (or, should the new jxl-photo convert it
     whole, the new group replaces both). Else nothing retires the TIFF copy
-    in this run (`replaces` dropped): both stay."""
+    in this run (`replaces` dropped). The log says nothing of the TIFF copy:
+    a run stopped before it (cases row/tmp) left none yet (rc12, PB-1b 4)."""
     if not not_converted or not groups:
         return statuses
     tolerance = int(MTIME_TOLERANCE_S * 1_000_000_000)
     result = []
-    unfinished = 0
+    unfinished = [0, 0]                 # made again, left as they are
     for status in statuses:
         planned = status.planned
         if (planned.convert and planned.convert != JPEG_CONVERT and not status.reconvert
@@ -6361,23 +6387,30 @@ def _finish_kept_as_tiff(statuses, groups, rows_by_key, not_converted, dest, con
                     and row.settings == _profile_settings(planned.convert)):
                 old = status.old_outputs or tuple(rows_by_key[item.key].rel for item in group
                                                   if item.key in rows_by_key)
+                # rc12 (PB-1b item 4): no claim about the TIFF copy -- a run stopped
+                # before the copy (its row committed first) left none yet
                 if convert and old:
                     status = _replace_fields(status, status=ST_CHANGED, old_outputs=old,
                                              settings_only=status.status == ST_UP_TO_DATE,
                                              reconvert=True)
-                    what = "made again: its old JXL leaves once the TIFF copy is in place"
+                    what = "made again in this run"
+                    unfinished[0] += 1
                 else:
                     status = _replace_fields(status, replaces=None)
-                    what = "the TIFF copy and the old JXL both stay in this run"
-                unfinished += 1
+                    what = "no TIFF copy of it is set aside in this run"
+                    unfinished[1] += 1
                 if log is not None:
-                    log.log(f"KEPT AS TIFF UNFINISHED {tiff_rel}: an earlier run kept it as "
-                            f"TIFF (JP-25) and stopped before its old JXL left; {what}")
+                    log.log(f"KEPT AS TIFF UNFINISHED {tiff_rel}: kept as TIFF (JP-25) by an "
+                            f"earlier run that stopped before it was finished; {what}")
         result.append(status)
-    if unfinished and log is not None:
-        log.out(f"{_num(unfinished)} TIFF kept as they are by an earlier run that stopped "
-                f"before their old JXL left: their TIFF copy stays (KEPT AS TIFF UNFINISHED "
-                f"in the log)")
+    if any(unfinished) and log is not None:
+        said = [(count, text) for count, text in zip(unfinished, (
+            "made again in this run", "no TIFF copy of them is set aside in this run")) if count]
+        log.out(f"{_num(sum(unfinished))} TIFF kept as TIFF by an earlier run that stopped "
+                f"before it was finished: "
+                + ("; ".join(f"{_num(count)} {text}" for count, text in said)
+                   if len(said) > 1 else said[0][1])
+                + " (KEPT AS TIFF UNFINISHED in the log)")
     return result
 
 
@@ -6402,7 +6435,10 @@ def _copy_without_conversion(todo, args, dest, stamp, catalog, log, keep_old_fil
             except (OSError, sqlite3.Error) as exc:
                 info["errors"] += 1
                 log.log(f"ERROR {rel}: {exc}")
-            if finished % max(FLUSH_BATCH_FILES, 1) == 0:
+            # an old JXL group (or copy) set aside: on the disk at once, as in
+            # _convert_all (rc12, PB-1b item 3)
+            if (finished % max(FLUSH_BATCH_FILES, 1) == 0
+                    or status.old_outputs or status.replaces):
                 with _ctrl_c_after():
                     catalog.commit()
             done_bytes += status.planned.size
@@ -6639,7 +6675,7 @@ def _convert_all(args, statuses, dest, stamp, catalog, log, keep_old_file=None, 
     info = {} if info is None else info
     for name in ("converted", "failed", "retired", "retired_deleted", "bytes_in", "bytes_out",
                  "errors", "as_is", "bytes_as_is", "kept_as_tiff",
-                 "bytes_kept_as_tiff"):
+                 "bytes_kept_as_tiff", "not_perfect"):
         info.setdefault(name, 0)
     keep_old_file = keep_old_file or _keep_old_file
     todo = [status for status in statuses
@@ -6679,7 +6715,8 @@ def _convert_all(args, statuses, dest, stamp, catalog, log, keep_old_file=None, 
             f"({tool}{', serve mode' if serving else ''}; {' and '.join(pace)} at a time; "
             f"{_gb(sum(status.planned.size for status in todo))})")
     started = time.monotonic()
-    progress = {"finished": 0, "bytes": 0, "last_report": started, "committed": started}
+    progress = {"finished": 0, "bytes": 0, "last_report": started, "committed": started,
+                "dirty": False}
     total_bytes = sum(status.planned.size for status in todo)
     speed = _Speed()
     interrupted = False
@@ -6773,6 +6810,15 @@ def _convert_all(args, statuses, dest, stamp, catalog, log, keep_old_file=None, 
                 info["bytes_in"] += conversion.source_size
                 info["bytes_out"] += sum(item[2] for item in conversion.files)
                 catalog.forget_not_converted(status.planned.rel[:-len(".jxl")].casefold())
+                if conversion.notes:
+                    # what jxl-photo's answer named without a mark decided nothing, but
+                    # the JXL in the backup has it: one line per file, and a count
+                    # (rc12, PB-1b item 1; PB-2's report comes later)
+                    info["not_perfect"] += 1
+                    log.log(f"NOT PERFECT (report only) {status.planned.rel[:-len('.jxl')]}: "
+                            + "; ".join(f"{np_class}: {reason}" if reason else np_class
+                                        for np_class, reason in conversion.notes)
+                            + f" ({tool}; no mark: the JXL is kept)")
             except OSError as exc:
                 why = f"the JXL could not be put in place: {exc}"
                 conversion = None
@@ -6840,14 +6886,23 @@ def _convert_all(args, statuses, dest, stamp, catalog, log, keep_old_file=None, 
         progress["finished"] += 1
         finished = progress["finished"]
         # every placed group is on the disk with its row within CONVERT_COMMIT_S: a hard
-        # stop loses at most that much (rc10; every 50 files lost 45 groups on 27/11)
+        # stop loses at most that much (rc10; every 50 files lost 45 groups on 27/11). A
+        # TIFF that set something aside (an old JXL group, the TIFF copy its JXL replaced)
+        # is committed at once: until then the catalog names a file that has left, and a
+        # kill would make the restore say MISSING_IN_BACKUP (rc12, PB-1b item 3; TIFFs
+        # take seconds each, so this costs nothing; JPEGs keep the cadence)
         asked = time.monotonic()
-        if (finished % max(FLUSH_BATCH_FILES, 1) == 0
+        moved = (status.planned.convert != JPEG_CONVERT
+                 and bool(status.old_outputs or status.replaces))
+        if (moved or finished % max(FLUSH_BATCH_FILES, 1) == 0
                 or asked - progress["committed"] >= CONVERT_COMMIT_S):
             catalog.commit()
             progress["committed"] = time.monotonic()
+            progress["dirty"] = False
             timing["commit"] += progress["committed"] - asked
             timing["commits"] += 1
+        else:
+            progress["dirty"] = True
         progress["bytes"] += status.planned.size     # converted or kept as it is
         now = time.monotonic()
         if now - progress["last_report"] >= PROGRESS_EVERY_S or finished == total:
@@ -6871,6 +6926,15 @@ def _convert_all(args, statuses, dest, stamp, catalog, log, keep_old_file=None, 
                     index, status, queue = pending.pop(future)
                     queue[3] -= 1
                     finish(index, status, future)
+                asked = time.monotonic()
+                if progress["dirty"] and asked - progress["committed"] >= CONVERT_COMMIT_S:
+                    # the next file may be minutes away (a big TIFF): what finished
+                    # waits no longer than CONVERT_COMMIT_S for its rows (rc12, PB-1b 3)
+                    catalog.commit()
+                    progress["committed"] = time.monotonic()
+                    progress["dirty"] = False
+                    timing["commit"] += progress["committed"] - asked
+                    timing["commits"] += 1
                 submit_more()
         else:
             for index, status in enumerate(todo):
@@ -8828,6 +8892,11 @@ def _run_backup(args, log, stamp, plan_fn=None, mirror=None, plan_extra=None):
                     f"({_gb(convert_info['bytes_kept_as_tiff'])}): their JXL would leave part "
                     f"of them out (KEPT AS TIFF in the log, JP-25); not converted again while "
                     f"the file, jxl-photo and the profile stay the same")
+        if convert_info.get("not_perfect"):
+            log.out(f"JXL kept with a note of jxl-photo: {_num(convert_info['not_perfect'])} "
+                    f"(NOT PERFECT in the log): its answer named something without a mark in "
+                    f"the JXL, such as a metadata finding of its last check; for the report "
+                    f"only, the JXL is kept")
         if convert_info.get("as_is"):
             log.out(f"Conversion off: {_num(convert_info['as_is'])} TIFF/JPEG kept as they are "
                     f"({_gb(convert_info['bytes_as_is'])} copied); a run without --no-convert "
