@@ -99,7 +99,11 @@ is put in place once `CONVERT_COMMIT_S` seconds (2) passed since the last write:
 JXL put in place in those last seconds may have no row; the next run (full or
 resume) sets it aside in `versions\` and makes it again *(rc10; it was every 50
 files: 45 TIFF were made again on 27/11)*. A single conversion that takes longer
-has no write in between, and nothing to lose.
+has no write in between, and nothing to lose. Since rc12 what finished waits no
+longer than that for its rows even while a big TIFF is still being converted,
+and a TIFF that set something aside (its old JXL, the TIFF copy its JXL
+replaced) is written at once: a kill never leaves a catalog that names a file
+already moved (the restore said `MISSING_IN_BACKUP` until the next run).
 
 ## What the backup sets aside, and for how long
 

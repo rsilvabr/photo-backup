@@ -257,6 +257,19 @@ from the command line. A future job (e.g. a full mirror) is a new
   `LEFTOUT=` / `PAGE<n>_LEFTOUT=` / `NOTPERFECT=` in synthetic bytes; `FAKE_JXLPHOTO_NO_LEFTOUT`
   plays a jxl-photo without the mark; its serve answer has one `not_perfect` entry per finding.
   Tests: `tests/test_pb1_jp25.py`, `tests/test_pb1_checker_repro.py` (the checker's repros).
+  **v0.14.0-rc12 (round PB-1b, the six minors of PB-1's check):** a placed TIFF JXL whose
+  serve answer still names entries (`_Conversion.notes`: no mark, no `picture_left_out`) logs
+  `NOT PERFECT (report only) <rel>: <class>: <reason>` once per file and counts it
+  (`info["not_perfect"]`, summary `JXL kept with a note of jxl-photo`); `_keep_as_tiff` commits
+  at its end, `_convert_all`'s `finish` commits at once after a TIFF with `old_outputs` or
+  `replaces` (JPEGs keep the cadence), its wait loop commits what finished once
+  `CONVERT_COMMIT_S` passed (`progress["dirty"]`: the next file may be a slow TIFF), and
+  `_copy_without_conversion` commits after a file with `old_outputs`/`replaces`: a kill never
+  leaves a committed catalog naming a file that has left (the restore's MISSING_IN_BACKUP);
+  `KEPT AS TIFF UNFINISHED` makes no claim about a TIFF copy; in `_apply_formats` an error JXL
+  with an unmatched key (`?<stem>`) meets the chosen key of its name without
+  `_jxlphoto-error`. Tests: `tests/test_pb1b.py` (with the checker's stops at either kept TIFF
+  and every combination of one photo's exports).
 - `manifest_backup.py` — per-folder modes, read from `backup_manifest.csv`
   (gitignored; `backup_manifest.example.csv` is versioned) and
   `backup_modes.csv` (versioned, UTF-8; `--modes` reads another). The code

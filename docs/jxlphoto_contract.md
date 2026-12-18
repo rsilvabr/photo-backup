@@ -626,7 +626,8 @@ changing the encoder.
   `not_perfect` (`_JxlRun.not_perfect`): a `picture_left_out` entry is enough
   without a token; a `metadata_left_out` entry without a token (a finding of
   the last metadata check) is for a report only, so a single call and serve
-  mode decide the same. Any token keeps the TIFF as it is and no JXL (`_keep_as_tiff`: `KEPT AS TIFF ...
+  mode decide the same (since v0.14.0-rc12 every entry of a placed JXL's answer
+  is logged, `NOT PERFECT (report only)`, and counted in the summary). Any token keeps the TIFF as it is and no JXL (`_keep_as_tiff`: `KEPT AS TIFF ...
   (JP-25)`, exit 0): a `picture` token or a kind it does not know (fail
   closed), and, the source being a TIFF, a `metadata` token too (the owner's
   answer of 18/12/2026: a private tag of 64 MB that does not come back is not

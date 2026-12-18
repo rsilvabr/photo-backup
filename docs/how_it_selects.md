@@ -171,7 +171,9 @@ With `a>b>c`, two kinds of JXL do not count as "the photo's JXL":
   counts it: `JXL set aside by jxl-photo (_jxlphoto-error.jxl)`. When nothing
   else of the photo is in the export folders, it is copied all the same and
   the photo counts as exported: its RAW and sidecars go with it, as before
-  (`+ N JXL set aside by jxl-photo copied`).
+  (`+ N JXL set aside by jxl-photo copied`). An export with no original
+  beside it (a scan) is its own photo: `SCAN_0010_jxlphoto-error.jxl` belongs
+  to `SCAN_0010.tif` *(v0.14.0-rc12)*.
 - **A master that leaves part of its TIFF out**: jxl-photo 2.31.2 marks it
   (`jxlphoto-leftout:<picture|metadata>:<what>`: Photoshop layers, SubIFD
   images, pages; a private tag of 64 MB or more, DNG private data, content it

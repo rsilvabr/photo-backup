@@ -214,7 +214,9 @@ G:\2019\190815_Film\DSC_0002_Photoshop.tif  (layers)  ->  H:\BACKUP\2019\190815_
   marks of every page (and, in serve mode, the answer's `not_perfect`: a
   `picture_left_out` entry is enough even without a mark; a metadata finding
   with no mark is for the report only, so one call per file and serve mode
-  decide the same). A `picture` mark, or a kind of mark it does not know, keeps
+  decide the same: the JXL is kept, and since v0.14.0-rc12 the log says
+  `NOT PERFECT (report only) <file>: <class>: <reason>` and the summary counts
+  them, `JXL kept with a note of jxl-photo: N`). A `picture` mark, or a kind of mark it does not know, keeps
   the TIFF. So does a `metadata` mark: from a TIFF it is a private tag or
   Photoshop's resources over 64 MB, DNG private data or content jxl-photo
   could not check — in a backup that may be the working file itself.
@@ -233,10 +235,15 @@ G:\2019\190815_Film\DSC_0002_Photoshop.tif  (layers)  ->  H:\BACKUP\2019\190815_
   (without the mark) is converted again, the mark appears, the TIFF is copied
   as it is, and only then does the old JXL go to `versions\` (the mirror: its
   trash). A copy that fails leaves the old JXL where it is (exit 1). The
-  decision is in the catalog before anything moves: a run stopped between the
-  copy and the move (Ctrl+C, a kill, the old JXL in use) is finished by the next
-  run, even a plain one (`KEPT AS TIFF UNFINISHED` in the log): the TIFF copy
-  stays, the old JXL is made again and leaves; never the TIFF to `originals\`.
+  decision is in the catalog before anything moves: a run stopped after it
+  (before the copy, or between the copy and the move: Ctrl+C, a kill, the old
+  JXL in use) is finished by the next run, even a plain one (`KEPT AS TIFF
+  UNFINISHED` in the log): the TIFF is converted again, its copy goes in (or
+  stays, when it is there), and only then does the old JXL leave; never the
+  TIFF to `originals\`. Without jxl-photo (`--no-convert`) no TIFF copy of it
+  is set aside in that run. The catalog is written
+  right after each such TIFF, so a kill just after it leaves nothing for the
+  restore to miss *(v0.14.0-rc12)*.
 - The restore, the verify and the mirror see an ordinary TIFF copy.
 - In the export selection, a jxl-photo master that leaves part of its TIFF out
   (any mark) never stands in for that TIFF ([how_it_selects.md](how_it_selects.md#export-formats)).
@@ -293,7 +300,10 @@ says `serve mode`, and its end `jxl-photo serve: N processes for M files`.
   those last seconds of a run killed (`taskkill /F`, a power cut) may have no
   row; the next run (full or `--resume`) sets it aside in `versions\` and makes
   it again. It was every 50 files: 45 TIFF were made again on 27/11
-  ([pause and resume](reruns_and_moves.md#pause-and-resume-a-long-run)).
+  ([pause and resume](reruns_and_moves.md#pause-and-resume-a-long-run)). Since
+  rc12 a TIFF that set something aside (its old JXL, the TIFF copy its JXL
+  replaced, a TIFF kept as it is) is written at once, and nothing finished
+  waits longer than `CONVERT_COMMIT_S` while a big TIFF is still converted.
 - **The file was edited**: CHANGED. With `--update-changed` (always in the
   mirror) it is converted again; the old JXL goes to `versions\` (the
   mirror: to its trash).
