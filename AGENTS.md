@@ -118,10 +118,10 @@ from the command line. A future job (e.g. a full mirror) is a new
   JP-19: its bytecode is kept, a start is 0.08 s instead of 0.3-0.5 s) and
   `jxl_photo.py` with `-B` only when that script is not there. **What
   photo-backup needs from jxl-photo is a contract,
-  `docs/jxlphoto_contract.md` (仕様書, JP-1 to JP-25):**
+  `docs/jxlphoto_contract.md` (仕様書, JP-1 to JP-26):**
   the two command lines live once, in `_jxlphoto_encode_args` and
   `_jxlphoto_decode_args`; `_jxlphoto_problem` refuses a jxl-photo older than
-  `JXLPHOTO_MIN_VERSION` (2.31.2-dev2 since v0.14.0-rc11, JP-25 -- **the
+  `JXLPHOTO_MIN_VERSION` (2.31.2-dev5 since v0.14.0-rc13, JP-26; 2.31.2-dev2 in rc11/rc12, JP-25 -- **the
   release v0.14.0 must say `2.31.2`**: the release step changes it, after
   the contract test passes on jxl-photo's tag v2.31.2; 2.31.0 from rc8 to
   rc10: the release, its test versions refused; 2.31.0-rc3 refuses a `%` temp folder, JP-22; 2.31.0-rc1
@@ -276,6 +276,29 @@ from the command line. A future job (e.g. a full mirror) is a new
   with an unmatched key (`?<stem>`) meets the chosen key of its name without
   `_jxlphoto-error`. Tests: `tests/test_pb1b.py` (with the checker's stops at either kept TIFF
   and every combination of one photo's exports).
+  **v0.14.0-rc13 (round PB-F, plan `_AI_tools/photo-backup/261219_PBF_plan.md`): the last
+  round before v0.14.0.** (m2) `_copy_as_is` commits after the copy's row when the status has
+  `old_outputs`, before the old group's pages leave. (m4) the kill sentences of
+  `docs/reruns_and_moves.md` and above; the m1 limitation in `docs/tiff_to_jxl.md`. (item 5,
+  JP-26) a file jxl-photo 2.31.2-dev5+ leaves out on purpose (an original it copied beside a
+  JXL, `--on-imperfect complete`): `_jxlphoto_call(..., summary=True)` (only `_encode_one` and
+  `_transcode_one`; only a single call) adds `--summary-json`, `_jxlphoto_summary` reads its
+  `##JXLSUM## ` line into `_JxlRun.summary` (read only for JP-26: JP-25 and the notes read
+  `not_perfect`, the serve answer), `_jxlphoto_said` drops that line; `_left_out_on_purpose`
+  (the version gate `_JXLPHOTO_LEFT_OUT_SINCE` first; `class` `safety_gate`, `action` `left out
+  of the run`, `file` = the input, normcase) -> `_left_out_conversion`: no JXL =
+  `_Conversion.jxlphoto_left_out`, a JXL too = `_ConvertFailed (JP-26)`; `finish` hands it to
+  `_keep_left_out` (`LEFT OUT BY JXL-PHOTO`, `_keep_with_row`: the core it shares with
+  `_keep_as_tiff`; `_LEFT_OUT_REASON` row; `info["left_out"]`, never `failed`/`errors`/
+  `failures`, never proof for `_record_not_converted`); `_not_converted_again` gives a JP-26 row
+  up at once (`FileStatus.left_out_by_jxlphoto`, `LEFT OUT BY JXL-PHOTO AGAIN`, its own "This
+  run" row); `_finish_kept_as_tiff` takes a JP-26 row too (`LEFT OUT BY JXL-PHOTO UNFINISHED`).
+  The fake: `FAKE_JXLPHOTO_LEFT_OUT`, `_LEFT_OUT_SILENT`, `_LEFT_OUT_AS`, `--summary-json`.
+  (item 6) `_tiffs_with_jxl`: every TIFF of the photo when any chosen JXL is marked. (item 4)
+  `JXLPHOTO_MIN_VERSION` 2.31.2-dev5; the release step (2.31.2, `0.14.0`) is NOT in the code
+  yet: `tests/test_pbf.py::test_item4_the_release_step_cannot_forget_the_minimum` makes a
+  version without `-rc` need 2.31.2. Tests: `tests/test_pbf.py`, the contract's
+  `test_jp26_a_file_left_out_on_purpose_says_so`.
 - `manifest_backup.py` — per-folder modes, read from `backup_manifest.csv`
   (gitignored; `backup_manifest.example.csv` is versioned) and
   `backup_modes.csv` (versioned, UTF-8; `--modes` reads another). The code
@@ -963,7 +986,7 @@ Same as the sibling repo `jxl-photo`. Documents live in `AI_tools/`
 - `docs/captureone.md` — `captureone_backup.py`: what is kept, the restore,
   force and undo, its options and settings.
 - `docs/jxlphoto_contract.md` — the contract with jxl-photo (仕様書): every
-  item JP-1 to JP-25 with its rule, where it lives in both programs and what
+  item JP-1 to JP-26 with its rule, where it lives in both programs and what
   breaks; the minimum version and how it was measured; how to run the
   contract test against any jxl-photo or an old tag.
 - `docs/tiff_to_jxl.md` — a TIFF or JPEG kept as JXL in the backup (the file

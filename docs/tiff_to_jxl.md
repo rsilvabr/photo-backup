@@ -267,6 +267,30 @@ TIFF copy (exit 1). It never gives back less than the backup held before the
 stopped run (that JXL alone), and the next backup run mends the catalog: run the
 backup once more before you restore.
 
+## A file jxl-photo leaves out on purpose
+
+*(v0.14.0-rc13, [JP-26](jxlphoto_contract.md#jp-26--a-file-left-out-on-purpose-says-so))*
+With `--on-imperfect complete`, jxl-photo copies the original of an imperfect
+JXL (a layered TIFF, a CMYK JPEG) beside it and keeps a record of it. Given
+that copy alone, jxl-photo 2.31.2-dev5 and newer leaves it out on purpose (it
+is not a photo of its own while its photo is still there) and says so. This
+happens only when such a copy is in a folder the backup converts (a TIFF
+outside any export folder with a `Tiff` profile, a JPEG with `Jpeg = jxl`).
+
+- The copy is backed up **as it is**, by the same route as a TIFF kept as TIFF
+  (it may hold what nothing else holds). The log says `LEFT OUT BY JXL-PHOTO
+  <file>: jxl-photo leaves it out on purpose: <its reason> (jxl-photo ...,
+  JP-26); copied as it is`, the summary `Left out by jxl-photo: N`. **Not a
+  failure: exit 0.**
+- **It is not asked again** while the file, jxl-photo and the profile stay the
+  same: `LEFT OUT BY JXL-PHOTO AGAIN` in the log, a row `TIFF: left out by
+  jxl-photo (JP-26)` (or `JPEG`) in the summary. An edited file, another
+  jxl-photo, another profile or `--retry-conversions` ask once more.
+- In serve mode the answer says it; one call per file asks jxl-photo for its
+  `--summary-json` line to read the same thing. Anything else than exactly that
+  answer (an older jxl-photo, another file named, a JXL written as well) stays a
+  failed conversion: `CONVERT FAILED`, copied as it is, exit 1, as in rc12.
+
 ## How the conversions run: serve mode
 
 *(v0.14.0-rc7)* jxl-photo 2.31.0-rc3 can run as a server: one process

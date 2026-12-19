@@ -3,6 +3,15 @@
 The short notes of each recent release, newest first; the README keeps the
 current one. Every release in detail: [version_history.md](version_history.md).
 
+## v0.14.0-rc13 (test version, not released yet)
+
+2026-12-19. Ready for the release: the last fixes before v0.14.0. Needs jxl-photo 2.31.2-dev5. Everything of rc12 and below holds.
+
+- **Every TIFF of a photo whose JXL leaves something out comes along** (`jxl>tif>jpg`): also a newer version beside an older original jxl-photo copied next to the JXL. Before, only the TIFF beside the JXL came, unless an sRGB or mobile copy was there too. [How](how_it_selects.md#export-formats)
+- **A file jxl-photo leaves out on purpose is not a failure**: jxl-photo 2.31.2-dev5 says when the file it was given is an original it copied beside a JXL (`--on-imperfect complete`); the backup copies it as it is, exit 0 (`LEFT OUT BY JXL-PHOTO` in the log), and does not ask again while the file, jxl-photo and the profile stay the same. Before: `CONVERT FAILED`, exit 1. [JP-26](jxlphoto_contract.md#jp-26--a-file-left-out-on-purpose-says-so)
+- **A hard stop in the middle of a TIFF**: its copy is in the catalog before its old JXL starts to leave, so a restore made right after gives the TIFF back. [How](reruns_and_moves.md#pause-and-resume-a-long-run)
+- **jxl-photo 2.31.2-dev5 is the minimum** (the release v0.14.0 needs 2.31.2); the contract has 26 items.
+
 ## v0.14.0-rc12 (test version, not released yet)
 
 2026-12-18. Small fixes after the check of rc11. Needs jxl-photo 2.31.2-dev2 (unchanged). Everything of rc11 and below holds.
