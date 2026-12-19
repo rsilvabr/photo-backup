@@ -1029,26 +1029,22 @@ class _Planner:
     def _tiffs_with_jxl(self, selected, rest):
         """rc11 (JP-25): the TIFF records of `rest` (the formats an a>b>c
         selection leaves out for this photo) that come along with its chosen
-        JXL (`selected`): for each JXL that leaves part of its source out (any
-        `jxlphoto-leftout:` mark), the TIFF of the same name in the same folder
-        (what jxl-photo made it from); without one, every TIFF of the photo --
-        one too many, never one too few."""
+        JXL (`selected`). rc13 (PB-F, item 6): when any chosen JXL of the photo
+        leaves part of its source out (any `jxlphoto-leftout:` mark), EVERY TIFF
+        of the photo comes along -- the one jxl-photo made it from, an original
+        it copied beside the JXL (`--on-imperfect complete`), a newer version of
+        it -- one too many, never one too few; else none. (rc11/rc12 brought only
+        the TIFF of the JXL's name in its folder when there was one: a newer
+        version in TIFF16 stayed out unless a marked derivative was chosen too.)
+        The marks are read up to the first JXL that has one. A TIFF beside a JXL
+        WITHOUT a mark is not brought (A3b/H2 of the plan: telling an original
+        jxl-photo copied from a TIFF converted in place needs its record)."""
         tiff_extensions = FORMAT_GROUPS["tif"]
         tiffs = [rec for rec in rest if rec[1] in tiff_extensions]
-        if not tiffs:
-            return []
-        brought = {}
-        for jxl in selected:
-            if jxl[1] != ".jxl" or not self._leaves_something_out(jxl):
-                continue
-            folder = os.path.normcase(os.path.dirname(jxl[2]))
-            stem = os.path.splitext(os.path.basename(jxl[2]))[0].casefold()
-            beside = [rec for rec in tiffs
-                      if os.path.normcase(os.path.dirname(rec[2])) == folder
-                      and os.path.splitext(os.path.basename(rec[2]))[0].casefold() == stem]
-            for rec in beside or tiffs:
-                brought[id(rec)] = rec
-        return [rec for rec in tiffs if id(rec) in brought]
+        if tiffs and any(jxl[1] == ".jxl" and self._leaves_something_out(jxl)
+                         for jxl in selected):
+            return tiffs
+        return []
 
     def _role(self, rec):
         """_jxl_role of a chosen record. --analyze plans every line once per

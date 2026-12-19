@@ -759,3 +759,197 @@ def test_jp26_a_resume_does_the_same(pb, monkeypatch):
     rows = not_converted(pb.dest)
     assert all(rows[rel][1].startswith(sb._LEFT_OUT_REASON)
                for rel in (SENT_TIFF_REL, SENT_JPEG_REL))
+
+
+# ---- item 6: every TIFF of a photo whose chosen JXL is marked (plan 3.6, table A) -----------------
+from test_v05 import DERIVED, MASTER, jxl as jxl_bytes                     # noqa: E402
+
+MARK = "jxlphoto-leftout:picture:photoshop-layers"
+P = "DSC_0003_ProPhoto-g22_v1"          # the owner's export names
+V1, V2 = 7001, 7002                     # two versions of the TIFF (the sizes tell them apart)
+SELECT_EVENT = f"D/2026/{HOSTILE}"
+
+
+def _marked():
+    return jxl_bytes(*MASTER, MARK)
+
+
+def _perfect():
+    return jxl_bytes(*MASTER)
+
+
+# state: (the files of the photo's _EXPORT, the TIFFs rc13 selects, the TIFFs rc12 selected
+# without a marked derivative: the planner's sel_states_rc12.txt). The RAW is always there.
+TABLE_A = {
+    "A0": ({f"TIFF16/{P}.tif": V1, f"16B_JXL/{P}.jxl": _marked()},
+           {f"TIFF16/{P}.tif"}, {f"TIFF16/{P}.tif"}),
+    "A1": ({f"TIFF16/{P}.tif": V1, f"16B_JXL/{P}.tif": V1, f"16B_JXL/{P}.jxl": _marked()},
+           {f"TIFF16/{P}.tif", f"16B_JXL/{P}.tif"}, {f"16B_JXL/{P}.tif"}),
+    "A2": ({f"TIFF16/{P}.tif": V1, f"16B_JXL/{P}.tif": V1 + 8, f"16B_JXL/{P}.jxl": _marked()},
+           {f"TIFF16/{P}.tif", f"16B_JXL/{P}.tif"}, {f"16B_JXL/{P}.tif"}),
+    "A3": ({f"TIFF16/{P}.tif": V2, f"16B_JXL/{P}.tif": V1, f"16B_JXL/{P}.jxl": _marked()},
+           {f"TIFF16/{P}.tif", f"16B_JXL/{P}.tif"}, {f"16B_JXL/{P}.tif"}),
+    "A3s": ({f"TIFF16/{P}.tif": V2 + 50, f"16B_JXL/{P}.tif": V1,
+             f"16B_JXL/{P}.jxl": jxl_bytes(*MASTER, MARK, size=2100)},
+            {f"TIFF16/{P}.tif", f"16B_JXL/{P}.tif"}, {f"16B_JXL/{P}.tif"}),
+    "A3b": ({f"TIFF16/{P}.tif": V2, f"16B_JXL/{P}.tif": V1, f"16B_JXL/{P}.jxl": _perfect()},
+            set(), set()),                       # the limit, as rc12 (plan question 2)
+    "A5": ({f"16B_JXL/{P}.tif": V1, f"16B_JXL/{P}.jxl": _marked()},
+           {f"16B_JXL/{P}.tif"}, {f"16B_JXL/{P}.tif"}),
+    "A6": ({f"16B_JXL/{P}.tif": V1}, {f"16B_JXL/{P}.tif"}, {f"16B_JXL/{P}.tif"}),
+    "H1": ({f"TIFF16/{P}.tif": V2, f"16B_JXL/{P}.tif": V1, f"16B_JXL/{P}.jxl": _marked()},
+           {f"TIFF16/{P}.tif", f"16B_JXL/{P}.tif"}, {f"16B_JXL/{P}.tif"}),
+    "H2": ({f"16B_JXL/{P}.tif": V1, f"16B_JXL/{P}.jxl": _perfect()}, set(), set()),   # limit
+    "H4": ({f"16B_JXL/{P}.tif": V1 + 99, f"16B_JXL/{P}.jxl": _marked()},
+           {f"16B_JXL/{P}.tif"}, {f"16B_JXL/{P}.tif"}),
+    "H6": ({f"TIFF16/{P}.tif": V2, f"16B_JXL/{P} original.tif": V1,
+            f"16B_JXL/{P}.jxl": _marked()},
+           {f"TIFF16/{P}.tif", f"16B_JXL/{P} original.tif"},
+           {f"TIFF16/{P}.tif", f"16B_JXL/{P} original.tif"}),
+    "MV1": ({"TIFF16/DSC_0003_ProPhoto-g22_v1.tif": V1, "TIFF16/DSC_0003_ProPhoto-g22_v2.tif": 7100,
+             "16B_JXL/DSC_0003_ProPhoto-g22_v1.jxl": _marked(),
+             "16B_JXL/DSC_0003_ProPhoto-g22_v2.jxl": _perfect()},
+            {"TIFF16/DSC_0003_ProPhoto-g22_v1.tif", "TIFF16/DSC_0003_ProPhoto-g22_v2.tif"},
+            {"TIFF16/DSC_0003_ProPhoto-g22_v1.tif", "TIFF16/DSC_0003_ProPhoto-g22_v2.tif"}),
+    "MV2": ({"TIFF16/DSC_0003_ProPhoto-g22_v1.tif": V1, "TIFF16/DSC_0003_ProPhoto-g22_v2.tif": 7100,
+             "16B_JXL/DSC_0003_ProPhoto-g22_v1.tif": V1,
+             "16B_JXL/DSC_0003_ProPhoto-g22_v1.jxl": _marked(),
+             "16B_JXL/DSC_0003_ProPhoto-g22_v2.jxl": _perfect()},
+            {"TIFF16/DSC_0003_ProPhoto-g22_v1.tif", "TIFF16/DSC_0003_ProPhoto-g22_v2.tif",
+             "16B_JXL/DSC_0003_ProPhoto-g22_v1.tif"},
+            {"16B_JXL/DSC_0003_ProPhoto-g22_v1.tif"}),
+    "IN": ({f"TIFF16/{P}.tif": V1, f"TIFF16/{P}.jxl": _perfect()}, set(), set()),
+}
+D_NAME = "DSC_0003_sRGB_v1"
+
+
+def _select(tmp_path, files, *extra, raw=True):
+    """The TIFFs (and every rel) a jxl>tif>jpg dry run plans of the photo's _EXPORT, and
+    the stats; nothing is copied."""
+    root = tmp_path / "sel"
+    if root.exists():
+        shutil.rmtree(root)
+    event = root / SELECT_EVENT
+    event.mkdir(parents=True)
+    if raw:
+        (event / "DSC_0003.NEF").write_bytes(b"n" * 100)
+    for rel, data in files.items():
+        path = event / "_EXPORT" / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data if isinstance(data, bytes) else b"x" * data)
+    args = sb._build_parser().parse_args(argv_for(root / "D" / "2026", root / "dest", root / "D",
+                                                  "--dry-run", "--export-formats", "jxl>tif>jpg",
+                                                  *extra))
+    planned = sb.plan(args)
+    rels = {item.rel.replace("\\", "/").split("_EXPORT/", 1)[1]
+            for item in planned.files if "_EXPORT" in item.rel}
+    return {rel for rel in rels if rel.casefold().endswith((".tif", ".tiff"))}, rels, planned
+
+
+def _with_derivative(files):
+    """The marked sRGB derivative (the owner's full pipeline), when the master is marked."""
+    if any(rel.startswith("16B_JXL/") and rel.endswith(".jxl") and MARK.encode() in data
+           for rel, data in files.items() if isinstance(data, bytes)):
+        return {**files, f"sRGB/{D_NAME}.jxl": jxl_bytes(*DERIVED, MARK)}
+    return None
+
+
+@pytest.mark.parametrize("state", sorted(TABLE_A))
+def test_item6_table_a(tmp_path, state):
+    files, want, rc12 = TABLE_A[state]
+    tiffs, rels, planned = _select(tmp_path, files)
+    assert tiffs == want, (state, tiffs)
+    assert tiffs >= rc12, (state, "rc13 selects a superset of rc12", tiffs, rc12)
+    assert "DSC_0003.NEF" in {os.path.basename(item.rel) for item in planned.files}
+    stats = planned.stats
+    assert len(rels) + stats.export_filtered + stats.jxlphoto_error_skipped + \
+        stats.derivatives_skipped == len(files), (state, rels)      # planned or counted
+    full = _with_derivative(files)
+    if full is not None:
+        tiffs, rels, planned = _select(tmp_path, full)
+        assert tiffs == want, (state, "with the marked derivative", tiffs)
+        tiffs, rels, planned = _select(tmp_path, full, "--exclude-export-subfolders", "sRGB")
+        assert tiffs == want, (state, "the derivatives' folder excluded", tiffs)
+
+
+NEIGHBOURS = {
+    # two photos, each with its copy beside its marked JXL: each brings its own, not the other's
+    "two photos": ({"TIFF16/DSC_0003_v1.tif": V1, "16B_JXL/DSC_0003_v1.tif": V1,
+                    "16B_JXL/DSC_0003_v1.jxl": _marked(),
+                    "TIFF16/DSC_0004_v1.tif": V2, "16B_JXL/DSC_0004_v1.tif": V2,
+                    "16B_JXL/DSC_0004_v1.jxl": _perfect()},
+                   {"TIFF16/DSC_0003_v1.tif", "16B_JXL/DSC_0003_v1.tif"}),
+    # a name that only starts like the other (v1 / v10): one photo key, both versions come
+    "v1 and v10": ({"TIFF16/DSC_0003_v1.tif": V1, "16B_JXL/DSC_0003_v10.tif": V2,
+                    "16B_JXL/DSC_0003_v1.jxl": _marked()},
+                   {"TIFF16/DSC_0003_v1.tif", "16B_JXL/DSC_0003_v10.tif"}),
+    ".TIF and .tiff": ({"TIFF16/DSC_0003_v1.TIF": V1, "16B_JXL/DSC_0003_v1.tiff": V1,
+                        "16B_JXL/DSC_0003_v1.jxl": _marked()},
+                       {"TIFF16/DSC_0003_v1.TIF", "16B_JXL/DSC_0003_v1.tiff"}),
+    # the marked derivative alone (no master chosen): it is the chosen JXL, it is marked
+    "marked derivative alone": ({"TIFF16/DSC_0003_v1.tif": V1,
+                                 f"sRGB/{D_NAME}.jxl": jxl_bytes(*DERIVED, MARK)},
+                                {"TIFF16/DSC_0003_v1.tif"}),
+    # an error JXL beside the marked master: never the photo's format; the TIFFs come along
+    "error JXL and a marked master": ({"TIFF16/DSC_0003_v1.tif": V1,
+                                       "16B_JXL/DSC_0003_v1_jxlphoto-error.jxl": 300,
+                                       "16B_JXL/DSC_0003_v2.jxl": _marked()},
+                                      {"TIFF16/DSC_0003_v1.tif"}),
+    "a counter (2)": ({"TIFF16/DSC_0003_v1 (2).tif": V1, "16B_JXL/DSC_0003_v1 (2).tif": V1,
+                       "16B_JXL/DSC_0003_v1 (2).jxl": _marked()},
+                      {"TIFF16/DSC_0003_v1 (2).tif", "16B_JXL/DSC_0003_v1 (2).tif"}),
+    "metadata mark only": ({"TIFF16/DSC_0003_v1.tif": V2, "16B_JXL/DSC_0003_v1.tif": V1,
+                            "16B_JXL/DSC_0003_v1.jxl": jxl_bytes(
+                                *MASTER, "jxlphoto-leftout:metadata:tifftag-51169")},
+                           {"TIFF16/DSC_0003_v1.tif", "16B_JXL/DSC_0003_v1.tif"}),
+    "no mark, no TIFF beside": ({"TIFF16/DSC_0003_v1.tif": V1,
+                                 "16B_JXL/DSC_0003_v1.jxl": _perfect()}, set()),
+}
+
+
+@pytest.mark.parametrize("name", sorted(NEIGHBOURS))
+def test_item6_neighbours(tmp_path, name):
+    files, want = NEIGHBOURS[name]
+    tiffs, _rels, _planned = _select(tmp_path, files)
+    assert tiffs == want, (name, tiffs)
+
+
+def test_item6_a_scan_without_its_raw_brings_both(tmp_path):
+    files = {"TIFF16/SCAN_0010.tif": V2, "16B_JXL/SCAN_0010.tif": V1,
+             "16B_JXL/SCAN_0010.jxl": _marked()}
+    tiffs, _rels, _planned = _select(tmp_path, files, raw=False)
+    assert tiffs == {"TIFF16/SCAN_0010.tif", "16B_JXL/SCAN_0010.tif"}
+
+
+def test_item6_a_tiff_in_an_excluded_subfolder_stays_out(tmp_path):
+    files = {"TIFF16/DSC_0003_v1.tif": V2, "16B_JXL/DSC_0003_v1.tif": V1,
+             "16B_JXL/DSC_0003_v1.jxl": _marked()}
+    tiffs, _rels, planned = _select(tmp_path, files, "--exclude-export-subfolders", "TIFF16")
+    assert tiffs == {"16B_JXL/DSC_0003_v1.tif"}
+
+
+def test_item6_the_summary_counts_every_tiff_that_comes_along(tmp_path, capsys):
+    files, want, _rc12 = TABLE_A["A3"]
+    root = tmp_path / "sel"
+    event = root / SELECT_EVENT
+    for rel, data in {"DSC_0003.NEF": 100, **{f"_EXPORT/{k}": v for k, v in files.items()}}.items():
+        path = event / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data if isinstance(data, bytes) else b"x" * data)
+    dest = tmp_path / "バックアップ [x] 5%"
+    capsys.readouterr()
+    assert sb.main(argv_for(root / "D" / "2026", dest, root / "D", "--yes")) == 0
+    out = capsys.readouterr().out
+    assert "+ 2 TIFF copied" in out and "a JXL that leaves part of it out" in out
+    have = backed(dest)
+    for rel in want:
+        assert f"2026/{HOSTILE}/_EXPORT/{rel}" in have, rel
+
+
+@pytest.mark.parametrize("extra", [("--export-formats", "jxl+tif"), ("--unselected", "raw")])
+def test_item6_other_modes(tmp_path, extra):
+    """A `+` selection takes every TIFF anyway (the rule is a>b>c only); `--unselected raw`
+    changes nothing about the export files."""
+    files, want, _rc12 = TABLE_A["A3"]
+    tiffs, _rels, _planned = _select(tmp_path, files, *extra)
+    assert tiffs == want

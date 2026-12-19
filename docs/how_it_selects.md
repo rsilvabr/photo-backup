@@ -178,18 +178,30 @@ With `a>b>c`, two kinds of JXL do not count as "the photo's JXL":
   (`jxlphoto-leftout:<picture|metadata>:<what>`: Photoshop layers, SubIFD
   images, pages; a private tag of 64 MB or more, DNG private data, content it
   could not check; [JP-25](jxlphoto_contract.md#jp-25--a-jxl-says-what-it-leaves-out)).
-  When a photo's chosen JXL carries any such mark, its TIFF comes along, as
-  the conversion of a TIFF keeps it for any mark: the TIFF of the same name in
-  the same folder (what jxl-photo made it from), else every TIFF of that photo
-  — one too many, never one too few. Only then are the marks read (a few KB
-  per JXL, as for the derivatives). The summary says `+ N TIFF copied ...: TIFF
-  kept with a JXL that leaves part of it out (JP-25)`. A master made before
-  jxl-photo 2.31.2 has no mark and still stands in for its TIFF (make it again
-  with `--overwrite` to get one).
+  When a photo's chosen JXL carries any such mark, **every TIFF of that photo
+  comes along** *(v0.14.0-rc13)*, as the conversion of a TIFF keeps it for any
+  mark: the one jxl-photo made it from, an original it copied beside the JXL
+  (`--on-imperfect complete`), a newer version of it — one too many, never one
+  too few. (Before rc13 only the TIFF of the JXL's name in its folder came when
+  there was one: a newer version in another folder stayed out, unless an sRGB
+  or mobile copy of the master was chosen too.) Only then are the marks read (a
+  few KB per JXL, as for the derivatives). The summary says `+ N TIFF copied
+  ...: TIFF kept with a JXL that leaves part of it out (JP-25)`. A master made
+  before jxl-photo 2.31.2 has no mark and still stands in for its TIFF (make it
+  again with `--overwrite` to get one).
+- **A limit:** a TIFF beside a JXL **without** a mark is not selected. That is
+  the right choice for a TIFF converted in place, but it also leaves out an
+  original jxl-photo copied beside an older JXL when the photo was exported
+  again flat and its new JXL is whole (the old original then sits beside a
+  perfect JXL of the new version): telling the two apart would need
+  jxl-photo's record of what it copied. jxl-photo never deletes that original,
+  and a backup that already holds it keeps it (`not_selected`, never removed;
+  the mirror sends it to its trash).
 
 ```
 _EXPORT\16B_JXL\DSC_0003_v1_jxlphoto-error.jxl   not copied (set aside by jxl-photo)
 _EXPORT\16B_JXL\DSC_0004_v1.jxl                  copied (marked: photoshop-layers)
+_EXPORT\16B_JXL\DSC_0004_v1.tif                  copied: an original jxl-photo copied beside its JXL
 _EXPORT\TIFF16\DSC_0003_v1.tif                   copied: the photo has no JXL of its own
 _EXPORT\TIFF16\DSC_0004_v1.tif                   copied: its JXL leaves the layers out
 ```

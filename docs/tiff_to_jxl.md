@@ -246,7 +246,8 @@ G:\2019\190815_Film\DSC_0002_Photoshop.tif  (layers)  ->  H:\BACKUP\2019\190815_
   restore to miss *(v0.14.0-rc12)*.
 - The restore, the verify and the mirror see an ordinary TIFF copy.
 - In the export selection, a jxl-photo master that leaves part of its TIFF out
-  (any mark) never stands in for that TIFF ([how_it_selects.md](how_it_selects.md#export-formats)).
+  (any mark) never stands in for that TIFF, and every TIFF of that photo comes
+  along *(v0.14.0-rc13)* ([how_it_selects.md](how_it_selects.md#export-formats)).
 
 A TIFF already kept as JXL by an older jxl-photo is not looked at again by
 itself: `--reconvert-older` does it (every TIFF of an older jxl-photo, once).

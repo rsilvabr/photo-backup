@@ -252,7 +252,9 @@ from the command line. A future job (e.g. a full mirror) is a new
   (`Stats.jxlphoto_error_copied`; fix pass B1: else its RAW was left out); a chosen JXL with
   any `jxlphoto-leftout:` mark (`_Planner._leaves_something_out`, cached in `role_cache`; fix
   pass B2) brings the TIFF of its name in its folder, else every TIFF of the photo
-  (`_tiffs_with_jxl`, `Stats.leftout_tiffs`, planned). The fake reads a real TIFF's tags
+  (`_tiffs_with_jxl`, `Stats.leftout_tiffs`, planned; since rc13, PB-F item 6: every TIFF of
+  the photo whenever any chosen JXL is marked, none else -- a TIFF beside an UNMARKED JXL stays
+  out, the A3b/H2 limit written in `docs/how_it_selects.md`). The fake reads a real TIFF's tags
   (37724 picture, 50740 metadata, a private tag over `FAKE_JXLPHOTO_TAG_MAX`) and
   `LEFTOUT=` / `PAGE<n>_LEFTOUT=` / `NOTPERFECT=` in synthetic bytes; `FAKE_JXLPHOTO_NO_LEFTOUT`
   plays a jxl-photo without the mark; its serve answer has one `not_perfect` entry per finding.

@@ -639,8 +639,10 @@ changing the encoder.
   "only metadata" in a backup). Not tried again for that file, jxl-photo and
   settings (`not_converted` row, `_kept_as_tiff_row`, written before the copy;
   `_finish_kept_as_tiff` finishes a run stopped before an old JXL left). The
-  export selection reads the same token: a JXL with any `jxlphoto-leftout:`
-  token never stands in for its TIFF (`_Planner._tiffs_with_jxl`).
+  export selection reads the same token: a chosen JXL with any
+  `jxlphoto-leftout:` token never stands in for its TIFF, and brings every TIFF
+  of the photo (`_Planner._tiffs_with_jxl`; since v0.14.0-rc13: before, only
+  the TIFF of its name in its folder when there was one).
 - **jxl-photo (since 2.31.2-dev2; the release 2.31.2):** `LEFTOUT_PREFIX`,
   `_leftout_token` (`jxl_photo_common.py`), `_note_leftout`
   (`jxl_tiff_encoder.py`); the serve answer's `not_perfect`.

@@ -516,7 +516,8 @@ def test_a_master_that_leaves_the_picture_out_brings_its_tiff(tmp_path, capsys):
         "_EXPORT/16B_JXL/DSC_0004_v1.jxl": jxl_bytes(*LEFTOUT_MASTER),
         "_EXPORT/TIFF16/DSC_0004_v1.tif": 700,
         "_EXPORT/WEB/DSC_0004_v1.jpg": 200,
-        # the TIFF beside its JXL (what round 127 puts there): only that one comes
+        # the TIFF beside its JXL (what round 127 puts there): since rc13 every TIFF of the
+        # photo comes along (PB-F item 6; rc11/rc12: only the one beside its JXL)
         "DSC_0005.NEF": 100,
         "_EXPORT/16B_JXL/DSC_0005_v1.jxl": jxl_bytes(*LEFTOUT_MASTER),
         "_EXPORT/16B_JXL/DSC_0005_v1.tif": 701,
@@ -537,13 +538,13 @@ def test_a_master_that_leaves_the_picture_out_brings_its_tiff(tmp_path, capsys):
     })
     assert code == 0
     assert {"_EXPORT/TIFF16/DSC_0004_v1.tif", "_EXPORT/16B_JXL/DSC_0005_v1.tif",
+            "_EXPORT/TIFF16/DSC_0005_v1.tif",
             "_EXPORT/TIFF16/DSC_0006_v1.tif", "_EXPORT/TIFF16/DSC_0007_v1.tif"} <= have
-    assert "_EXPORT/TIFF16/DSC_0005_v1.tif" not in have
     assert "_EXPORT/WEB/DSC_0004_v1.jpg" not in have            # only TIFFs come along
     assert "_EXPORT/TIFF16/DSC_0008_v1.tif" not in have
     assert {f"_EXPORT/16B_JXL/DSC_000{n}_v1.jxl" for n in range(4, 9)} <= have
     out = capsys.readouterr().out
-    assert "+ 4 TIFF copied" in out and "a JXL that leaves part of it out" in out
+    assert "+ 5 TIFF copied" in out and "a JXL that leaves part of it out" in out
 
 
 def test_every_listed_file_is_still_planned_or_counted(tmp_path):
