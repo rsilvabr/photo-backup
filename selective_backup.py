@@ -6289,6 +6289,12 @@ def _copy_as_is(status, dest, stamp, catalog, log, keep_old_file, args,
                                             before_final=retire_old if in_the_way else None)
         catalog.upsert(copy, digest, size, mtime_ns)
         log.log(f"COPY {tiff_rel} (as it is: {why})")
+    if status.old_outputs:
+        # rc13 (m2 of PB-1b's check): the copy's row is on the disk before the first
+        # page of the old group leaves: a kill between two pages leaves the copy in
+        # the committed catalog, and a restore made right after gives it back
+        with _ctrl_c_after():
+            catalog.commit()
     # the JXL of an older version of this TIFF: the old copy of a changed file,
     # retired only now that the new bytes are in the backup
     for old_rel in status.old_outputs:
@@ -6405,7 +6411,9 @@ def _finish_kept_as_tiff(statuses, groups, rows_by_key, not_converted, dest, con
         result.append(status)
     if any(unfinished) and log is not None:
         said = [(count, text) for count, text in zip(unfinished, (
-            "made again in this run", "no TIFF copy of them is set aside in this run")) if count]
+            "made again in this run",
+            f"no TIFF copy of {'it' if unfinished[1] == 1 else 'them'} is set aside in this "
+            f"run")) if count]
         log.out(f"{_num(sum(unfinished))} TIFF kept as TIFF by an earlier run that stopped "
                 f"before it was finished: "
                 + ("; ".join(f"{_num(count)} {text}" for count, text in said)

@@ -264,8 +264,12 @@ from the command line. A future job (e.g. a full mirror) is a new
   at its end, `_convert_all`'s `finish` commits at once after a TIFF with `old_outputs` or
   `replaces` (JPEGs keep the cadence), its wait loop commits what finished once
   `CONVERT_COMMIT_S` passed (`progress["dirty"]`: the next file may be a slow TIFF), and
-  `_copy_without_conversion` commits after a file with `old_outputs`/`replaces`: a kill never
-  leaves a committed catalog naming a file that has left (the restore's MISSING_IN_BACKUP);
+  `_copy_without_conversion` commits after a file with `old_outputs`/`replaces`: a kill **after
+  a finished file** never leaves a committed catalog naming a file that has left (the restore's
+  MISSING_IN_BACKUP); inside one file `_copy_as_is` commits the copy's row before the old
+  group's pages leave (rc13, m2): a kill between pages leaves the old group's rows (MISSING for
+  it in a restore right after; the copy restores), one before the first page leaves both (m1's
+  CONFLICT, PB-2); the next run mends;
   `KEPT AS TIFF UNFINISHED` makes no claim about a TIFF copy; in `_apply_formats` an error JXL
   with an unmatched key (`?<stem>`) meets the chosen key of its name without
   `_jxlphoto-error`. Tests: `tests/test_pb1b.py` (with the checker's stops at either kept TIFF

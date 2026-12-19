@@ -251,6 +251,21 @@ G:\2019\190815_Film\DSC_0002_Photoshop.tif  (layers)  ->  H:\BACKUP\2019\190815_
 A TIFF already kept as JXL by an older jxl-photo is not looked at again by
 itself: `--reconvert-older` does it (every TIFF of an older jxl-photo, once).
 
+### Known limitation: a restore right after a stop inside one TIFF
+
+*(v0.14.0-rc13; to be mended in a later version, round PB-2)* Since rc13 the TIFF
+copy is in the catalog before its old JXL starts to leave, so a kill between two
+pages of the old JXL leaves a catalog whose restore gives the TIFF back byte for
+byte (and says `MISSING_IN_BACKUP` for the old JXL, part of which had left). One
+state is left: the TIFF copy **and** its whole old JXL both in the catalog — a
+kill right after the copy, before the first page of the old JXL left, or an old
+JXL that could not leave because a program held it open (an image viewer). A
+restore made before the next backup run then takes the old JXL first: it may
+write the old JXL's flattened TIFF at that name and then say `CONFLICT` for the
+TIFF copy (exit 1). It never gives back less than the backup held before the
+stopped run (that JXL alone), and the next backup run mends the catalog: run the
+backup once more before you restore.
+
 ## How the conversions run: serve mode
 
 *(v0.14.0-rc7)* jxl-photo 2.31.0-rc3 can run as a server: one process

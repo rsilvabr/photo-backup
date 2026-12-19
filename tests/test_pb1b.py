@@ -224,8 +224,8 @@ def test_4_unfinished_without_a_copy_says_nothing_of_one(pb, monkeypatch, capsys
             f"earlier run that stopped before it was finished; no TIFF copy of it is set aside "
             f"in this run") in log
     assert ("1 TIFF kept as TIFF by an earlier run that stopped before it was finished: no "
-            "TIFF copy of them is set aside in this run (KEPT AS TIFF UNFINISHED in the log)"
-            ) in out
+            "TIFF copy of it is set aside in this run (KEPT AS TIFF UNFINISHED in the log)"
+            ) in out            # rc13 (m4 of PB-1b's check): "it" for one file
     assert "TIFF copy stays" not in out + log and "both stay" not in log
     assert tiff_rel(LAYERED) + ".jxl" in backed(pb.dest)          # nothing left
     capsys.readouterr()

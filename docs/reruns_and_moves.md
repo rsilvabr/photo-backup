@@ -102,8 +102,16 @@ files: 45 TIFF were made again on 27/11)*. A single conversion that takes longer
 has no write in between, and nothing to lose. Since rc12 what finished waits no
 longer than that for its rows even while a big TIFF is still being converted,
 and a TIFF that set something aside (its old JXL, the TIFF copy its JXL
-replaced) is written at once: a kill never leaves a catalog that names a file
-already moved (the restore said `MISSING_IN_BACKUP` until the next run).
+replaced) is written at once: a kill **after** such a TIFF never leaves a
+catalog that names a file already moved (the restore said `MISSING_IN_BACKUP`
+until the next run). *(v0.14.0-rc13)* Inside one TIFF copied as it is (kept as
+TIFF, left out by jxl-photo, a failed conversion), its copy is in the catalog
+before its old JXL starts to leave. A kill in the middle of that TIFF can still
+leave both in the catalog: a restore made before the next backup run gives the
+TIFF back and says `MISSING_IN_BACKUP` for the old JXL when a page of it had
+already left, or says `CONFLICT` for the TIFF when none had (it may then write
+the old JXL's flattened TIFF; [known limitation](tiff_to_jxl.md#known-limitation-a-restore-right-after-a-stop-inside-one-tiff)).
+The next backup run mends both.
 
 ## What the backup sets aside, and for how long
 
