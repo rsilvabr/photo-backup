@@ -10,6 +10,7 @@ current one. Every release in detail: [version_history.md](version_history.md).
 - **Every TIFF of a photo whose JXL leaves something out comes along** (`jxl>tif>jpg`): also a newer version beside an older original jxl-photo copied next to the JXL. Before, only the TIFF beside the JXL came, unless an sRGB or mobile copy was there too. [How](how_it_selects.md#export-formats)
 - **A file jxl-photo leaves out on purpose is not a failure**: jxl-photo 2.31.2-dev5 says when the file it was given is an original it copied beside a JXL (`--on-imperfect complete`); the backup copies it as it is, exit 0 (`LEFT OUT BY JXL-PHOTO` in the log), and does not ask again while the file, jxl-photo and the profile stay the same. Before: `CONVERT FAILED`, exit 1. [JP-26](jxlphoto_contract.md#jp-26--a-file-left-out-on-purpose-says-so)
 - **A hard stop in the middle of a TIFF**: its copy is in the catalog before its old JXL starts to leave, so a restore made right after gives the TIFF back. [How](reruns_and_moves.md#pause-and-resume-a-long-run)
+- **A copy kept as it is is always in the catalog**: a hard stop right after a TIFF kept as TIFF (or a file left out by jxl-photo) took its name in the backup, before its row was written, left a copy the next runs did not record (`--verify full` said `NOT_BACKED_UP`, a restore did not give it back); now the next run records it.
 - **jxl-photo 2.31.2-dev5 is the minimum** (the release v0.14.0 needs 2.31.2); the contract has 26 items.
 
 ## v0.14.0-rc12 (test version, not released yet)

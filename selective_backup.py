@@ -4445,6 +4445,15 @@ def _adopt_rows(catalog, statuses):
         if (status.status == ST_UP_TO_DATE and not status.planned.convert
                 and status.adopt_sha256 is None):
             catalog.adopt(status.planned)
+        elif status.status == ST_UP_TO_DATE and status.planned.convert and status.given_up:
+            # rc13: a TIFF or JPEG given up (_not_converted_again: a failure, JP-25, JP-26)
+            # is its copy as it is, found current at its name. A run killed after that copy
+            # took its name and before its files row was committed (the not_converted row
+            # of JP-25/26 is committed first) left it without a row: no restore, no verify
+            # knew it. Adopted here (a row that is there already is left as it is)
+            planned = status.planned
+            catalog.adopt(PlannedFile(planned.src, planned.rel[:-len(".jxl")], planned.size,
+                                      planned.mtime_ns, planned.category))
     catalog.commit()
 
 

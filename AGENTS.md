@@ -295,7 +295,10 @@ from the command line. A future job (e.g. a full mirror) is a new
   run" row); `_finish_kept_as_tiff` takes a JP-26 row too (`LEFT OUT BY JXL-PHOTO UNFINISHED`).
   The fake: `FAKE_JXLPHOTO_LEFT_OUT`, `_LEFT_OUT_SILENT`, `_LEFT_OUT_AS`, `--summary-json`.
   (item 6) `_tiffs_with_jxl`: every TIFF of the photo when any chosen JXL is marked. (item 4)
-  `JXLPHOTO_MIN_VERSION` 2.31.2-dev5; the release step (2.31.2, `0.14.0`) is NOT in the code
+  `JXLPHOTO_MIN_VERSION` 2.31.2-dev5; `_adopt_rows` also adopts the copy of a given-up
+  TIFF/JPEG (a kill after a JP-25/26 copy took its name, before its files row: the
+  not_converted row is committed first; found by the coder's attack on item 5, rc11's B3
+  already had it). The release step (2.31.2, `0.14.0`) is NOT in the code
   yet: `tests/test_pbf.py::test_item4_the_release_step_cannot_forget_the_minimum` makes a
   version without `-rc` need 2.31.2. Tests: `tests/test_pbf.py`, the contract's
   `test_jp26_a_file_left_out_on_purpose_says_so`.

@@ -968,3 +968,41 @@ def test_item4_the_release_step_cannot_forget_the_minimum():
     assert sb._JXLPHOTO_LEFT_OUT_SINCE == "2.31.2-dev5"
     assert key(sb._JXLPHOTO_LEFT_OUT_SINCE) <= key(sb.JXLPHOTO_MIN_VERSION)
     assert sb.JXLPHOTO_RESTORE_MIN_VERSION == "2.30.0"
+
+
+# ---- found while attacking item 5 (rule 3): a copy at its name without its files row ---------------
+@pytest.mark.parametrize("kind", ["JP-25", "JP-26"])
+def test_a_kill_after_the_copy_took_its_name_before_its_row_is_mended(pb, monkeypatch, kind,
+                                                                      photobackup_log_dir):
+    """A fresh backup killed inside _keep_as_tiff / _keep_left_out after the copy took its
+    final name and before its files row was committed (the not_converted row was committed
+    first). The next runs give it up at once (KEPT AS TIFF AGAIN / LEFT OUT BY JXL-PHOTO
+    AGAIN): rc12/rc13 before the fix never wrote its files row, so the restore did not give
+    it back and --verify full said NOT_BACKED_UP. Now the given-up copy is adopted."""
+    if kind == "JP-25":
+        _only(pb, LAYERED)
+        name, rel = LAYERED, tiff_rel(LAYERED)
+    else:
+        _sent(pb, monkeypatch)
+        for other in (LAYERED, PLAIN):
+            (pb.src / FOLDER / other).unlink()
+        name, rel = SENT_TIFF, SENT_TIFF_REL
+    real_upsert, real_commit = sb._Catalog.upsert, sb._Catalog.commit
+
+    def upsert(self, planned, *args, **kwargs):
+        if os.path.basename(planned.rel) == name:
+            monkeypatch.setattr(sb._Catalog, "commit", lambda self: None)
+            raise Killed()
+        return real_upsert(self, planned, *args, **kwargs)
+    monkeypatch.setattr(sb._Catalog, "upsert", upsert)
+    with pytest.raises(Killed):
+        run(pb)
+    monkeypatch.setattr(sb._Catalog, "upsert", real_upsert)
+    monkeypatch.setattr(sb._Catalog, "commit", real_commit)
+    assert rel in backed(pb.dest) and rel in not_converted(pb.dest)
+    assert run(pb) == 0
+    assert run(pb) == 0
+    assert verify(pb) == 0
+    code, rows = _restore(pb, photobackup_log_dir)
+    assert code == 0 and (rel, "RESTORED") in rows, rows
+    assert sha(pb.out / rel) == sha(pb.src / rel)
