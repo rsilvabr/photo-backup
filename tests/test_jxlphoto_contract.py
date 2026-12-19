@@ -5,7 +5,7 @@ one (its jxl_photo.py or jxl-photo.exe):
     set PHOTOBACKUP_JXLPHOTO=C:\\path\\to\\jxl-photo\\jxl_photo.py
     python -m pytest tests/test_jxlphoto_contract.py -v
 
-Each test is one item of the contract (JP-1 ... JP-25): a failure names the
+Each test is one item of the contract (JP-1 ... JP-26): a failure names the
 item, and the document says where that item lives in both programs. Needs
 numpy and tifffile (jxl-photo needs them too), and djxl on PATH (jxl-photo
 checks every page of an encode with it: JP-20). About a minute: every call is

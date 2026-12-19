@@ -826,7 +826,9 @@ def test_j35_the_minimum_is_a_jxlphoto_that_checks_every_page():
     assert key("jxl-photo 2.31.0-rc1") < key(sb.JXLPHOTO_MIN_VERSION)
     # v0.14.0-rc11: the first that says what a JXL leaves out (JP-25), 2.31.2 in the release
     assert key("jxl-photo 2.31.1") < key(sb.JXLPHOTO_MIN_VERSION)
-    assert key("jxl-photo 2.31.2-dev2") >= key(sb.JXLPHOTO_MIN_VERSION)
+    # v0.14.0-rc13: the first that passes JP-26 is 2.31.2-dev5 (dev4 is refused, before and
+    # after the release step)
+    assert key("jxl-photo 2.31.2-dev4") < key(sb.JXLPHOTO_MIN_VERSION)
     assert key("jxl-photo 2.31.2") >= key(sb.JXLPHOTO_MIN_VERSION)
     assert key("jxl-photo 2.30.2") < key(sb.JXLPHOTO_MIN_VERSION)
     assert key("jxl-photo 2.30.2") >= key(sb.JXLPHOTO_RESTORE_MIN_VERSION)

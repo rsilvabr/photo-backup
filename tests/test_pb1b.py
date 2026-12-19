@@ -87,7 +87,7 @@ def test_3_a_hard_kill_right_after_a_kept_tiff_restores_whole(pb, monkeypatch,
     commit. rc11: the catalog still named the moved JXL, the restore said
     MISSING_IN_BACKUP (exit 1)."""
     monkeypatch.setenv("FAKE_JXLPHOTO_NO_LEFTOUT", "1")
-    version(monkeypatch, "2.31.2-dev2")
+    version(monkeypatch, "2.31.2")   # older than the fake's 9.9.9, taken by the minimum (rc13)
     assert backup(pb) == 0
     assert tiff_rel(LAYERED) + ".jxl" in backed(pb.dest)
     monkeypatch.delenv("FAKE_JXLPHOTO_NO_LEFTOUT")
@@ -154,7 +154,7 @@ def test_3_a_hard_kill_after_a_reconverted_tiff_restores_whole(pb, monkeypatch,
     """A JXL of an older jxl-photo made again (--reconvert-older): the old group leaves
     as the new one takes its place; killed before the next periodic commit."""
     _only(pb, PLAIN)
-    version(monkeypatch, "2.31.2-dev2")
+    version(monkeypatch, "2.31.2")   # older than the fake's 9.9.9, taken by the minimum (rc13)
     assert backup(pb) == 0
     version(monkeypatch, "9.9.9")
     put_back = _kill_before_the_last_commit(monkeypatch)
@@ -192,7 +192,7 @@ def _stopped_before_the_copy(pb, monkeypatch):
     """--reconvert-older killed right after the JP-25 row of the layered TIFF was
     committed, before its copy: no TIFF copy, the flattened JXL current."""
     monkeypatch.setenv("FAKE_JXLPHOTO_NO_LEFTOUT", "1")
-    version(monkeypatch, "2.31.2-dev2")
+    version(monkeypatch, "2.31.2")   # older than the fake's 9.9.9, taken by the minimum (rc13)
     assert backup(pb) == 0
     monkeypatch.delenv("FAKE_JXLPHOTO_NO_LEFTOUT")
     version(monkeypatch, "9.9.9")
@@ -276,7 +276,7 @@ def _stopped_reconvert_then_plain(pb, monkeypatch, which):
     --reconvert-older stopped by Ctrl+C at the catalog write of the kept TIFF `which`
     (None: whichever comes first), then two plain runs. Returns where it stopped."""
     monkeypatch.setenv("FAKE_JXLPHOTO_NO_LEFTOUT", "1")      # an older jxl-photo: no mark
-    version(monkeypatch, "2.31.2-dev2")
+    version(monkeypatch, "2.31.2")   # older than the fake's 9.9.9, taken by the minimum (rc13)
     assert backup(pb) == 0
     assert {tiff_rel(LAYERED) + ".jxl", tiff_rel(BIGTAG) + ".jxl"} <= backed(pb.dest)
     monkeypatch.delenv("FAKE_JXLPHOTO_NO_LEFTOUT")

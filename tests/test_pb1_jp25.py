@@ -6,7 +6,7 @@ A TIFF whose JXL would leave part of it out (jxl-photo 2.31.2's mark
 exit 0, counted, not converted again while the file, jxl-photo and the
 profile stay the same. In an a>b>c export selection a `_jxlphoto-error.jxl`
 is never the photo's JXL, and a master that leaves part of the picture out
-brings its TIFF along. `dev` test versions in order, the minimum 2.31.2-dev2.
+brings its TIFF along. `dev` test versions in order, the minimum 2.31.2-dev2 (rc13: dev5).
 jxl-photo is played by tests/fake_jxlphoto.py, which reads a real TIFF's tags."""
 import hashlib
 import json
@@ -245,7 +245,7 @@ def _flattened_then_reconvert(pb, monkeypatch, stop):
     then --reconvert-older stopped by `stop(rel)` when the old JXL is about to
     leave (after the TIFF copy is in place)."""
     monkeypatch.setenv("FAKE_JXLPHOTO_NO_LEFTOUT", "1")
-    version(monkeypatch, "2.31.2-dev2")
+    version(monkeypatch, "2.31.2")   # older than the fake's 9.9.9, taken by the minimum (rc13)
     assert backup(pb) == 0
     assert tiff_rel(LAYERED) + ".jxl" in backed(pb.dest)
     monkeypatch.delenv("FAKE_JXLPHOTO_NO_LEFTOUT")
@@ -327,7 +327,7 @@ def test_without_jxl_photo_an_unfinished_tiff_is_not_retired(pb, monkeypatch):
 def test_reconvert_older_puts_the_tiff_in_before_the_old_jxl_leaves(pb, monkeypatch,
                                                                      photobackup_log_dir):
     monkeypatch.setenv("FAKE_JXLPHOTO_NO_LEFTOUT", "1")     # a jxl-photo that writes no mark
-    version(monkeypatch, "2.31.2-dev2")
+    version(monkeypatch, "2.31.2")   # older than the fake's 9.9.9, taken by the minimum (rc13)
     assert backup(pb) == 0
     assert tiff_rel(LAYERED) + ".jxl" in backed(pb.dest)    # flattened: what rc10 kept
     monkeypatch.delenv("FAKE_JXLPHOTO_NO_LEFTOUT")
@@ -436,15 +436,20 @@ def test_dev_versions_in_order():
     assert key("2.31.2-weird") < key("2.31.2-dev1")             # no known kind: the oldest
 
 
-def test_the_minimum_refuses_dev1(pb, monkeypatch, capsys):
-    assert sb.JXLPHOTO_MIN_VERSION == "2.31.2-dev2"
-    version(monkeypatch, "2.31.2-dev1")                         # writes no mark
+def test_the_minimum_refuses_dev4(pb, monkeypatch, capsys):
+    """rc13: the minimum is 2.31.2-dev5, the first that passes JP-26 (dev4 says nothing of
+    a file it leaves out on purpose); the release v0.14.0 says 2.31.2 (the guard test in
+    tests/test_pbf.py)."""
+    if "-rc" not in sb.__version__:
+        pytest.skip("the release's minimum is 2.31.2: test_pbf's guard test checks it")
+    assert sb.JXLPHOTO_MIN_VERSION == "2.31.2-dev5"
+    version(monkeypatch, "2.31.2-dev4")                         # says no JP-26 entry
     assert backup(pb) == 2
-    assert "jxl-photo 2.31.2-dev1 is older than 2.31.2-dev2" in capsys.readouterr().err
+    assert "jxl-photo 2.31.2-dev4 is older than 2.31.2-dev5" in capsys.readouterr().err
     assert not pb.dest.exists() or not backed(pb.dest)
     version(monkeypatch, "2.31.1")
     assert backup(pb) == 2
-    version(monkeypatch, "2.31.2-dev2")
+    version(monkeypatch, "2.31.2-dev5")
     assert backup(pb) == 0
     assert sb.JXLPHOTO_RESTORE_MIN_VERSION == "2.30.0"          # the restore's: unchanged
 

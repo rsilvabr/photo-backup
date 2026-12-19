@@ -63,7 +63,7 @@ def test_b2_a_master_that_leaves_metadata_of_a_tiff_out_brings_its_tiff(tmp_path
 @pytest.mark.parametrize("how", ["ctrl_c", "retire_fails"])
 def test_b3_an_interrupted_reconvert_never_demotes_the_kept_tiff(pb, monkeypatch, how):
     monkeypatch.setenv("FAKE_JXLPHOTO_NO_LEFTOUT", "1")      # an older jxl-photo: no mark
-    version(monkeypatch, "2.31.2-dev2")
+    version(monkeypatch, "2.31.2")   # older than the fake's 9.9.9, taken by the minimum (rc13)
     assert backup(pb) == 0
     assert tiff_rel(LAYERED) + ".jxl" in backed(pb.dest)
     monkeypatch.delenv("FAKE_JXLPHOTO_NO_LEFTOUT")

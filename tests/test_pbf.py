@@ -953,3 +953,18 @@ def test_item6_other_modes(tmp_path, extra):
     files, want, _rc12 = TABLE_A["A3"]
     tiffs, _rels, _planned = _select(tmp_path, files, *extra)
     assert tiffs == want
+
+
+# ---- item 4: the versions (plan 3.4) -----------------------------------------------------------------
+def test_item4_the_release_step_cannot_forget_the_minimum():
+    """A test version (-rc) needs jxl-photo 2.31.2-dev5 or newer (the first that passes the
+    26 items); the release v0.14.0 needs 2.31.2 itself (AGENTS.md: changed after the contract
+    test passes on jxl-photo's tag v2.31.2)."""
+    key = sb._version_key
+    if "-rc" in sb.__version__:
+        assert key(sb.JXLPHOTO_MIN_VERSION) >= key("2.31.2-dev5"), sb.JXLPHOTO_MIN_VERSION
+    else:
+        assert sb.JXLPHOTO_MIN_VERSION == "2.31.2", (sb.__version__, sb.JXLPHOTO_MIN_VERSION)
+    assert sb._JXLPHOTO_LEFT_OUT_SINCE == "2.31.2-dev5"
+    assert key(sb._JXLPHOTO_LEFT_OUT_SINCE) <= key(sb.JXLPHOTO_MIN_VERSION)
+    assert sb.JXLPHOTO_RESTORE_MIN_VERSION == "2.30.0"
