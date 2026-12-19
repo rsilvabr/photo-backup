@@ -8,7 +8,7 @@ work: change anything else in jxl-photo freely; change one of these items and
 photo-backup breaks — safely (it stops, or keeps the TIFF as it is), but it
 breaks.
 
-Each item has a number, **JP-1** to **JP-25**, used in three places:
+Each item has a number, **JP-1** to **JP-26**, used in three places:
 
 - here: the rule, where it lives in each program, what breaks;
 - in photo-backup's messages: `CONVERT FAILED <file>: ... (JP-5)`, a restore's
@@ -128,11 +128,13 @@ It fails closed; nothing is ever left without a copy:
   or an older one, is refused — exit 2, nothing read, nothing written; so is a
   backup with a `Tiff` profile when djxl is not on PATH (jxl-photo needs it to
   check the pages).
-- **During a backup** (JP-2 to JP-9, JP-15, JP-16, JP-18, JP-20, JP-23): a conversion whose result fails a check is
+- **During a backup** (JP-2 to JP-9, JP-15, JP-16, JP-18, JP-20, JP-23, JP-26): a conversion whose result fails a check is
   `CONVERT FAILED <file>: <why> (JP-n)` in the log — for a jxl-photo error,
   its own ERROR line, and the path of its log of that conversion, kept in
   `Logs\jxl-photo` —; that TIFF is copied as it is, the run exits 1, and the
-  next run tries again. Only space is lost.
+  next run tries again. Only space is lost. A file jxl-photo leaves out on
+  purpose (JP-26) is copied as it is with exit 0; when JP-26 breaks, it is such
+  a failure again.
 - **During a restore** (JP-10 to JP-13, JP-16, JP-18): `ERROR <file>: <why> (JP-10)`;
   nothing is written at the target, the JXL stays in the backup, and
   `--convert-back none` still gives it as it is. Any jxl-photo that keeps the
@@ -181,7 +183,8 @@ changing the encoder.
 
   (`jxl-photo.exe encode ...` the same.) The arguments are photo-backup's
   `_jxlphoto_encode_args`, run as JP-19 says (or `python -B jxl_photo.py`) with
-  the environment of JP-12. `--verify-roundtrip`: since jxl-photo 2.31.0-rc1
+  the environment of JP-12. A single call (not a serve job) adds
+  `--summary-json` (JP-26, since v0.14.0-rc13). `--verify-roundtrip`: since jxl-photo 2.31.0-rc1
   every page is checked before it takes its name (JP-20); up to 2.30.x it
   compared pixels only in front of a deletion (`--delete-source`), so in this
   command it checked nothing (found on 2026-11-19).
@@ -394,7 +397,8 @@ changing the encoder.
   it cannot keep losslessly (a CMYK JPEG) ends with a non-zero exit. The
   arguments are `_jxlphoto_transcode_args`. The JXL of a JPEG carries **no XMP
   marks** (they would break the rebuilding of JP-16): photo-backup's proof is
-  JP-16, not JP-5.
+  JP-16, not JP-5. A single call (not a serve job) adds `--summary-json`
+  (JP-26, since v0.14.0-rc13); the rebuild of JP-16 does not.
 - **jxl-photo:** `jxl_photo.py` `_BACKEND_COMMANDS` (`transcode` →
   `jxl_jpeg_transcoder.py`), its `--force-transcode`.
 - **If it breaks:** `CONVERT FAILED ... (JP-15)`; the JPEG is copied as it is.
@@ -623,8 +627,9 @@ changing the encoder.
   folder.
 - **photo-backup:** `_encode_one` reads the tokens (`_jxl_tokens`, `_leftout`)
   of every page, after every other proof, and the serve answer's
-  `not_perfect` (`_JxlRun.not_perfect`): a `picture_left_out` entry is enough
-  without a token; a `metadata_left_out` entry without a token (a finding of
+  `not_perfect` (`_JxlRun.not_perfect`; a single call reads its
+  `--summary-json` line only for JP-26, since v0.14.0-rc13): a
+  `picture_left_out` entry is enough without a token; a `metadata_left_out` entry without a token (a finding of
   the last metadata check) is for a report only, so a single call and serve
   mode decide the same (since v0.14.0-rc12 every entry of a placed JXL's answer
   is logged, `NOT PERFECT (report only)`, and counted in the summary). Any token keeps the TIFF as it is and no JXL (`_keep_as_tiff`: `KEPT AS TIFF ...
@@ -646,6 +651,44 @@ changing the encoder.
   (every page marked) and a plain one (no token), each by a single call and by
   a serve job through photo-backup's own client; no copy of the TIFF in the
   output folder.
+
+### JP-26 — A file left out on purpose says so
+
+- **Rule:** when a run of one file (the encode of JP-2, the transcode of
+  JP-15, or a serve job of either) is given a file that jxl-photo leaves out on
+  purpose — an original it copied beside a JXL earlier (`--on-imperfect
+  complete`), which its record names, while that photo is still there — it
+  exits 0, writes no `*.jxl`, and says so in one entry of `not_perfect`:
+  `class` `safety_gate`, `action` `left out of the run`, `file` the input it
+  was given. A serve job (JP-23) carries it in its answer; a single call with
+  `--summary-json` prints it in its one `##JXLSUM## {...}` line on stdout.
+  photo-backup adds `--summary-json` to a single call of JP-2 and JP-15 (never
+  to a serve process's options).
+- **photo-backup:** `_left_out_on_purpose` (only for jxl-photo
+  `_JXLPHOTO_LEFT_OUT_SINCE` = 2.31.2-dev5 or newer; the entry's `file` is the
+  input, normcased; `_jxlphoto_summary` reads the `--summary-json` line of a
+  single call, `_JxlRun.summary`; `_jxlphoto_said` never quotes it):
+  `_encode_one` and `_transcode_one` return the conversion with
+  `jxlphoto_left_out`; `_keep_left_out` copies the file as it is (`LEFT OUT BY
+  JXL-PHOTO ... (JP-26)`, exit 0) and records it (`not_converted` row,
+  `_left_out_row`, written before the copy) so the next runs do not ask again
+  while the file, jxl-photo and the settings stay the same (`LEFT OUT BY
+  JXL-PHOTO AGAIN`). A JXL written together with that entry is a failure
+  (`CONVERT FAILED ... (JP-26)`). The words `left out of the run` are the only
+  thing that tells this entry from other `safety_gate` entries.
+- **jxl-photo (since 2.31.2-dev5):** `_RECORDED_ACTION`, `_RECORDED_SINGLE`,
+  `_note_recorded_original`, `_drop_sent_originals(single=...)` in
+  `jxl_photo_common.py`; the serve answer's `not_perfect`; `emit_summary_json`
+  of `jxl_tiff_encoder.py` and `jxl_jpeg_transcoder.py` (the line's
+  `SUMMARY_PREFIX` in `jxl_photo_common.py`).
+- **If it breaks:** the file is `CONVERT FAILED ... (JP-3)` (`(JP-15)` for a
+  JPEG), copied as it is, the run exits 1 and the next run tries again, as with
+  jxl-photo 2.31.2-dev4 and older. Nothing is lost. The contract test makes the
+  state with jxl-photo itself (a layered TIFF and a CMYK JPEG, `--mode 2
+  --on-imperfect complete`), then runs a single call and a serve job on each
+  copy through photo-backup's own client; as a control, the photo itself is
+  converted (marked, JP-25) and, with the photo gone, the TIFF copy is converted
+  too (it is the photo then).
 
 ## Known limitations (recorded, not fixed)
 

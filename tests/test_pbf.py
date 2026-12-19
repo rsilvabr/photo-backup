@@ -6,6 +6,10 @@ round before v0.14.0.
   catalog, and a restore made right after gives the TIFF back byte for byte.
 - m5: `--no-convert` commits after a file with an old group (its test).
 - m4: the docs' sentence about a kill, and "it" for one file in KEPT AS TIFF UNFINISHED.
+- item 5 (JP-26): a file jxl-photo 2.31.2-dev5 leaves out on purpose (an original it copied
+  beside a JXL) is copied as it is, exit 0, LEFT OUT BY JXL-PHOTO, not asked again; a single
+  call asks for --summary-json to read it; a jxl-photo older than dev5, or any other shape,
+  stays a failed conversion (fail closed).
 
 jxl-photo is played by tests/fake_jxlphoto.py, serve mode and one call per file."""
 import os
@@ -19,7 +23,7 @@ import pytest
 import restore_backup as rb
 import selective_backup as sb
 
-from conftest import argv_for, latest_log, make_tree
+from conftest import argv_for, latest_log, make_tree, row_count
 from test_pb1_jp25 import (BIGTAG, FOLDER, HOSTILE, LAYERED, PLAIN, Killed,  # noqa: F401
                            backed, backup, not_converted, pb, sha, tiff_rel, version)
 from test_tiff_jxl import converted, newest_csv, under
@@ -111,7 +115,8 @@ def _copy_restores(pb, log_dir, name):
 
 def verify(env, how="full"):
     return sb.main(argv_for(env.src / "2019", env.dest, env.src, "--unexported", "copy",
-                            "--export-formats", "all", "--tiff", "jxl", "--verify", how))
+                            "--export-formats", "all", "--tiff", "jxl", "--jpeg", "jxl",
+                            "--verify", how))
 
 
 def _mended(pb, log_dir, name):
@@ -392,3 +397,365 @@ def test_m4_unfinished_says_it_for_one_file_and_them_for_more(pb, monkeypatch, c
     assert (f"{count} TIFF kept as TIFF by an earlier run that stopped before it was finished: "
             f"no TIFF copy of {word} is set aside in this run (KEPT AS TIFF UNFINISHED in the "
             f"log)") in out, out
+
+
+# ---- item 5: a file jxl-photo leaves out on purpose (JP-26, plan 3.5, table B) ---------------------
+SENT_TIFF = "sent a [1] 50%off.tif"             # the original jxl-photo copied beside a JXL
+SENT_JPEG = "sent c [1].jpeg"
+SENT_TIFF_REL = f"{FOLDER}/JXL/{SENT_TIFF}"
+SENT_JPEG_REL = f"{FOLDER}/JXLJ/{SENT_JPEG}"
+
+
+def _sent(pb, monkeypatch):
+    """The layered TIFF, the plain TIFF and two copies jxl-photo made earlier (a TIFF in
+    JXL\\ and a JPEG in JXLJ\\), which the fake leaves out of the run on purpose."""
+    _only(pb, LAYERED, PLAIN)
+    make_tree(pb.src, {SENT_TIFF_REL: "TIFF16 a sent copy " * 40,
+                       SENT_JPEG_REL: b"\xff\xd8a sent CMYK JPEG" * 30})
+    monkeypatch.setenv("FAKE_JXLPHOTO_LEFT_OUT", "sent ")
+    for name in ("FAKE_JXLPHOTO_LEFT_OUT_SILENT", "FAKE_JXLPHOTO_LEFT_OUT_AS"):
+        monkeypatch.delenv(name, raising=False)
+
+
+def run(pb, *extra):
+    return backup(pb, "--jpeg", "jxl", *extra)
+
+
+def asked(pb, name):
+    """How many encodes or transcodes to JXL of the file `name` jxl-photo was asked for."""
+    import json
+    if not pb.calls.exists():
+        return 0
+    count = 0
+    for path in pb.calls.glob("*.json"):
+        call = json.loads(path.read_text(encoding="utf-8"))
+        if (call[0] in ("encode", "transcode") and call[1] != "--version"
+                and "--format" not in call and os.path.basename(call[1]) == name):
+            count += 1
+    return count
+
+
+def _win(rel):
+    return rel.replace("/", "\\")
+
+
+def test_jp26_a_file_left_out_on_purpose_is_copied_as_it_is_exit_0(pb, monkeypatch, capsys,
+                                                                   photobackup_log_dir):
+    _sent(pb, monkeypatch)
+    capsys.readouterr()
+    assert run(pb) == 0
+    log = latest_log(photobackup_log_dir)
+    out = capsys.readouterr().out
+    have = backed(pb.dest)
+    for rel in (SENT_TIFF_REL, SENT_JPEG_REL):
+        assert rel in have and rel + ".jxl" not in have, rel
+        assert sha(pb.dest / rel) == sha(pb.src / rel)
+        assert (f"LEFT OUT BY JXL-PHOTO {_win(rel)}: jxl-photo leaves it out on purpose: this "
+                f"toolkit copied the original of ") in log
+        assert f"; give it another name (jxl-photo 9.9.9, JP-26); copied as it is" not in log
+        assert f"COPY {_win(rel)} (as it is: jxl-photo leaves it out on purpose, JP-26)" in log
+    assert "another name (jxl-photo 9.9.9, JP-26); copied as it is" in log
+    assert "CONVERT FAILED" not in log
+    assert f"KEPT AS TIFF {_win(tiff_rel(LAYERED))}" in log          # JP-25 beside it
+    assert tiff_rel(PLAIN) + ".jxl" in have
+    rows = not_converted(pb.dest)
+    for rel in (SENT_TIFF_REL, SENT_JPEG_REL):
+        assert rows[rel][1].startswith(sb._LEFT_OUT_REASON + "this toolkit copied"), rows
+    assert ("Left out by jxl-photo: 2 (0.0 GB): originals it copied beside a JXL, copied as they "
+            "are (LEFT OUT BY JXL-PHOTO in the log, JP-26); not asked again while the file, "
+            "jxl-photo and the profile stay the same") in out
+    assert "TIFF kept as they are: 1" in out
+    assert "copied as they are: the conversion failed" not in out
+    last = [line for line in out.splitlines() if " to JXL: " in line][-1]
+    assert "3 kept as they are" in last, last       # the layered TIFF + the two left out
+    # the second run: jxl-photo is not asked about them
+    first = asked(pb, SENT_TIFF), asked(pb, SENT_JPEG)
+    assert first == (1, 1)
+    capsys.readouterr()
+    assert run(pb) == 0
+    log = latest_log(photobackup_log_dir)
+    out = capsys.readouterr().out
+    assert (asked(pb, SENT_TIFF), asked(pb, SENT_JPEG)) == first
+    for rel in (SENT_TIFF_REL, SENT_JPEG_REL):
+        assert f"LEFT OUT BY JXL-PHOTO AGAIN {_win(rel)}: this toolkit copied" in log
+        assert "(jxl-photo 9.9.9, JP-26); not asked again" in log
+    assert row_count(out, "TIFF: left out by jxl-photo (JP-26)") == "1"
+    assert row_count(out, "JPEG: left out by jxl-photo (JP-26)") == "1"
+    assert row_count(out, "TIFF: kept as they are (JP-25)") == "1"
+    assert "not converted again" not in out
+
+
+@pytest.mark.parametrize("change", ["version", "file", "profile", "retry"])
+def test_jp26_asked_again_once_when_something_changes(pb, monkeypatch, change):
+    _sent(pb, monkeypatch)
+    assert run(pb) == 0
+    assert run(pb) == 0
+    assert (asked(pb, SENT_TIFF), asked(pb, SENT_JPEG)) == (1, 1)
+    extra = ()
+    if change == "version":
+        version(monkeypatch, "9.9.10")
+    elif change == "file":
+        for rel in (SENT_TIFF_REL, SENT_JPEG_REL):
+            path = pb.src / rel
+            path.write_bytes(path.read_bytes() + b" saved again")
+        extra = ("--update-changed",)       # our copy of a changed file waits for it
+    elif change == "profile":
+        monkeypatch.setattr(sb, "TIFF_JXL_EFFORT", sb.TIFF_JXL_EFFORT + 1)
+        monkeypatch.setattr(sb, "JPEG_JXL_EFFORT", sb.JPEG_JXL_EFFORT + 1)
+    else:
+        extra = ("--retry-conversions",)
+    assert run(pb, *extra) == 0
+    assert (asked(pb, SENT_TIFF), asked(pb, SENT_JPEG)) == (2, 2)
+    assert run(pb) == 0                                   # recorded again: not asked
+    assert (asked(pb, SENT_TIFF), asked(pb, SENT_JPEG)) == (2, 2)
+    for rel in (SENT_TIFF_REL, SENT_JPEG_REL):
+        assert sha(pb.dest / rel) == sha(pb.src / rel)
+
+
+@pytest.mark.parametrize("entry", [False, True])
+def test_jp26_the_version_gate_decides_not_the_entry(pb, monkeypatch, capsys, entry,
+                                                     photobackup_log_dir):
+    """A jxl-photo older than 2.31.2-dev5 (the minimum lowered, as a test does): without
+    the entry (dev3/dev4 say only an INFO line) and even with it, the file is a failed
+    conversion as in rc12: copied as it is, exit 1."""
+    _sent(pb, monkeypatch)
+    monkeypatch.setattr(sb, "JXLPHOTO_MIN_VERSION", "2.31.2-dev2")
+    version(monkeypatch, "2.31.2-dev4")
+    if not entry:
+        monkeypatch.setenv("FAKE_JXLPHOTO_LEFT_OUT_SILENT", "1")
+    capsys.readouterr()
+    assert run(pb) == 1
+    log = latest_log(photobackup_log_dir)
+    assert f"CONVERT FAILED {_win(SENT_TIFF_REL)}: jxl-photo wrote no JXL (JP-3)" in log
+    assert f"CONVERT FAILED {_win(SENT_JPEG_REL)}: jxl-photo wrote 0 JXL for one JPEG (JP-15)" in log
+    assert "LEFT OUT BY JXL-PHOTO" not in log
+    assert "##JXLSUM##" not in log
+    for rel in (SENT_TIFF_REL, SENT_JPEG_REL):
+        assert sha(pb.dest / rel) == sha(pb.src / rel)
+    assert "Left out by jxl-photo" not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("how", ["file", "action", "jxl"])
+def test_jp26_any_other_shape_fails_closed(pb, monkeypatch, how, photobackup_log_dir):
+    _sent(pb, monkeypatch)
+    monkeypatch.setenv("FAKE_JXLPHOTO_LEFT_OUT_AS", how)
+    assert run(pb) == 1
+    log = latest_log(photobackup_log_dir)
+    if how == "jxl":
+        for rel in (SENT_TIFF_REL, SENT_JPEG_REL):
+            assert (f"CONVERT FAILED {_win(rel)}: jxl-photo wrote a JXL and said it left the file "
+                    f"out (JP-26)") in log
+    else:
+        assert f"CONVERT FAILED {_win(SENT_TIFF_REL)}: jxl-photo wrote no JXL (JP-3)" in log
+        assert (f"CONVERT FAILED {_win(SENT_JPEG_REL)}: jxl-photo wrote 0 JXL for one JPEG "
+                f"(JP-15)") in log
+    assert "LEFT OUT BY JXL-PHOTO" not in log
+    have = backed(pb.dest)
+    for rel in (SENT_TIFF_REL, SENT_JPEG_REL):
+        assert rel in have and rel + ".jxl" not in have
+        assert sha(pb.dest / rel) == sha(pb.src / rel)
+    assert not [rel for rel, (tool, reason) in not_converted(pb.dest).items()
+                if reason.startswith(sb._LEFT_OUT_REASON)]
+
+
+def test_jp26_summary_json_only_on_a_single_encode_or_transcode(pb, monkeypatch, tmp_path,
+                                                                 photobackup_log_dir):
+    """A single call adds --summary-json to the encode and the transcode to JXL only;
+    never to the JPEG rebuild, the restore's decode, or a serve process's options."""
+    import json
+    _sent(pb, monkeypatch)
+    pids = tmp_path / "serve pids"
+    monkeypatch.setenv("FAKE_JXLPHOTO_SERVE_PIDS", str(pids))
+    monkeypatch.setattr(sb, "DJXL", "")                   # the rebuild by jxl-photo itself
+    monkeypatch.setattr(sb, "_djxl_path", lambda: None)
+    make_tree(pb.src, {f"{FOLDER}/b plain.jpg": b"\xff\xd8a plain JPEG" * 30})
+    assert run(pb) == 0
+    calls = [json.loads(path.read_text(encoding="utf-8")) for path in pb.calls.glob("*.json")]
+    calls = [call for call in calls if call[1] != "--version"]
+    made = [call for call in calls if call[0] in ("encode", "transcode") and "--format" not in call]
+    rebuilt = [call for call in calls if "--format" in call]
+    assert made and rebuilt
+    if pb.mode == "single":
+        assert all(call[-1] == "--summary-json" for call in made), made
+    else:
+        assert not any("--summary-json" in call for call in made), made
+        options = [json.loads(path.read_text(encoding="utf-8")) for path in pids.glob("*.json")]
+        assert options and not any("--summary-json" in item["options"] for item in options)
+    assert not any("--summary-json" in call for call in rebuilt), rebuilt
+    shutil.rmtree(pb.calls)
+    code, rows = _restore(pb, photobackup_log_dir)
+    assert code == 0, rows
+    decodes = [json.loads(path.read_text(encoding="utf-8")) for path in pb.calls.glob("*.json")]
+    decodes = [call for call in decodes if call[0] == "decode"]
+    assert decodes and not any("--summary-json" in call for call in decodes)
+
+
+def test_jp26_what_jxlphoto_said_never_holds_the_summary_line(pb, monkeypatch,
+                                                             photobackup_log_dir):
+    from types import SimpleNamespace
+    said = sb._jxlphoto_said(SimpleNamespace(
+        stdout="12:00:01 | ERROR | [1/1] ERROR | x.tif | cjxl failed\n"
+               '##JXLSUM## {"not_perfect": [], "errors": 1}\n', stderr=""))
+    assert said == "[1/1] ERROR | x.tif | cjxl failed"
+    said = sb._jxlphoto_said(SimpleNamespace(
+        stdout='12:00:01 | INFO | Done\n##JXLSUM## {"not_perfect": []}\n', stderr=""))
+    assert "JXLSUM" not in said and "Done" in said
+    # a single call that fails with --summary-json: the CONVERT FAILED line has no JSON
+    _sent(pb, monkeypatch)
+    monkeypatch.setenv("FAKE_JXLPHOTO_FAIL", "exit")
+    monkeypatch.setenv("FAKE_JXLPHOTO_ONLY", PLAIN)
+    assert run(pb) == 1
+    log = latest_log(photobackup_log_dir)
+    assert f"CONVERT FAILED {_win(tiff_rel(PLAIN))}: jxl-photo stopped with exit 1 (JP-2)" in log
+    assert "##JXLSUM##" not in log and '"not_perfect"' not in log
+
+
+def test_jp26_the_summary_line_is_read_only_when_it_has_the_shape():
+    from types import SimpleNamespace
+
+    def summary(stdout):
+        return sb._jxlphoto_summary(SimpleNamespace(stdout=stdout, stderr=""))
+    entry = {"file": "x", "class": "safety_gate", "action": "left out of the run"}
+    assert summary('##JXLSUM## {"not_perfect": [%s]}' % __import__("json").dumps(entry)) == [entry]
+    assert summary('##JXLSUM## {"not_perfect": [1]}') is None
+    assert summary('##JXLSUM## {"not_perfect": "x"}') is None
+    assert summary("##JXLSUM## [1, 2]") is None
+    assert summary("##JXLSUM## {not json") is None
+    assert summary("no line at all") is None
+    assert summary(None) is None
+    assert summary('##JXLSUM## {"not_perfect": []}\n##JXLSUM## {"not_perfect": [%s]}'
+                   % __import__("json").dumps(entry)) == [entry]       # the last line
+
+
+def _run(not_perfect=None, summary=None):
+    return sb._JxlRun(0, "", not_perfect, summary)
+
+
+def test_jp26_left_out_on_purpose_reads_only_the_exact_entry(pb, monkeypatch, tmp_path):
+    source = str(tmp_path / "伊豆沼 [x] 5%" / "a [1] 50%off.tif")
+    good = {"file": source, "class": "safety_gate", "action": "left out of the run",
+            "reason": "an original   it copied"}
+    tool = str(pb.tool)
+    assert sb._left_out_on_purpose(_run([good]), source, tool) == "an original it copied"
+    assert sb._left_out_on_purpose(_run(None, [good]), source, tool) == "an original it copied"
+    assert sb._left_out_on_purpose(_run([], [good]), source, tool) is None   # the serve answer
+    assert sb._left_out_on_purpose(_run([dict(good, file=source.upper())]), source, tool) == (
+        "an original it copied")                                            # normcase
+    assert sb._left_out_on_purpose(_run([dict(good, action=" left  out of the run ")]),
+                                   source, tool) == "an original it copied"
+    assert sb._left_out_on_purpose(_run([dict(good, reason="")]), source, tool)
+    for bad in (dict(good, file=source + "x"), dict(good, file=""), dict(good, file=None),
+                dict(good, file=5), dict(good, **{"class": "Safety_Gate"}),
+                dict(good, action="left out"), dict(good, action=None), "a string"):
+        assert sb._left_out_on_purpose(_run([bad]), source, tool) is None, bad
+    version(monkeypatch, "2.31.2-dev4")
+    assert sb._left_out_on_purpose(_run([good]), source, tool) is None
+    version(monkeypatch, "none")
+    assert sb._left_out_on_purpose(_run([good]), source, tool) is None
+    version(monkeypatch, "2.31.2-dev5")
+    assert sb._left_out_on_purpose(_run([good]), source, tool) == "an original it copied"
+
+
+def test_jp26_no_convert_copies_it_with_no_row_and_no_jxlphoto(pb, monkeypatch,
+                                                               photobackup_log_dir):
+    _sent(pb, monkeypatch)
+    assert run(pb, "--no-convert") == 0
+    assert (asked(pb, SENT_TIFF), asked(pb, SENT_JPEG)) == (0, 0)
+    for rel in (SENT_TIFF_REL, SENT_JPEG_REL):
+        assert sha(pb.dest / rel) == sha(pb.src / rel)
+    assert not not_converted(pb.dest)
+    assert "LEFT OUT BY JXL-PHOTO" not in latest_log(photobackup_log_dir)
+
+
+def _sent_group_then_reconvert(pb, monkeypatch):
+    """The sent TIFF kept as JXL by an older jxl-photo (it did not leave it out yet)."""
+    _sent(pb, monkeypatch)
+    monkeypatch.delenv("FAKE_JXLPHOTO_LEFT_OUT")
+    version(monkeypatch, OLDER)
+    assert run(pb) == 0
+    assert SENT_TIFF_REL + ".jxl" in backed(pb.dest)
+    version(monkeypatch, "9.9.9")
+    monkeypatch.setenv("FAKE_JXLPHOTO_LEFT_OUT", "sent ")
+
+
+def test_jp26_reconvert_older_puts_the_copy_in_then_the_old_group_leaves(
+        pb, monkeypatch, photobackup_log_dir):
+    _sent_group_then_reconvert(pb, monkeypatch)
+    assert run(pb, "--reconvert-older") == 0
+    have = backed(pb.dest)
+    assert SENT_TIFF_REL in have and SENT_TIFF_REL + ".jxl" not in have
+    assert SENT_TIFF_REL + ".jxl" in under(pb.dest, "versions")
+    assert SENT_TIFF_REL not in under(pb.dest, sb.ORIGINALS_FOLDER)
+    log = latest_log(photobackup_log_dir)
+    assert log.index(f"COPY {_win(SENT_TIFF_REL)} (as it is") < log.index(
+        f"VERSION {_win(SENT_TIFF_REL)}.jxl")
+    assert run(pb) == 0
+    assert asked(pb, SENT_TIFF) == 2                     # the old one, the reconvert; not again
+
+
+def test_jp26_reconvert_older_stopped_before_the_old_group_left_is_finished(
+        pb, monkeypatch, capsys, photobackup_log_dir):
+    _sent_group_then_reconvert(pb, monkeypatch)
+    put_back = _kill_at(monkeypatch, SENT_TIFF, 0)
+    with pytest.raises(Killed):
+        run(pb, "--reconvert-older")
+    put_back()
+    assert {SENT_TIFF_REL, SENT_TIFF_REL + ".jxl"} <= backed(pb.dest)
+    capsys.readouterr()
+    assert run(pb) == 0                                   # a plain scheduled run
+    log = latest_log(photobackup_log_dir)
+    assert (f"LEFT OUT BY JXL-PHOTO UNFINISHED {_win(SENT_TIFF_REL)}: left out by jxl-photo "
+            f"(JP-26) by an earlier run that stopped before it was finished; made again in this "
+            f"run") in log
+    assert ("1 TIFF kept as TIFF by an earlier run that stopped before it was finished: made "
+            "again in this run (LEFT OUT BY JXL-PHOTO UNFINISHED in the log)"
+            ) in capsys.readouterr().out
+    have = backed(pb.dest)
+    assert SENT_TIFF_REL in have and SENT_TIFF_REL + ".jxl" not in have
+    assert SENT_TIFF_REL not in under(pb.dest, sb.ORIGINALS_FOLDER)
+    assert sha(pb.dest / SENT_TIFF_REL) == sha(pb.src / SENT_TIFF_REL)
+    assert run(pb) == 0
+    assert verify(pb) == 0, [r for r in newest_csv(photobackup_log_dir, "verify") if r["status"] != "OK"]
+
+
+def test_jp26_the_mirror_does_the_same(pb, monkeypatch):
+    import csv
+    import mirror_backup as mir
+    from test_tiff_jxl import mirror_rel
+    _sent(pb, monkeypatch)
+    monkeypatch.setattr(mir, "MIRROR_MAX_DELETE_PERCENT", 0)
+    man = pb.root / "jxl.csv"
+    with open(man, "w", newline="", encoding="utf-8") as handle:
+        writer = csv.writer(handle)
+        writer.writerow(["Folder", "Mode", "Originals", "Mirror", "Tiff", "Jpeg"])
+        writer.writerow([pb.src / "2019", "6", "", "", "jxl", "jxl"])
+    assert mir.main(["--manifest", str(man), "--dest", str(pb.dest), "--yes"]) == 0
+    have = backed(pb.dest)
+    for rel in (SENT_TIFF_REL, SENT_JPEG_REL):
+        assert mirror_rel(pb, rel) in have and mirror_rel(pb, rel) + ".jxl" not in have
+    assert mir.main(["--manifest", str(man), "--dest", str(pb.dest), "--yes"]) == 0
+    assert (asked(pb, SENT_TIFF), asked(pb, SENT_JPEG)) == (1, 1)
+
+
+def test_jp26_a_resume_does_the_same(pb, monkeypatch):
+    _sent(pb, monkeypatch)
+    monkeypatch.setattr(sb, "SAVE_RESUME_PLAN", True)
+    real = sb._keep_left_out
+    stopped = []
+
+    def stop_once(*args, **kwargs):
+        if not stopped:
+            stopped.append(True)
+            raise KeyboardInterrupt
+        return real(*args, **kwargs)
+    monkeypatch.setattr(sb, "_keep_left_out", stop_once)
+    assert run(pb) == 130
+    monkeypatch.setattr(sb, "_keep_left_out", real)
+    assert run(pb, "--resume") == 0
+    have = backed(pb.dest)
+    for rel in (SENT_TIFF_REL, SENT_JPEG_REL):
+        assert rel in have and rel + ".jxl" not in have
+        assert sha(pb.dest / rel) == sha(pb.src / rel)
+    rows = not_converted(pb.dest)
+    assert all(rows[rel][1].startswith(sb._LEFT_OUT_REASON)
+               for rel in (SENT_TIFF_REL, SENT_JPEG_REL))

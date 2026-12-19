@@ -872,3 +872,90 @@ def test_jp25_a_jxl_says_what_it_leaves_out(tmp_path, servers):
                     if path.suffix.casefold() in (".tif", ".tiff")], (
             f"JP-25: {name}: serve: a copy of the TIFF in the output folder")
         assert _stat(tiff) == before, f"JP-25: {name}: the TIFF changed"
+
+
+# ---- JP-26: a file left out on purpose says so (v0.14.0-rc13, jxl-photo 2.31.2-dev5) ----
+def _left_out_entries(entries, copy):
+    """The not_perfect entries that say `copy` was left out of the run on purpose."""
+    return [entry for entry in entries or ()
+            if entry.get("class") == "safety_gate"
+            and " ".join(str(entry.get("action") or "").split()) == "left out of the run"
+            and os.path.normcase(os.path.abspath(str(entry.get("file") or "")))
+            == os.path.normcase(os.path.abspath(str(copy)))]
+
+
+def test_jp26_a_file_left_out_on_purpose_says_so(tmp_path, servers):
+    from PIL import Image
+    event = tmp_path / "jp26 吾妻山 [x] 5%"
+    (event / "TIFF").mkdir(parents=True)
+    (event / "JPG").mkdir()
+    photo = event / "TIFF" / "a [1] 50%off.tif"           # layered: jxl-photo sends it (complete)
+    tifffile.imwrite(photo, _image(48, 64, 16, 21), photometric="rgb", software=DEVELOPED,
+                     extratags=LAYERS)
+    jpeg = event / "JPG" / "c [1].jpeg"                    # CMYK: no lossless transcode
+    Image.fromarray(_image(48, 64, 8, 22)).convert("CMYK").save(jpeg, quality=90)
+    for path in (photo, jpeg):                             # an old photo (its copy keeps the date)
+        stat = os.stat(path)
+        os.utime(path, ns=(stat.st_atime_ns, stat.st_mtime_ns - 7200 * 10**9))
+    # 1. jxl-photo itself makes the state: the originals copied beside their output, recorded
+    log_dir = str(tmp_path / "jp26 log")
+    made = sb._run_jxlphoto(JXLPHOTO, ["encode", str(event / "TIFF"), str(event / "JXL"),
+                                       "--mode", "2", "--on-imperfect", "complete"],
+                            TIMEOUT_S, log_dir)
+    sb._run_jxlphoto(JXLPHOTO, ["transcode", str(event / "JPG"), str(event / "JXLJ"),
+                                "--mode", "2", "--on-imperfect", "complete"], TIMEOUT_S, log_dir)
+    copies = {"tiff": event / "JXL" / photo.name, "jpeg": event / "JXLJ" / jpeg.name}
+    for kind, copy in copies.items():
+        assert copy.is_file(), (f"JP-26: precondition: jxl-photo did not copy the {kind} beside "
+                                f"its output (--on-imperfect complete): {_tail(made)}")
+    commands = {"tiff": lambda copy, out: sb._jxlphoto_encode_args(str(copy), str(out), PROFILE),
+                "jpeg": lambda copy, out: sb._jxlphoto_transcode_args(str(copy), str(out))}
+    before = _snapshot(event)
+    # 2. each copy given alone, by photo-backup's own client: a single call, a serve job
+    for kind, copy in copies.items():
+        out = tmp_path / f"jp26_single_{kind}"
+        out.mkdir()
+        run = sb._jxlphoto_call(None, JXLPHOTO, commands[kind](copy, out), TIMEOUT_S,
+                                str(tmp_path / f"jp26_log_{kind}"), str(tmp_path / f"t_{kind}"),
+                                summary=True)
+        assert run.returncode == 0, f"JP-26: {kind}: single call exit {run.returncode}: {run.said}"
+        assert not [p.name for p in out.iterdir() if p.suffix.casefold() == ".jxl"], (
+            f"JP-26: {kind}: single call wrote a JXL")
+        assert len(_left_out_entries(run.summary, copy)) == 1, (
+            f"JP-26: {kind}: the --summary-json line has no one 'left out of the run' entry "
+            f"for the file: {run.summary}")
+        assert sb._left_out_on_purpose(run, str(copy), JXLPHOTO), f"JP-26: {kind}: single call"
+        job = tmp_path / f"jp26_job_{kind}"
+        job.mkdir()
+        answer = servers.run(commands[kind](copy, job), TIMEOUT_S)
+        assert answer.returncode == 0, f"JP-26: {kind}: serve exit {answer.returncode}: {answer.said}"
+        assert not [p.name for p in job.iterdir() if p.suffix.casefold() == ".jxl"], (
+            f"JP-26: {kind}: serve job wrote a JXL")
+        assert len(_left_out_entries(answer.not_perfect, copy)) == 1, (
+            f"JP-26: {kind}: the serve answer has no one 'left out of the run' entry for the "
+            f"file: {answer.not_perfect}")
+        assert sb._left_out_on_purpose(answer, str(copy), JXLPHOTO), f"JP-26: {kind}: serve"
+    assert _snapshot(event) == before, "JP-26: the copies, the photos or their folders changed"
+    # 3. the control: the photo itself is converted (marked: JP-25), nothing said left out
+    out = tmp_path / "jp26_photo"
+    out.mkdir()
+    run = sb._jxlphoto_call(None, JXLPHOTO, commands["tiff"](photo, out), TIMEOUT_S,
+                            str(tmp_path / "jp26_log_photo"), str(tmp_path / "t_photo"),
+                            summary=True)
+    jxl = [p for p in out.iterdir() if p.suffix.casefold() == ".jxl"]
+    assert run.returncode == 0 and jxl, f"JP-26: the photo itself: exit {run.returncode}"
+    assert sb._jxl_tokens(str(jxl[0])).get(LEFTOUT), "JP-26: the photo's JXL has no mark"
+    assert not [e for e in run.summary or () if e.get("class") == "safety_gate"], run.summary
+    assert not sb._left_out_on_purpose(run, str(photo), JXLPHOTO)
+    # 4. with the photo gone, the TIFF copy is the photo (R2): converted, marked, not left out
+    photo.rename(tmp_path / photo.name)
+    out = tmp_path / "jp26_gone"
+    out.mkdir()
+    run = sb._jxlphoto_call(None, JXLPHOTO, commands["tiff"](copies["tiff"], out), TIMEOUT_S,
+                            str(tmp_path / "jp26_log_gone"), str(tmp_path / "t_gone"),
+                            summary=True)
+    jxl = [p for p in out.iterdir() if p.suffix.casefold() == ".jxl"]
+    assert run.returncode == 0 and jxl, (
+        f"JP-26: the copy of a photo that is gone is not converted: exit {run.returncode}")
+    assert sb._jxl_tokens(str(jxl[0])).get(LEFTOUT), "JP-26: the copy's JXL has no mark"
+    assert not [e for e in run.summary or () if e.get("class") == "safety_gate"], run.summary

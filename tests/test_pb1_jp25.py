@@ -176,7 +176,9 @@ def test_it_is_tried_again_once_when_something_changed(pb, monkeypatch):
     assert sb.main(argv_for(pb.src / "2019", pb.dest, pb.src, "--yes", "--unexported", "copy",
                             "--export-formats", "all", "--tiff", "jxl2")) == 0
     assert encoded(pb, LAYERED) == 4
-    real_tiff(pb.src / FOLDER / LAYERED, 7, LAYERS)         # the file changed
+    path = real_tiff(pb.src / FOLDER / LAYERED, 7, LAYERS)  # the file changed: the same size,
+    stat = os.stat(path)        # so its date must be more than MTIME_TOLERANCE_S away (rc13: a
+    os.utime(path, ns=(stat.st_atime_ns, stat.st_mtime_ns + 10 * 10**9))   # fast run failed)
     assert sb.main(argv_for(pb.src / "2019", pb.dest, pb.src, "--yes", "--unexported", "copy",
                             "--export-formats", "all", "--tiff", "jxl2",
                             "--update-changed")) == 0

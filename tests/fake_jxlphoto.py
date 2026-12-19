@@ -49,6 +49,20 @@ answer only (no mark). A serve answer carries "not_perfect": one entry per findi
 jxl-photo gives it (each mark once: picture_left_out or metadata_left_out, an unknown kind
 as picture_left_out; then one per NOTPERFECT class), [] when nothing was left out. FAKE_JXLPHOTO_NO_LEFTOUT (any value): an
 older jxl-photo, which writes no mark and no not_perfect.
+A file jxl-photo leaves out on purpose (JP-26, jxl-photo 2.31.2-dev5: an original it copied
+beside a JXL, which its record names, given alone to encode or transcode):
+    FAKE_JXLPHOTO_LEFT_OUT  a file whose name holds this text is left out as dev5 does:
+                         exit 0, nothing written, a WARNING line "Left out: <file> -- ...
+                         it is the one file this run was given: no output is written for
+                         it, on purpose (not a failure) ...", and one not_perfect entry
+                         {file: the input, class: safety_gate, action: "left out of the run",
+                         reason, output: null, retry} (the serve answer, --summary-json)
+    FAKE_JXLPHOTO_LEFT_OUT_SILENT  any value: as dev3/dev4 do -- one INFO line, no entry
+    FAKE_JXLPHOTO_LEFT_OUT_AS  file (the entry names another file) | action (other words) |
+                         jxl (the file is converted as usual AND the entry is given)
+With --summary-json (a single call; photo-backup never gives it to a serve process) a
+command prints, last on stdout, one line `##JXLSUM## {...}` whose "not_perfect" is what
+its serve answer would carry.
 
 Serve mode (jxl-photo 2.31.0-rc3, JP-23): `fake_jxlphoto.py <command> --serve <options>`
 reads one JSON job per line on stdin ({"id", "input", "output"}), does what ONE call
@@ -155,10 +169,43 @@ def leftout_marks(data):
 
 
 NOT_PERFECT = []                        # the entries of the last encode, for a serve answer
+RECORDED_ACTION = "left out of the run"  # jxl-photo's _RECORDED_ACTION (JP-26)
+
+
+def left_out(source):
+    """JP-26: whether `source` is left out on purpose (FAKE_JXLPHOTO_LEFT_OUT), saying
+    it the way jxl-photo 2.31.2-dev5 does (or dev4: FAKE_JXLPHOTO_LEFT_OUT_SILENT).
+    Returns True when the call ends here (exit 0, nothing written)."""
+    text = os.environ.get("FAKE_JXLPHOTO_LEFT_OUT", "")
+    if not text or text not in os.path.basename(source):
+        return False
+    original = os.path.join(os.path.dirname(os.path.dirname(source)), "TIFF",
+                            os.path.basename(source))
+    if os.environ.get("FAKE_JXLPHOTO_LEFT_OUT_SILENT"):
+        say(f"12:00:01 | INFO | Left out: {source} -- the original of {original} that this "
+            f"toolkit copied there earlier (the size recorded, and the date of "
+            f"{os.path.basename(source)}): not a photo of its own")
+        return True
+    how = os.environ.get("FAKE_JXLPHOTO_LEFT_OUT_AS", "")
+    reason = (f"this toolkit copied the original of {original} to this name; the size "
+              f"recorded, and the date of {os.path.basename(source)}, which is still there: "
+              f"this file is not a photo of its own (never converted, overwritten nor "
+              f"removed); it is the one file this run was given: no output is written for it, "
+              f"on purpose (not a failure); to have this file treated as a photo, give it "
+              f"another name")
+    say(f"12:00:01 | WARNING | Left out: {source} -- {reason}")
+    NOT_PERFECT.append({"file": os.path.join(os.path.dirname(source), "other.tif")
+                        if how == "file" else source,
+                        "class": "safety_gate", "reason": reason, "output": None,
+                        "action": "kept out of the run" if how == "action" else RECORDED_ACTION,
+                        "retry": "no: a safety rule"})
+    return how != "jxl"
 
 
 def encode(tiff, folder):
     del NOT_PERFECT[:]
+    if left_out(tiff):
+        return 0
     data = open(tiff, "rb").read()
     srcsum = hashlib.sha256(hashlib.sha256(data).digest()).hexdigest()[:16]
     fail = os.environ.get("FAKE_JXLPHOTO_FAIL", "")
@@ -267,6 +314,8 @@ def transcode(source, folder, argv):
             payload += b"!"                 # a rebuild that is not the original's bytes
         with open(os.path.join(folder, stem + ".jpg"), "wb") as handle:
             handle.write(payload)
+        return 0
+    if left_out(source):
         return 0
     data = open(source, "rb").read()
     fail = os.environ.get("FAKE_JXLPHOTO_FAIL", "")
@@ -382,8 +431,12 @@ def main(argv):
               f"variables) to a folder without '%'.", file=sys.stderr)
         return 2
     leak_and_sleep(argv)
-    code = run(argv)
+    code = run([item for item in argv if item != "--summary-json"])
     write_log(argv, code)
+    if "--summary-json" in argv and "--version" not in argv:      # JP-26: last on stdout
+        print("##JXLSUM## " + json.dumps({"script": BACKENDS.get(argv[0], "?"),
+                                          "ok": int(code == 0), "errors": int(code != 0),
+                                          "not_perfect": list(NOT_PERFECT)}))
     return code
 
 
