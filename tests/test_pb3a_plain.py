@@ -94,8 +94,11 @@ def test_p02_a_copy_like_its_source_is_adopted(backup, monkeypatch, row):
         in_backup(backup, NEW, 3)
     read = reads(monkeypatch)
     assert run(backup) == 0
-    assert read == [] and rows(backup)[f"{backup.rel}/{PHOTO}"][:2] == (len(OLD),
-                                                                       at(backup).stat().st_mtime_ns)
+    # v0.14.1-rc3: a SHA-256 is cleared only by a reading: a row of another date is read, both files
+    size, stamp, sha256 = rows(backup)[f"{backup.rel}/{PHOTO}"]
+    assert len(read) == (0 if row == "none" else 2)
+    assert (size, stamp) == (len(OLD if row == "none" else NEW), at(backup).stat().st_mtime_ns)
+    assert sha256 == (None if row == "none" else sb._sha256_file(at(backup)))
 
 
 def test_p04_a_copy_that_is_gone_is_copied_and_said(backup, monkeypatch, capsys):
@@ -257,7 +260,7 @@ def test_p09_p10b_p11_a_sound_or_unknown_copy_waits(backup, monkeypatch, state):
     assert ("SKIP CHANGED " in log(backup)) == (state != "P9d")         # PB-3b: a new date alone
     if state == "P9d":
         assert date_of(at(backup)) == 2
-    assert len(read) == {"P9": 1, "P9d": 1, "P10b": 2, "P11": 0}[state]
+    assert len(read) == {"P9": 1, "P9d": 2, "P10b": 2, "P11": 0}[state]
     if state == "P10b":                     # its own date is back: not read again every night
         assert date_of(at(backup)) == 0
         del read[:]

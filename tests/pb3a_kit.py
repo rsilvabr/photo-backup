@@ -23,7 +23,9 @@ import selective_backup as sb
 from conftest import argv_for, latest_log, make_tree
 
 HOUR = 3600 * 10 ** 9
-WHEN = 1766000000 * 10 ** 9             # the date of the source files: December 2025
+WHEN = 1766000000 * 10 ** 9 + 123_456_700   # the date of the source files: December 2025, with a
+                                        # fraction of a second as every camera's and program's
+                                        # (whole seconds hid the blocker of v0.14.1-rc2)
 SHOOTS = {"plain": "2025/250101_Day",
           "hostile": "2025/190815_伊豆沼 [1] %d 100% off/" + "long folder name " * 6 + "x/"
                      + "another long folder " * 5 + "y"}

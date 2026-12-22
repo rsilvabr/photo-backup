@@ -30,21 +30,25 @@ LATE = "a new date and the same size on the source, not read yet"
 UNDATED = "of them changed without a new date"
 
 
-def edit(path, data):
+BESIDE = 1_600                          # ns: ExifTool -P rounds the date it puts back (0.1 to 2.2
+                                        # microseconds, measured with 13.59)
+
+
+def edit(path, data, beside=BESIDE):
     """As ExifTool -P -overwrite_original_in_place: other bytes, the same size, the date put back."""
     before = os.stat(path)
     assert len(data) == before.st_size
     with open(path, "r+b") as handle:
         handle.write(data)
-    os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
-    assert os.stat(path).st_mtime_ns == before.st_mtime_ns
+    os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns - beside))
+    assert os.stat(path).st_mtime_ns == before.st_mtime_ns - beside
 
 
-def replace_it(path, data):
+def replace_it(path, data, beside=BESIDE):
     """As ExifTool -P: a new file takes the name, with the old date."""
     before, new = os.stat(path), path.with_name("new.tmp")
     new.write_bytes(data)
-    os.utime(new, ns=(before.st_atime_ns, before.st_mtime_ns))
+    os.utime(new, ns=(before.st_atime_ns, before.st_mtime_ns - beside))
     os.replace(new, path)
 
 
@@ -325,9 +329,9 @@ def test_t09_the_copy_changed_since_it_was_looked_at(shoot, monkeypatch):
     put(shoot, PHOTO, OLD, 5)
     real = sb._adopt_rows
 
-    def adopt(catalog, statuses, rows):
+    def adopt(*args):
         put(shoot, PHOTO, OTHER, 7, shoot.dest)
-        return real(catalog, statuses, rows)
+        return real(*args)
     with monkeypatch.context() as patch:
         patch.setattr(sb, "_adopt_rows", adopt)
         assert run(shoot) == 0
@@ -345,19 +349,20 @@ def test_t09_stopped_between_the_row_and_the_date(shoot):
 
 @pytest.mark.parametrize("extra", [(), ("--changed", "replace"), ("--update-changed",)])
 def test_t10_a_new_date_past_the_limit(shoot, monkeypatch, read, extra, capsys):
-    """Never in the question, never replaced by a yes, exit 0, counted."""
+    """Never in the question, never replaced by a yes, exit 0, counted. Two of the four fit: the
+    source of each is read, and its copy (v0.14.1-rc3)."""
     names = many(shoot, 4)
     assert run(shoot) == 0
     for index, name in enumerate(names):
         put(shoot, name, src(shoot, name).read_bytes(), 5)
     nothing_asked(monkeypatch)
     capsys.readouterr()
-    assert run(shoot, "--check-gb", "0.004", *extra) == 0 and len(read) == 2
+    assert run(shoot, "--check-gb", "0.008", *extra) == 0 and len(read) == 2
     out = capsys.readouterr().out
     assert row_count(out, LATE) == "2" and set_aside(shoot) == {}
     assert sorted(line.rsplit("\\", 1)[1].split(":")[0] for line in log(shoot).splitlines()
                   if "NOT READ YET" in line) == sorted(set(names) - set(read))
-    assert run(shoot, "--check-gb", "0.004", *extra) == 0 and len(read) == 4
+    assert run(shoot, "--check-gb", "0.008", *extra) == 0 and len(read) == 4
     assert all(date_of(at(shoot, name)) == 5 for name in names)
     capsys.readouterr()
     assert run(shoot) == 0 and LATE not in capsys.readouterr().out

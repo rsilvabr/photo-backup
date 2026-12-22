@@ -96,7 +96,8 @@ def test_file_edited_between_planning_and_copy(tmp_path, monkeypatch):
 
 
 def test_stale_catalog_row_is_refreshed(tmp_path):
-    """A v0.1.0 catalog may hold the planned size; an up-to-date file must fix it."""
+    """A v0.1.0 catalog may hold the planned size; an up-to-date file must fix it. Since v0.14.1-rc3
+    both files are read, and the row gets the SHA-256 of what is there instead of none."""
     make_tree(tmp_path, {
         "G/2025/shoot/_DSC1.NEF": 100,
         "G/2025/shoot/_EXPORT/x/_DSC1_v1.jpg": 50,
@@ -110,9 +111,9 @@ def test_stale_catalog_row_is_refreshed(tmp_path):
     assert selective_backup.main(argv_for(source, dest, tmp_path, "--yes")) == 0
     with sqlite3.connect(db) as conn:
         size, sha = conn.execute("SELECT size, sha256 FROM files WHERE rel LIKE '%_DSC1.NEF'").fetchone()
-    assert size == 100 and sha is None
+    assert size == 100 and sha == selective_backup._sha256_file(source / "_DSC1.NEF")
     assert selective_backup.main(argv_for(source, dest, tmp_path, "--verify", "full")) == 0
-    assert "HASH_FILLED" in latest_csv(tmp_path / "logs", "_verify.csv")
+    assert "HASH_FILLED" not in latest_csv(tmp_path / "logs", "_verify.csv")
 
 
 def test_read_errors_are_shown_and_fail_a_dry_run(tmp_path, monkeypatch, capsys):

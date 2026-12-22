@@ -590,6 +590,23 @@ def _write_restore_script(backup, roots, plan, rels=None):
 
 
 # ---- Back up -------------------------------------------------------------------------------
+def _row_read_again(status, catalog, log):
+    """A copy with the size and the date of its source whose row has the same size and another
+    date (a run stopped before the row was written; Capture One's databases keep their size): the
+    copy is read and the row says what it holds. selective_backup's _Catalog.adopt leaves such
+    a row as it is, and an old SHA-256 would make the restore refuse the new file
+    (v0.14.1-rc3). False = nothing to read here."""
+    planned = status.planned
+    row = catalog.file_row(planned.rel.casefold())
+    if (row is None or row[2] is None or row[0] != planned.size
+            or row[1] == sb._db_ns(planned.mtime_ns)):
+        return False
+    digest = sb._sha256_file(status.dst)
+    catalog.upsert(planned, digest, planned.size, planned.mtime_ns)
+    log.log(f"ROW MENDED {planned.rel}: its row was of another date; the copy was read")
+    return True
+
+
 def run_backup(args, log, stamp):
     dest = os.path.abspath(args.dest)
     backup = _backup_root(dest)
@@ -682,7 +699,13 @@ def run_backup(args, log, stamp):
     try:
         for status in statuses:
             if status.status == sb.ST_UP_TO_DATE:
-                catalog.adopt(status.planned)
+                try:
+                    if not _row_read_again(status, catalog, log):
+                        catalog.adopt(status.planned)
+                except OSError as exc:
+                    failed.append((status.planned.rel, str(exc)))
+                    log.log(f"ERROR {status.planned.rel}: the backup's copy cannot be read, its row is of "
+                            f"another date: {exc}")
         catalog.commit()
         last = time.time()
         for index, status in enumerate(to_copy, 1):

@@ -355,8 +355,8 @@ from the command line. A future job (e.g. a full mirror) is a new
   `st_dev` differs between Python versions). Rules: never "later than", only "not noted"
   (Windows' copies keep the change time); never `verified_at` as proof (a verify records it for a
   sound copy of an edited source); a note only for bytes that were read, or when nothing wrote since
-  the copy (`_nothing_since`, 26 h); the notes of a photo that is being replaced go BEFORE the copy; a
-  dry run writes none. `quiet` = other bytes under the recorded date: `_undated_allowed`, never by an
+  the copy (`_nothing_since`, 26 h); the notes of a photo that is being replaced go BEFORE the copy,
+  but for the one of the RECORDED bytes; a dry run writes none. `quiet` = other bytes under the recorded date: `_undated_allowed`, never by an
   answer given for later (`--changed always` is what the menu sends for those; the names a person
   saw go by `--allow-undated @FILE`, because the copy step reads more than the dry run).
   `follow` / `_follow_source` = a new date, the same bytes: rows first, then the copy's date.
@@ -365,6 +365,20 @@ from the command line. A future job (e.g. a full mirror) is a new
   (`by_copy` in `_convert_status`: the group broken, or older than the copy): then the copy's row is
   what the source is compared with, before `broken` is looked at. Such a copy with another date is
   read like any plain one (`_settle_copies`).
+  **After the check of PB-3b (rc3; `tests/test_pb3b_fix.py`, table of every writer of a row in
+  `_AI_tools/photo-backup/261223_PB3b_fix_report.md`). THE RULE: `files.sha256` and `copied_at` say
+  what was READ. No path clears, replaces or renews them unless the bytes were read or copied in
+  that run.** `exiftool -P` puts a date back 0.1 to 2.2 microseconds beside: `_Catalog.adopt` cleared
+  the SHA-256 for that, and the edit was never read again, exit 0 (all made files of the suite had whole
+  seconds: `WHEN` has a fraction now, `edit()` writes the date beside). So: `adopt` clears one only when the SIZE differs;
+  a file like its source whose row is of another date or size is read, both sides, first of all
+  (`_settle_row`, kind "row" of `_choose_reading`, `reread`), its note in the same commit;
+  `note_source` never pushes out the note of the recorded bytes ((0, SHA-256) stands for one that
+  was never there), because without any `_nothing_since` vouches for an edit with an old change time;
+  `_clear_moved_rows` keeps the old row's `copied_at` (the copy was read there, not the source);
+  "the same bytes" of a new date is said only after the backup's copy was read too
+  (`_copies_to_read`); `captureone_backup._row_read_again`. A conversion that fails while the work disk
+  is short of room (`_short_of_room`) never counts towards `CONVERT_GIVE_UP_AFTER`.
 - `manifest_backup.py` — per-folder modes, read from `backup_manifest.csv`
   (gitignored; `backup_manifest.example.csv` is versioned) and
   `backup_modes.csv` (versioned, UTF-8; `--modes` reads another). The code

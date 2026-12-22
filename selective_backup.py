@@ -1058,6 +1058,11 @@ class FileStatus:
     expects: tuple = None       # ... its source was touched and not read: (SHA-256, change time). A JXL of
                                 # other bytes does not take the copy's place (_convert_all)
     source_sha256: str = None   # what the source is known to hold now (a note)
+    recorded_sha256: str = None     # `quiet`: what the catalog recorded of the backup's version; its note
+                                # stays whatever becomes of the others (_Catalog.forget_notes)
+    reread: tuple = None        # its row was of another version, and its copy was read now: what the row
+                                # gets in the write phase (_adopt_rows): (SHA-256, size, mtime_ns)
+    row_stays: bool = False     # ... and could not be, its source being held: the next run reads both
     follow: tuple = None        # its rows and its copy follow the source in the write phase (_follow_source):
                                 # (key, rel of the plain copy or None, (its size, date), new date or None,
                                 # new SHA-256 or None)
@@ -1074,7 +1079,8 @@ class VerifyResult:
     detail: str = ""
     new_hash: str = None
     dest_verified: bool = False
-    seen: tuple = None          # (key, change time, SHA-256) of the source, read whole (source_seen)
+    seen: tuple = None          # (key, change time, SHA-256, the recorded one) of the source, read whole
+                                # (source_seen)
 
 
 # A relative path with a name that Windows rewrites when it opens it: one that
@@ -2654,9 +2660,11 @@ def _nothing_since(change_time, copied_at):
 @dataclass
 class _Quiet:
     """What _quiet_edits learnt."""
-    notes: dict = field(default_factory=dict)   # {key: (change time, SHA-256)} for the catalog
+    notes: dict = field(default_factory=dict)   # {key: (change time, SHA-256, the recorded one)} for
+                                # the catalog (note_source)
     noted: int = 0              # nothing wrote to them since their copy: not read
     waiting: list = field(default_factory=list)     # (planned, change time): touched, not read yet
+    stale: list = field(default_factory=list)       # planned: the row is of another version, not read yet
     no_hash: int = 0            # the catalog has nothing to compare them with
     no_time: int = 0            # the disk of the source has no change times
     touched: int = 0            # read, and their bytes are the recorded ones
@@ -2666,18 +2674,19 @@ class _Quiet:
 
 
 def _choose_reading(candidates, limit_gb):
-    """The files to read: (index, what, change time, size) of `candidates`, the newest change
-    first, at most `limit_gb` (0 = all; the first one always). The two kinds take turns by
-    their bytes: neither 400,000 new dates nor 400,000 new rights hide the other's edits of
-    today."""
+    """The files to read: (index, what, change time, bytes) of `candidates`, the newest change
+    first, at most `limit_gb` (0 = all; the first one always). First those whose row is of
+    another version ("row": the few a stopped run left; nothing protects them until they are
+    read). The two other kinds take turns by their bytes: neither 400,000 new dates nor
+    400,000 new rights hide the other's edits of today."""
     queues = {what: sorted((item for item in candidates if item[1] == what),
-                           key=lambda item: -item[2]) for what in ("date", "time")}
-    chosen, used, at = [], {"date": 0, "time": 0}, {"date": 0, "time": 0}
+                           key=lambda item: -item[2]) for what in ("row", "date", "time")}
+    chosen, used, at = [], dict.fromkeys(queues, 0), dict.fromkeys(queues, 0)
     while True:
         open_ = [what for what, queue in queues.items() if at[what] < len(queue)]
         if not open_:
             return chosen
-        what = min(open_, key=used.get)
+        what = "row" if "row" in open_ else min(open_, key=used.get)
         item = queues[what][at[what]]
         at[what] += 1
         if limit_gb <= 0 or not chosen or sum(used.values()) + item[3] <= limit_gb * 1e9:
@@ -2690,12 +2699,15 @@ def _quiet_edits(statuses, groups, rows_by_key, notes, times, dest, log, args, a
     anything is asked (v0.14.1; table "A x C" of _AI_tools/photo-backup/
     261222_PB3b_coder_report.md): one with the recorded date whose change time is not a noted
     one -- something wrote to it, or only touched it -- and one with a new date. The same
-    bytes: noted, the rows and the copy take the date (`follow`), no question. Other bytes: a
-    changed photo (`quiet` when its date is the same). At most CHECK_MAX_GB are read, the rest
-    is left and counted. `always_replaces` (the mirror): a new date past the limit is replaced
-    as ever. Returns (statuses, _Quiet); reads, writes nothing."""
+    bytes: noted, the rows and the copy take the date (`follow`), no question; the copy is read
+    too before anything says so (v0.14.1-rc3). Other bytes: a changed photo (`quiet` when its
+    date is the same). Also a file that is like its copy while its row is of another version (a
+    run stopped between the two, both dates moved): both are read and the row gets what the copy
+    holds (`reread`), never a guess. At most CHECK_MAX_GB are read, the rest is left and
+    counted. `always_replaces` (the mirror): a new date past the limit is replaced as ever.
+    Returns (statuses, _Quiet); reads, writes nothing (`rows_by_key` learns what was read)."""
     result, found = list(statuses), _Quiet()
-    candidates, recorded = [], {}
+    candidates, recorded, twins = [], {}, []
     for index, status in enumerate(statuses):
         planned = status.planned
         if status.status == ST_UP_TO_DATE and not planned.convert and not status.held:
@@ -2706,9 +2718,20 @@ def _quiet_edits(statuses, groups, rows_by_key, notes, times, dest, log, args, a
                     and row.size == planned.size and row.mtime_ns == planned.mtime_ns):
                 continue
         base = _recorded_source(status, groups, rows_by_key)
-        if base is None or planned.size != base.size:
+        if base is None:
             continue
         same_date = _same_as_row(planned, base.size, base.mtime_ns)
+        if not same_date and base.sha256 and base.rel and (
+                status.status == ST_UP_TO_DATE or status.status == ST_NEW and planned.convert):
+            recorded[index] = base      # the copy is like the source, its row is not
+            candidates.append((index, "row", times.get(base.key) or 0, 2 * planned.size))
+            continue
+        if planned.size != base.size:
+            continue
+        if planned.convert and base.rel is None and status.replaces and status.status == ST_UP_TO_DATE:
+            copy = rows_by_key.get(base.key)
+            if copy is not None and copy.sha256 and copy.sha256 != base.sha256:
+                twins.append((index, base))     # its copy has the same size and date, and other bytes
         settled = status.status == ST_UP_TO_DATE or status.settings_only or status.status == ST_NEW
         if not base.sha256:
             found.no_hash += same_date and settled
@@ -2723,7 +2746,9 @@ def _quiet_edits(statuses, groups, rows_by_key, notes, times, dest, log, args, a
                     result[index] = _replace_fields(status, differs=True)
                     continue
                 recorded[index] = base
-                candidates.append((index, "date", now or 0, planned.size))
+                candidates.append((index, "date", now or 0, planned.size + sum(
+                    rows_by_key[_key].size for _rel, _sha256, _key in _copies_to_read(
+                        status, base, groups, rows_by_key))))
             continue
         if not now:
             found.no_time += 1
@@ -2731,7 +2756,7 @@ def _quiet_edits(statuses, groups, rows_by_key, notes, times, dest, log, args, a
         if said is None and base.sha256 not in {sha256 for _time, sha256 in known} and _nothing_since(
                 now, base.copied_at):
             said = base.sha256
-            found.notes[base.key] = now, said
+            found.notes[base.key] = now, said, base.sha256
             found.noted += 1
         if status.status == ST_NEW and not planned.convert:     # copied anyway, or put back
             result[index] = _replace_fields(status, source_sha256=said)
@@ -2742,10 +2767,10 @@ def _quiet_edits(statuses, groups, rows_by_key, notes, times, dest, log, args, a
             # ... and found its copy sound. A copy that a JXL is to replace is looked at again: a
             # row that says other bytes than the copy holds is no edit
             if not (planned.convert and base.rel and _holds(os.path.join(dest, base.rel), said)):
-                result[index] = _changed_quietly(status, groups, rows_by_key)
+                result[index] = _changed_quietly(status, base, groups, rows_by_key)
     limit_gb = getattr(args, "check_gb", CHECK_MAX_GB)
     chosen = _choose_reading([item for item in candidates if item[1] == "date"], limit_gb) + (
-        _choose_reading([item for item in candidates if item[1] == "time"],
+        _choose_reading([item for item in candidates if item[1] != "date"],
                         _check_limit(limit_gb, True))) if args.dry_run else (
         _choose_reading(candidates, limit_gb))
     if chosen:
@@ -2756,8 +2781,8 @@ def _quiet_edits(statuses, groups, rows_by_key, notes, times, dest, log, args, a
                 + (f"; {_num(left)} more in the next runs (CHECK_MAX_GB, --check-gb)" if left else ""))
         speed, last_report, started = _Speed(), time.monotonic(), time.monotonic()
         for number, (index, what, now, size) in enumerate(chosen, 1):
-            result[index] = _settle_quiet(result[index], recorded[index], what, now, groups,
-                                          rows_by_key, dest, log, found)
+            result[index] = (_settle_row if what == "row" else _settle_quiet)(
+                result[index], recorded[index], what, now, groups, rows_by_key, dest, log, found)
             found.read_bytes += size
             if time.monotonic() - last_report >= PROGRESS_EVERY_S:
                 print(f"[{number}/{len(chosen)}] {_gb(found.read_bytes)}/{_gb(total)}  "
@@ -2770,7 +2795,14 @@ def _quiet_edits(statuses, groups, rows_by_key, notes, times, dest, log, args, a
         if index in read:
             continue
         status = result[index]
-        if what == "time":
+        if what == "row":
+            if status.planned.size == recorded[index].size:
+                found.stale.append(status.planned)
+                log.log(f"NOT READ YET {_own_rel(status.planned)}: it is like its source, and its row in "
+                        f"the catalog is of another date; left as it is")
+            else:                       # _Catalog.adopt: the recorded bytes are not there
+                found.no_hash += 1
+        elif what == "time":
             found.waiting.append((status.planned, now))
             if status.planned.convert and status.replaces and recorded[index].rel:
                 # its JXL is made from the source as it is now: only of the recorded bytes
@@ -2781,6 +2813,14 @@ def _quiet_edits(statuses, groups, rows_by_key, notes, times, dest, log, args, a
                                             held="a new date and the same size, not read yet")
             log.log(f"NOT READ YET {_own_rel(status.planned)}: a new date and the same size; left "
                     f"as it is")
+    for index, base in twins:
+        if (result[index].status == ST_UP_TO_DATE
+                and found.notes.get(base.key, (0, None))[1] != base.sha256
+                and (times.get(base.key), base.sha256) not in notes.get(base.key, ())):
+            # nobody knows yet which of the two is the source's: the JXL retires no copy
+            result[index] = _replace_fields(result[index], replaces=None)
+            log.log(f"COPY KEPT BESIDE ITS JXL {_own_rel(result[index].planned)}: they are of two versions "
+                    f"with the same size and date, and the source was not read")
     if found.waiting:
         log.log(f"TOUCHED ON THE SOURCE, NOT READ YET: {_num(len(found.waiting))} files; the newest: "
                 + "; ".join(_own_rel(planned) for planned, _now in sorted(
@@ -2795,14 +2835,60 @@ def _holds(path, sha256):
         return False
 
 
-def _changed_quietly(status, groups, rows_by_key):
+def _copies_to_read(status, base, groups, rows_by_key):
+    """[(rel, SHA-256, key)] of the backup's files that hold a photo as `base` recorded it, but for
+    those this run has read already (their date was not their row's): its plain copy, or the
+    JXL of its group."""
+    if base.rel is not None:
+        return [] if status.dated or status.copy_dated else [(base.rel, base.sha256, base.key)]
+    read = {key for key, _mtime_ns in status.redate}
+    rows = [rows_by_key[item.key] for item in groups.get(base.key, ()) if item.key in rows_by_key]
+    return [(row.rel, row.sha256, row.key) for row in rows if row.sha256 and row.key not in read]
+
+
+def _settle_row(status, base, _what, now, groups, rows_by_key, dest, log, found):
+    """A copy that is like its source by size and date, while its row recorded another version:
+    both are read, and the row gets what the copy holds. The source has other bytes: an edit
+    without a new date, as any other."""
+    planned, rel = status.planned, base.rel
+    path = os.path.join(dest, rel)
+    try:
+        digest = _source_now(planned)[0]
+    except OSError as exc:
+        found.failed += 1
+        log.log(f"NOT READ {rel}: its row in the catalog is of another version, and the source cannot "
+                f"be read ({exc}); left as it is")
+        return _replace_fields(status, row_stays=True)
+    try:
+        info = os.stat(_io(path), follow_symlinks=False)
+        there = _sha256_file(path)
+    except OSError as exc:
+        why = f"its row in the catalog is of another version, and it cannot be read ({exc})"
+        return _replace_fields(status, status=ST_CHANGED, held=why, unasked=why, settings_only=False)
+    holds = there, info.st_size, planned.mtime_ns if there == digest else info.st_mtime_ns
+    rows_by_key[base.key] = _replace_fields(
+        rows_by_key[base.key], sha256=there, size=info.st_size, mtime_ns=_db_ns(holds[2]),
+        copied_at=datetime.now().isoformat(timespec="seconds"))
+    if now:
+        found.notes[base.key] = now, digest, there
+    if now or there == digest:          # else nothing can be noted: the row stays, and the next
+        status = _replace_fields(status, reread=holds)      # run asks again
+    if there == digest:
+        log.log(f"ROW MENDED {rel}: the backup holds the source's bytes; its row was of an older version")
+        return status
+    log.log(f"EDITED WITHOUT A NEW DATE {rel}: the backup's copy has the size and the date of the "
+            f"source, and other bytes")
+    return _changed_quietly(status, _replace_fields(base, sha256=there), groups, rows_by_key)
+
+
+def _changed_quietly(status, base, groups, rows_by_key):
     planned = status.planned
     old = status.old_outputs
     if planned.convert:
         old = tuple(rows_by_key[item.key].rel for item in groups.get(_own_rel(planned).casefold(), ())
                     if item.key in rows_by_key)
     return _replace_fields(status, status=ST_CHANGED, settings_only=False, quiet=True, differs=True,
-                           old_outputs=old, broken=None)
+                           old_outputs=old, broken=None, recorded_sha256=base.sha256)
 
 
 def _settle_quiet(status, base, what, now, groups, rows_by_key, dest, log, found):
@@ -2820,15 +2906,42 @@ def _settle_quiet(status, base, what, now, groups, rows_by_key, dest, log, found
         return status
     if digest == base.sha256:
         if now:
-            found.notes[base.key] = now, digest
+            found.notes[base.key] = now, digest, base.sha256
         if what == "time":
             found.touched += 1
             return status
+        damaged = None                  # nothing says "the same bytes" of a copy nobody read
+        for copy, wanted, _key in _copies_to_read(status, base, groups, rows_by_key):
+            try:
+                there = _sha256_file(os.path.join(dest, copy))
+            except OSError as exc:
+                why = f"its source has a new date, and {copy} cannot be read ({exc})"
+                return _replace_fields(status, status=ST_CHANGED, held=why, unasked=why,
+                                       settings_only=False)
+            if there != wanted:
+                damaged = f"{copy} does not hold the bytes the catalog recorded"
+                break
+        if damaged:
+            log.log(f"DAMAGED IN THE BACKUP {rel}: {damaged}; {'copied' if base.rel else 'made'} again, "
+                    f"the damaged file is set aside")
+            old = status.old_outputs if base.rel else tuple(
+                rows_by_key[item.key].rel for item in groups[base.key] if item.key in rows_by_key)
+            return _replace_fields(status, status=ST_CHANGED, settings_only=False, differs=True,
+                                   dated=None, redate=(), broken=damaged, old_outputs=old)
         log.log(f"NEW DATE {rel}: the same bytes; the backup takes the date")
         old = _replace_fields(planned, mtime_ns=base.mtime_ns)
         seen = status.dated[0] if status.dated else (base.size, base.mtime_ns)
         if planned.convert:             # as if it still had its old date, until the rows follow
             again = _convert_status(old, status.dst, dest, None, groups, rows_by_key)
+            group = groups.get(base.key)
+            if (base.rel and group and group[0].source_sha256 != digest
+                    and (again.status == ST_UP_TO_DATE or again.settings_only)):
+                # it is the plain copy that holds these bytes; the JXL beside it, of the same size
+                # and old date, is of the version before an edit that kept them: a changed photo
+                # (v0.14.1-rc3: the newer copy left for the older JXL, exit 0)
+                again = _replace_fields(again, status=ST_CHANGED, settings_only=False, differs=True,
+                                        old_outputs=tuple(rows_by_key[item.key].rel for item in group
+                                                          if item.key in rows_by_key))
             status = _replace_fields(again, recheck=(), redate=status.redate,
                                      copy_dated=status.copy_dated)
         else:
@@ -2837,7 +2950,7 @@ def _settle_quiet(status, base, what, now, groups, rows_by_key, dest, log, found
             base.key, base.rel, seen, planned.mtime_ns, None))
     if what == "date":
         if now:
-            found.notes[base.key] = now, digest
+            found.notes[base.key] = now, digest, base.sha256
         return _replace_fields(status, differs=True)
     if base.rel is not None:
         path = os.path.join(dest, base.rel)
@@ -2851,7 +2964,7 @@ def _settle_quiet(status, base, what, now, groups, rows_by_key, dest, log, found
         if there == digest:             # a run that was stopped before it wrote the row
             log.log(f"ROW MENDED {rel}: the backup holds the source's bytes; its row held the "
                     f"SHA-256 of an older version")
-            found.notes[base.key] = now, digest
+            found.notes[base.key] = now, digest, digest
             return _replace_fields(status, follow=(base.key, base.rel, (
                 info.st_size, info.st_mtime_ns), None, digest))
         if there != base.sha256:
@@ -2859,10 +2972,10 @@ def _settle_quiet(status, base, what, now, groups, rows_by_key, dest, log, found
                     f"nor the source's; copied again, the damaged file is set aside")
             return _replace_fields(status, status=ST_CHANGED, settings_only=False, differs=True,
                                    broken=f"{base.rel} does not hold the bytes the catalog recorded")
-    found.notes[base.key] = now, digest
+    found.notes[base.key] = now, digest, base.sha256
     log.log(f"EDITED WITHOUT A NEW DATE {rel}: the size and the date are the recorded ones, the bytes "
             f"are not")
-    return _changed_quietly(status, groups, rows_by_key)
+    return _changed_quietly(status, base, groups, rows_by_key)
 
 
 def _follow_source(statuses, catalog, dest, log):
@@ -2908,15 +3021,15 @@ def _write_notes(catalog, notes, log):
         return
     try:
         with _ctrl_c_after():
-            for key, (time_, sha256) in notes.items():
-                catalog.note_source(key, time_, sha256)
+            for key, note in notes.items():
+                catalog.note_source(key, *note)
             catalog.commit()
     except sqlite3.Error as exc:        # they only save reading
         log.log(f"WARNING the change times could not be noted ({exc}): the next run reads those files")
 
 
 def _notes_of_copies(statuses, times, catalog, log, limit_gb, may_read=True):
-    """{key: (change time, SHA-256)} of the files this run copied or converted (what the
+    """{key: (change time, SHA-256, the same)} of the files this run copied or converted (what the
     catalog was given, never what was only planned). The change time of the listing before
     their bytes were read must still be theirs. One that moved is read again, within the
     limit: jxl-photo makes a hard link beside a file with `%` in its name, which moves it."""
@@ -2944,7 +3057,7 @@ def _notes_of_copies(statuses, times, catalog, log, limit_gb, may_read=True):
                 except OSError:
                     continue
                 log.log(f"TOUCHED {_own_rel(planned)} while it was backed up: the same bytes, noted")
-            notes[key] = there[2], sha256
+            notes[key] = there[2], sha256, sha256
     return notes
 
 
@@ -4811,6 +4924,7 @@ class _Catalog:
              None if converted.lossless is None else int(bool(converted.lossless))))
         self.recorded[converted.source_key] = (converted.source_sha256, converted.source_size,
                                                converted.source_mtime_ns)
+        self._notes_are_older(converted.source_key, converted.source_sha256)
 
     def has_file(self, key):
         """A files row with this key (review 261126, M1)."""
@@ -4881,17 +4995,51 @@ class _Catalog:
                 for key, time_, sha256, before, before_sha256 in self.conn.execute(
                     "SELECT key, change_time, sha256, before_time, before_sha256 FROM source_seen")}
 
-    def note_source(self, key, change_time, sha256):
-        old = self.conn.execute("SELECT change_time, sha256 FROM source_seen WHERE key=?",
-                                (key,)).fetchone()
-        if old is not None and old[0] == change_time:
-            self.conn.execute("UPDATE source_seen SET sha256=? WHERE key=?", (sha256, key))
-        else:
-            self.conn.execute("INSERT OR REPLACE INTO source_seen VALUES(?, ?, ?, ?, ?)",
-                              (key, change_time, sha256) + (tuple(old) if old else (None, None)))
+    def _notes_of(self, key):
+        """[(change time, SHA-256), ...] of one file, the newest first."""
+        old = self.conn.execute("SELECT change_time, sha256, before_time, before_sha256 "
+                                "FROM source_seen WHERE key=?", (key,)).fetchone()
+        return [] if old is None else [note for note in (tuple(old[:2]), tuple(old[2:]))
+                                       if note[0] is not None]
 
-    def forget_notes(self, key):
-        self.conn.execute("DELETE FROM source_seen WHERE key=?", (key,))
+    def note_source(self, key, change_time, sha256, recorded=None):
+        """Two notes a file: this one, and the last other one. `recorded`: the SHA-256 the
+        catalog has of the backup's version. A note of these bytes is never pushed out by one of
+        other bytes: without any, _quiet_edits believes the file untouched when its change time
+        is older than its copy, and an edit it had seen already would be gone (v0.14.1-rc3). When
+        there was none, one without a time (0, which no file has) stands for it."""
+        old = self._notes_of(key)
+        others = [note for note in old if note[0] != change_time]
+        same = [note for note in others if note[1] == recorded]
+        if recorded is not None and sha256 != recorded:
+            before = same[0] if same else (0, recorded)
+        else:
+            others = [note for note in same + others if note[0]]
+            before = others[0] if others else None
+        new = [(change_time, sha256)] + ([before] if before else [])
+        if new != old:
+            self.conn.execute("INSERT OR REPLACE INTO source_seen VALUES(?, ?, ?, ?, ?)",
+                              (key,) + new[0] + (before or (None, None)))
+
+    def _notes_are_older(self, key, sha256):
+        """A new version is recorded: when every note is of other bytes, one without a time says
+        so (note_source), in the transaction of the row. The run notes the change time when it
+        ends; one that is cut before leaves a source that the next run reads, not one that its
+        young copied_at vouches for. A file without notes stays without (a cut first backup is
+        not read again)."""
+        old = self._notes_of(key)
+        if old and not any(note[1] == sha256 for note in old):
+            self.conn.execute("INSERT OR REPLACE INTO source_seen VALUES(?, 0, ?, ?, ?)",
+                              (key, sha256) + old[0])
+
+    def forget_notes(self, key, recorded=None):
+        """The notes of a file go, but for the one of the `recorded` bytes (note_source)."""
+        if recorded is None:
+            self.conn.execute("DELETE FROM source_seen WHERE key=?", (key,))
+            return
+        kept = next((note for note in self._notes_of(key) if note[1] == recorded), (0, recorded))
+        self.conn.execute("INSERT OR REPLACE INTO source_seen VALUES(?, ?, ?, NULL, NULL)",
+                          (key,) + kept)
 
     def follow_source(self, key, mtime_ns, sha256, plain):
         """The rows of a file whose source has a new date and the recorded bytes
@@ -4925,17 +5073,18 @@ class _Catalog:
                                   f"VALUES({', '.join('?' * len(row))})", tuple(row))
 
     def adopt(self, planned):
-        """Record an up-to-date destination file. A row whose size/mtime no
-        longer match the source (the file was updated outside this tool, or
-        an older version recorded the planned instead of the copied stat) is
-        refreshed and its hash cleared, so `--verify full` re-hashes both
-        sides instead of reporting a false DEST_SIZE forever.
+        """Record an up-to-date destination file that nobody read. The SHA-256 and the
+        copied_at of a row say what was read (v0.14.1-rc3): they are cleared here only when
+        the file has another SIZE than the row, so that the bytes the row recorded are proven
+        not to be there. A date alone proves nothing (ExifTool -P puts it back some microseconds
+        beside): the row stays as it is, its date too, and _quiet_edits reads the file -- a
+        cleared SHA-256 hid the edit for ever.
 
         A new or refreshed row gets the date of now as its copied_at (rc14): the
         file has the source's size and date, so this is the version the backup
         records last, whatever its own date (restore_backup._recorded_last). The
-        date of the row's older bytes, or none, let an older JXL win. A row that is
-        right is not touched."""
+        date of the row's older bytes, or none, let an older JXL win. So does a row
+        that has no SHA-256 and another date. A row that is right is not touched."""
         self.conn.execute(
             "INSERT INTO files"
             "(key, rel, size, mtime_ns, sha256, source_path, copied_at, verified_at) "
@@ -4943,9 +5092,11 @@ class _Catalog:
             "ON CONFLICT(key) DO UPDATE SET rel=excluded.rel, size=excluded.size, "
             "mtime_ns=excluded.mtime_ns, source_path=excluded.source_path, "
             "copied_at=excluded.copied_at, sha256=NULL, verified_at=NULL "
-            "WHERE files.size != excluded.size OR files.mtime_ns != excluded.mtime_ns",
+            "WHERE files.size != excluded.size OR files.sha256 IS NULL "
+            "AND abs(files.mtime_ns - excluded.mtime_ns) > ?",
             (planned.rel.casefold(), planned.rel, planned.size, _db_ns(planned.mtime_ns),
-             planned.src, datetime.now().isoformat(timespec="seconds")))
+             planned.src, datetime.now().isoformat(timespec="seconds"),
+             int(MTIME_TOLERANCE_S * 1_000_000_000)))
 
     def upsert(self, planned, sha256, size=None, mtime_ns=None):
         """Record a copy. `size`/`mtime_ns` are the source's stat taken AT
@@ -4967,6 +5118,7 @@ class _Catalog:
             "verified_at=NULL",
             (planned.rel.casefold(), planned.rel, size, _db_ns(mtime_ns),
              sha256, planned.src, now))
+        self._notes_are_older(planned.rel.casefold(), sha256)
 
     def set_mtime(self, key, mtime_ns):
         """The date of a backup file proven to hold its row's bytes (rc14)."""
@@ -4975,9 +5127,10 @@ class _Catalog:
     def set_verified(self, key, when):
         self.conn.execute("UPDATE files SET verified_at=? WHERE key=?", (when, key))
 
-    def set_hash_verified(self, key, sha256, when):
-        self.conn.execute("UPDATE files SET sha256=?, verified_at=? WHERE key=?",
-                          (sha256, when, key))
+    def set_hash_verified(self, key, sha256, when, copied_at=None):
+        """`copied_at`: when these bytes were copied, if the row does not know it."""
+        self.conn.execute("UPDATE files SET sha256=?, verified_at=?, copied_at=coalesce(?, copied_at) "
+                          "WHERE key=?", (sha256, when, copied_at, key))
 
     def commit(self):
         """Commit. The first commit that changed something also records this
@@ -6415,14 +6568,25 @@ def _waiting(statuses, args):
     return [status for status in _changed_photos(statuses, args) if not _will_copy(status, args)]
 
 
-def _adopt_rows(catalog, statuses, rows_by_key=None):
-    """`rows_by_key`: the rows as they were read: one that is right already asks nothing."""
+def _adopt_rows(catalog, statuses, rows_by_key=None, notes=None):
+    """`rows_by_key`: the rows as they were read: one that is right already asks nothing.
+    `notes`: of _quiet_edits; that of a row written here (`reread`) goes with it, or a run
+    stopped in between would leave a young copied_at that vouches for an edited source."""
     rows_by_key = rows_by_key or {}
     for status in statuses:
+        if status.reread:               # its copy was read: the row says what it holds
+            planned, key = status.planned, _own_rel(status.planned).casefold()
+            catalog.upsert(_replace_fields(planned, rel=_own_rel(planned), convert=None), *status.reread)
+            if key in (notes or {}):
+                catalog.note_source(key, *notes[key])
+            if status.differs:          # a source with other bytes was not recorded
+                catalog.recorded.pop(key, None)
+            continue
+        if status.row_stays:
+            continue
         if status.status == ST_UP_TO_DATE and not status.planned.convert and not status.redate:
             row = rows_by_key.get(status.planned.rel.casefold())
-            if (row is not None and row.size == status.planned.size
-                    and row.mtime_ns == _db_ns(status.planned.mtime_ns)):
+            if row is not None and _same_as_row(status.planned, row.size, row.mtime_ns):
                 continue
         # a TIFF kept as JXL is in the catalog already, as its group; a file
         # adopted by its hash has its row (with the hash) already
@@ -6552,8 +6716,15 @@ def _clear_moved_rows(orphans, statuses, rows_by_key, converted, dest, catalog, 
                 except OSError:
                     continue
                 if key is not None:
-                    catalog.set_hash_verified(key, row.sha256,
-                                              datetime.now().isoformat(timespec="seconds"))
+                    # the copy was read, its source was not: the row says when these bytes were
+                    # copied, or _nothing_since would vouch for a source nobody looked at
+                    # (v0.14.1-rc3). Beside a JXL of its own the row stays the one recorded last
+                    # (the restore's choice), and a note without a time says "read the source"
+                    older = any(item.source_key == key for item in converted.values())
+                    catalog.set_hash_verified(key, row.sha256, datetime.now().isoformat(
+                        timespec="seconds"), None if older else row.copied_at)
+                    if older or not row.copied_at:
+                        catalog.forget_notes(key, row.sha256)
             catalog.delete(row.key)
             cleared += 1
             log.log(f"ROW CLEARED {row.rel}: its file had moved in a run that was stopped; "
@@ -6971,11 +7142,13 @@ class _ConvertFailed(Exception):
     instead. `counts`: whether the failure may say something about the file
     itself, towards CONVERT_GIVE_UP_AFTER -- never a file that cannot be read
     or changed meanwhile, never a converter that could not be started
-    (v0.14.0-rc6 review, M2)."""
+    (v0.14.0-rc6 review, M2), never one that met a work disk short of room
+    (`no_room`, v0.14.1-rc3)."""
 
-    def __init__(self, message, counts=True):
+    def __init__(self, message, counts=True, no_room=False):
         super().__init__(message)
-        self.counts = counts
+        self.counts = counts and not no_room
+        self.no_room = no_room
 
 
 @dataclass
@@ -8177,10 +8350,29 @@ def _convert_one(status, work_root, stamp, index, jxlphoto, flush=True, servers=
     except _ConvertFailed as exc:
         if _STOPPING.is_set():          # ended by Ctrl+C: not a failure, no log to keep
             raise
+        room = _short_of_room(work_root, status.planned.size, str(exc))     # before the log leaves
         kept = _keep_jxlphoto_log(work, stamp, index, status.planned.src)
-        if kept:
-            raise _ConvertFailed(f"{exc}; jxl-photo's log: {kept}", exc.counts) from None
+        if kept or room:
+            raise _ConvertFailed(str(exc) + (f"; {room}" if room else "")
+                                 + (f"; jxl-photo's log: {kept}" if kept else ""),
+                                 exc.counts, bool(room)) from None
         raise
+
+
+def _short_of_room(work_root, size, said):
+    """Why a conversion that has just failed may have met a full work disk, or None: jxl-photo
+    says so, or there is less room left than a conversion takes. Measured with jxl-photo 2.31.2
+    (24 MP, 16 bits, one and two pages): at its peak less than the file's own size, so twice
+    that and 256 MB is asked for. Such a failure says nothing about the file: a disk that was
+    nearly full for two nights gave every TIFF up, while the small sample still went through
+    (_works_here; v0.14.1-rc3)."""
+    try:
+        free = shutil.disk_usage(_io(work_root)).free
+    except OSError:
+        return None
+    if free < 2 * size + 256 * 1024 * 1024 or "no space left" in said.casefold():
+        return f"the work disk is short of room ({_gb(free)} free in {work_root})"
+    return None
 
 
 def _keep_jxlphoto_log(work, stamp, index, src):
@@ -9332,7 +9524,7 @@ def _convert_all(args, statuses, dest, stamp, catalog, log, keep_old_file=None, 
         if status.expects and conversion.source_sha256 != status.expects[0] and not (
                 getattr(args, "changed", None) == "replace"):
             catalog.note_source(_own_rel(status.planned).casefold(), status.expects[1],
-                                conversion.source_sha256)       # the next run asks about it
+                                conversion.source_sha256, status.expects[0])    # the next run asks
             raise OSError(errno.EBUSY, "the source was edited without a new date: its copy stays, "
                                        "and the next run asks about it", status.planned.src)
         try:
@@ -9363,6 +9555,8 @@ def _convert_all(args, statuses, dest, stamp, catalog, log, keep_old_file=None, 
             except _ConvertFailed as exc:
                 why = str(exc)
                 recordable = exc.counts and not _STOPPING.is_set()
+                if exc.no_room and not _STOPPING.is_set():
+                    info.setdefault("no_room", []).append(status.planned.rel[:-len(".jxl")])
             except Exception as exc:
                 why = f"{type(exc).__name__}: {exc}"
         if conversion is not None and conversion.jxlphoto_left_out:
@@ -11038,6 +11232,9 @@ def _run_backup(args, log, stamp, plan_fn=None, mirror=None, plan_extra=None):
             (quiet.failed, None, "touched on the source, and cannot be read", "NOT READ in the log"),
             (quiet.noted, None, "their change time noted, not read",
              "nothing wrote to them since their backup"),
+            (len(quiet.stale), sum(item.size for item in quiet.stale),
+             "like the source, their record of another date, not read yet",
+             "a real run reads more" if args.dry_run else "the next runs read them"),
             (quiet.no_hash, None, "recorded without a SHA-256",
              "an edit that keeps size and date is not seen; --verify full fills it"),
             (0 if times else quiet.no_time, None, "from a disk without change times",
@@ -11623,15 +11820,16 @@ def _run_backup(args, log, stamp, plan_fn=None, mirror=None, plan_extra=None):
                     + (f"; {_num(adopt_errors)} could not be (ADOPT FAILED / ADOPT SKIPPED in "
                        f"the log)" if adopt_errors else ""))
         _put_dates_back(statuses, args, dest, catalog, log)
-        _adopt_rows(catalog, statuses, rows_by_key)
+        _adopt_rows(catalog, statuses, rows_by_key, quiet.notes)
         _follow_source(statuses, catalog, dest, log)
-        # what was learnt of the sources. A photo that is replaced now loses its notes first: a
-        # stop between its new copy and its row must be read by the next run, not asked about
+        # what was learnt of the sources. A photo that is replaced now loses the notes of its
+        # new bytes first: a stop between its new copy and its row must be read by the next run,
+        # not asked about. The note of the recorded bytes stays: the copy may fail
         for status in statuses:
             if status.quiet and _will_copy(status, args):
                 key = _own_rel(status.planned).casefold()
                 quiet.notes.pop(key, None)
-                catalog.forget_notes(key)
+                catalog.forget_notes(key, status.recorded_sha256)
         catalog.commit()
         _write_notes(catalog, quiet.notes, log)
         # the rows a stopped run left without a file: here for a JXL that is there
@@ -11765,6 +11963,14 @@ def _run_backup(args, log, stamp, plan_fn=None, mirror=None, plan_extra=None):
                         f"failed (CONVERT FAILED in the log)"
                         + (f"; one that fails in {CONVERT_GIVE_UP_AFTER} runs in a row is not "
                            f"tried again" if CONVERT_GIVE_UP_AFTER > 0 else ""))
+        no_room = convert_info.get("no_room") or []
+        if no_room:
+            log.out(f"WORK DISK SHORT OF ROOM: {_num(len(no_room))} file"
+                    f"{'' if len(no_room) == 1 else 's'} could not be converted: " + "; ".join(no_room[:3])
+                    + (f"; and {_num(len(no_room) - 3)} more (CONVERT FAILED in the log)"
+                       if len(no_room) > 3 else "")
+                    + ". Make room there, or name another folder (JXL_WORK_DIR, --work-dir): they are "
+                      "tried again in every run")
         if convert_info.get("undone"):
             older = convert_info.get("undone_older", 0)
             log.out(f"  {_num(convert_info['undone'])} JXL in the backup replaced by their plain "
@@ -12197,7 +12403,8 @@ def _verify_row(job, dest, deep, reader=None):
                             f"source cannot be read: {_error_text(source_error)}" + copy_note,
                             dest_verified=dest_verified)
     if row.sha256:
-        seen = (conv.source_key if conv is not None else row.key, changed, hash_src) if changed else None
+        seen = (conv.source_key if conv is not None else row.key, changed, hash_src,
+                source_want[2]) if changed else None
         if hash_src != source_want[2]:
             return VerifyResult("SOURCE_CORRUPT_SUSPECT", row.rel, row.source_path,
                                 "source sha256 differs from the catalog with same size/mtime",
@@ -12206,7 +12413,7 @@ def _verify_row(job, dest, deep, reader=None):
     if hash_src == hash_dst:
         return VerifyResult("HASH_FILLED", row.rel, row.source_path,
                             "hash recorded", new_hash=hash_dst, dest_verified=True,
-                            seen=(row.key, changed, hash_src) if changed else None)
+                            seen=(row.key, changed, hash_src, hash_src) if changed else None)
     return VerifyResult("DEST_DIFFERS", row.rel, row.source_path,
                         "destination differs from the source (no catalog hash)")
 
@@ -12370,7 +12577,7 @@ def _verify_catalog(args, log, plan_fn, dest, catalog, deep, reader):
     now = datetime.now().isoformat(timespec="seconds")
     marks = []              # (key, new hash or None, the PlannedFile of a file that gets its
                             # row now, or None): verified, not yet in the catalog
-    seen = []               # (key, change time, SHA-256) of the sources that were read
+    seen = []               # (key, change time, SHA-256, the recorded one) of the sources that were read
     catalog_error = None
     stopped = False         # the destination went away: nothing after it was checked
 

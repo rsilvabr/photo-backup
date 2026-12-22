@@ -11,7 +11,7 @@ import selective_backup as sb
 from conftest import row_count
 from pb3a_kit import (HOUR, PHOTO, SIDECAR, TWIN, answering, at, from_the_root, log, put, run, session,
                       set_aside, shoot, talk, write_config)  # noqa: F401
-from test_pb2a import (GROUP2, JPEG, PHOTO as TIFF, bk, calls_of, data, group_rels, rel_of, restore,
+from test_pb2a import (GROUP2, JPEG, PHOTO as TIFF, WHEN, bk, calls_of, data, group_rels, rel_of, restore,
                        got, run as run_tiff, write)  # noqa: F401
 from test_pb3a_ask import CHOOSE, COPY_NOW, nothing_asked
 from test_pb3b_quiet import catalog_bytes, edit, src
@@ -31,10 +31,10 @@ def new_source(bk, name, how):
     path = write(bk, name, 2, hours=9)
     if how == "EMPTY":
         path.write_bytes(b"")
-        os.utime(path, ns=(path.stat().st_atime_ns, 1766000000 * 10 ** 9 + 9 * HOUR))
+        os.utime(path, ns=(path.stat().st_atime_ns, WHEN + 9 * HOUR))
     else:
         path.write_bytes(path.read_bytes() + b" and longer")
-        os.utime(path, ns=(path.stat().st_atime_ns, 1766000000 * 10 ** 9 + 9 * HOUR))
+        os.utime(path, ns=(path.stat().st_atime_ns, WHEN + 9 * HOUR))
     return path
 
 
@@ -325,10 +325,10 @@ def test_minor5_the_question_is_about_the_newest_copy(newer_copy, monkeypatch, c
     """Less than half of the copy, more than half of the older JXL's source, or the reverse."""
     path = newer_copy.src / rel_of(TIFF)
     path.write_bytes(data(TIFF, 2) * 5)
-    os.utime(path, ns=(0, 1766000000 * 10 ** 9 + 5 * HOUR))
+    os.utime(path, ns=(0, WHEN + 5 * HOUR))
     assert run_tiff(newer_copy, "copy", "--changed", "replace") == 0
     path.write_bytes(data(TIFF, 2) * 2)
-    os.utime(path, ns=(0, 1766000000 * 10 ** 9 + 7 * HOUR))
+    os.utime(path, ns=(0, WHEN + 7 * HOUR))
     capsys.readouterr()
     for profile in ("copy", "jxl"):
         assert run_tiff(newer_copy, profile, "--changed", "always") == 1

@@ -40,6 +40,7 @@ CONTENT = {PHOTO: (V1, V2),
            GROUP2: ("PAGES=2 " + V1, "PAGES=2 " + V2),
            JPEG: (b"\xff\xd8 jpeg version one" * 30, b"\xff\xd8 jpeg version two" * 30)}
 KINDS = [PHOTO, GROUP2, JPEG]
+WHEN = 1766000000 * 10 ** 9 + 234_567_800   # with a fraction, as real dates have (v0.14.1-rc3)
 HOUR = 3600 * 10 ** 9
 DAY = 24 * HOUR
 
@@ -72,7 +73,7 @@ def write(bk, name, version, hours=None):
     """The source file in version 1 or 2; v2 is an hour newer (or `hours`)."""
     content = CONTENT[name][version - 1]
     path = make_tree(bk.src, {rel_of(name): content}) / rel_of(name)
-    when = 1766000000 * 10 ** 9 + (hours if hours is not None else version) * HOUR
+    when = WHEN + (hours if hours is not None else version) * HOUR
     os.utime(path, ns=(when, when))
     return path
 
@@ -482,7 +483,7 @@ def third_version(bk, hour, name=PHOTO):
     """Another program: a third version in the source AND over the plain copy."""
     path = bk.src / rel_of(name)
     path.write_bytes(b"TIFF16 version three" * 50)
-    os.utime(path, ns=(1766000000 * 10 ** 9 + hour * HOUR,) * 2)
+    os.utime(path, ns=(WHEN + hour * HOUR,) * 2)
     shutil.copy2(path, bk.dest / rel_of(name))
     return path
 
