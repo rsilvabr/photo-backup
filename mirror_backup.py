@@ -851,11 +851,16 @@ class MirrorJob:
                 # is there yet; its old copy is the "retire" item below
                 continue
             key = status.planned.rel.casefold()
+            if key in {rel.casefold() for rel in status.gone}:
+                continue                # its JXL is not there: made again, nothing leaves (rc14)
             row = self.rows_by_key.get(key)
             state, size, mtime_ns = _dest_stat(status.dst, listings.get(os.path.dirname(status.dst)))
             if row is not None and state == "ok" and _ours(row, size, mtime_ns):
                 self.ours_changed[key] = row
-                self.items.append(_Item("replace", "changed", self.line_of(status.planned.src),
+                # a JXL group that is damaged or not whole in the backup is mended, not
+                # changed on the source: it never counts for the limit (no line, rc14)
+                self.items.append(_Item("replace", "broken" if status.broken else "changed",
+                                        None if status.broken else self.line_of(status.planned.src),
                                         status.planned.rel, size, status.planned.src, row=row))
             else:
                 self.items.append(_Item("versions", "not_catalogued" if row is None else "changed",
@@ -869,6 +874,8 @@ class MirrorJob:
                 row = self.rows_by_key.get(rel.casefold())
                 folder = os.path.dirname(os.path.join(dest, rel))
                 found = sb._listed_or_stat(os.path.join(dest, rel), listings.get(folder))
+                if found is None and sb._group_file_state(os.path.join(dest, rel)) == "gone":
+                    continue            # only its row goes: nothing leaves (rc14)
                 item = _Item("retire", "replaced_by_plain",
                              self.line_of(row.source_path) if row is not None else None, rel,
                              found[0] if found else 0,
@@ -957,7 +964,10 @@ class MirrorJob:
             for status in statuses:     # the other pages of an old JXL group made again
                 if (status.planned.convert and status.status == sb.ST_CHANGED
                         and len(status.old_outputs) > 1):
-                    self.at_once["versions"] += len(status.old_outputs) - 1
+                    pages = sum(1 for rel in status.old_outputs if rel not in status.gone
+                                and rel.casefold() != status.planned.rel.casefold())
+                    if pages:           # a key with 0 would ask for "0 files" (rc14)
+                        self.at_once["versions"] += pages
         new = [status for status in statuses
                if status.status == sb.ST_NEW and not status.planned.convert]
         changed = [status for status in statuses if status.status == sb.ST_CHANGED

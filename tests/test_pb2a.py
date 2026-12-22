@@ -617,3 +617,684 @@ def test_r_ctrl_c_while_a_second_choice_waits(bk, monkeypatch, capsys):
     code, _said, _detail = restore(bk)
     assert code == 1 and got(bk, PHOTO) == 1
     assert set(snapshot(bk.dest)) == set(before)
+
+
+# ---- section 4.1: a JXL group and its rows, one replacement stopped at each point ------------------
+def group_run(bk, monkeypatch, name, change, point, nth=0, how="hard"):
+    """Kept as JXL a month ago; made again (another version of the source, or an older
+    jxl-photo's: --reconvert-older), stopped at `point`."""
+    write(bk, name, 1)
+    if change == "older tool":
+        monkeypatch.setenv("FAKE_JXLPHOTO_VERSION", "2.31.2")
+        sb._JXLPHOTO_VERSIONS.clear()
+    assert run(bk, "jxl") == 0
+    monkeypatch.delenv("FAKE_JXLPHOTO_VERSION", raising=False)
+    sb._JXLPHOTO_VERSIONS.clear()
+    age_group(bk, name)
+    old = group_rels(bk, name)
+    if change == "changed":
+        write(bk, name, 2)
+        extra = ("--update-changed",)
+    else:
+        extra = ("--reconvert-older",)
+    stop_run(bk, monkeypatch, point, name, "jxl", *extra, how=how, nth=nth)
+    return old
+
+
+def mended(bk, name, version, converted_again=1):
+    """The next plain run mends (exit 0), the one after does nothing, the full verify and
+    the restore are clean."""
+    before = len(calls_of(bk, name))
+    assert run(bk, "jxl") == 0
+    log = latest_log(bk.logs)
+    assert len(calls_of(bk, name)) - before == converted_again, log
+    assert ("JXL DAMAGED OR MISSING" in log) == bool(converted_again), log
+    assert run(bk, "jxl") == 0
+    assert len(calls_of(bk, name)) - before == converted_again
+    assert "JXL DAMAGED OR MISSING" not in latest_log(bk.logs)
+    assert verify(bk) == 0
+    code, said, _detail = restore(bk)
+    assert code == 0 and got(bk, name) == version, said
+
+
+def calls_of(bk, name):
+    import json
+    calls = [json.loads(path.read_text(encoding="utf-8")) for path in bk.calls.glob("*.json")]
+    return [call for call in calls if call[0] in ("encode", "transcode") and len(call) > 1
+            and os.path.basename(call[1]) == name and "--format" not in call]
+
+
+CHANGES = [(name, change) for name in KINDS for change in ("changed", "older tool")
+           if (name, change) != (JPEG, "older tool")]          # a JPEG is never made again
+
+
+@pytest.mark.parametrize("name,change", CHANGES)
+def test_g0_stopped_before_the_old_files_leave(bk, monkeypatch, name, change):
+    """Temps only: nothing of the backup changed; the plain run finds it healthy."""
+    write(bk, name, 1)
+    monkeypatch.setenv("FAKE_JXLPHOTO_VERSION", "2.31.2")
+    sb._JXLPHOTO_VERSIONS.clear()
+    assert run(bk, "jxl") == 0
+    monkeypatch.delenv("FAKE_JXLPHOTO_VERSION")
+    sb._JXLPHOTO_VERSIONS.clear()
+    age_group(bk, name)
+    if change == "changed":
+        write(bk, name, 2)
+    real = sb._write_jxl_temp
+
+    def killed(*args, **kwargs):
+        real(*args, **kwargs)
+        monkeypatch.setattr(sb._Catalog, "commit", lambda self: None)
+        raise Killed()
+    with monkeypatch.context() as patch:
+        commit = sb._Catalog.commit
+        patch.setattr(sb, "_write_jxl_temp", killed)
+        with pytest.raises(Killed):
+            run(bk, "jxl", "--update-changed" if change == "changed" else "--reconvert-older")
+        monkeypatch.setattr(sb._Catalog, "commit", commit)
+    code, said, _detail = restore(bk)
+    assert code == 0 and got(bk, name) == 1, said
+    before = len(calls_of(bk, name))
+    assert run(bk, "jxl") == 0
+    assert "DAMAGED" not in latest_log(bk.logs) and len(calls_of(bk, name)) == before
+
+
+@pytest.mark.parametrize("how", ["hard", "ctrl"])
+@pytest.mark.parametrize("name,change", CHANGES)
+def test_g1_stopped_between_the_old_files_and_the_new_names(bk, monkeypatch, name, change, how):
+    if how == "ctrl":
+        # Ctrl+C waits for the names and the rows (_ctrl_c_after): only a signal is held
+        real = sb._rename_no_clobber
+        pressed = []
+
+        def rename(source, target):
+            if sb.CATALOG_FOLDER not in str(target) and not pressed:
+                pressed.append(target)
+                signal.raise_signal(signal.SIGINT)
+            return real(source, target)
+        write(bk, name, 1)
+        assert run(bk, "jxl") == 0
+        age_group(bk, name)
+        write(bk, name, 2)
+        with monkeypatch.context() as patch:
+            patch.setattr(sb, "_rename_no_clobber", rename)
+            assert run(bk, "jxl", "--update-changed") == 130
+        sb._STOPPING.clear()
+        assert pressed
+        mended(bk, name, 2, converted_again=0)
+        return
+    group_run(bk, monkeypatch, name, change, "mid")
+    assert not (bk.dest / (rel_of(name) + ".jxl")).exists()
+    code, said, _detail = restore(bk)               # before the next run: named, exit 1
+    assert code == 1 and said[name] == ["MISSING_IN_BACKUP"]
+    mended(bk, name, 2 if change == "changed" else 1)
+
+
+@pytest.mark.parametrize("name,change", CHANGES)
+def test_g2_g3_stopped_after_the_new_names_before_their_rows(bk, monkeypatch, name, change):
+    """The new files have the old ones' size here (G3): rc13 said "already the same"."""
+    group_run(bk, monkeypatch, name, change, "named")
+    for rel in group_rels(bk, name):
+        assert os.stat(bk.dest / rel).st_size == rows(bk)[rel][0]      # only the date differs
+    mended(bk, name, 2 if change == "changed" else 1,
+           # the older jxl-photo's file is the new one's, byte for byte, in the fake: its
+           # bytes are the row's, so it is no damage (its row takes the date)
+           converted_again=1 if change == "changed" else 0)
+
+
+@pytest.mark.parametrize("name", KINDS)
+def test_g2_another_size(bk, monkeypatch, name):
+    monkeypatch.setitem(CONTENT, name, (CONTENT[name][0], CONTENT[name][1] * 2))
+    group_run(bk, monkeypatch, name, "changed", "named")
+    mended(bk, name, 2)
+
+
+@pytest.mark.parametrize("change", ["changed", "older tool"])
+def test_g4_stopped_between_the_new_names_of_two_pages(bk, monkeypatch, change):
+    old = group_run(bk, monkeypatch, GROUP2, change, "mid", nth=1)
+    assert [(bk.dest / rel).exists() for rel in old] == [True, False]
+    mended(bk, GROUP2, 2 if change == "changed" else 1)
+
+
+@pytest.mark.parametrize("name,change", CHANGES)
+def test_g5_stopped_once_the_group_is_placed(bk, monkeypatch, name, change):
+    """Names and rows are on the disk together: a JPEG too, whose rows waited up to 2 s."""
+    group_run(bk, monkeypatch, name, change, "placed")
+    code, said, _detail = restore(bk)               # right after the stop
+    assert code == 0 and got(bk, name) == (2 if change == "changed" else 1), said
+    mended(bk, name, 2 if change == "changed" else 1, converted_again=0)
+
+
+def test_g5_the_tiff_copy_is_still_there(bk, monkeypatch):
+    """An old group AND a copy as it is (UNDO WAITS, then `jxl` again): the new group is
+    committed, then a stop before the copy leaves: the restore pairs them; a run retires it."""
+    plain_newer(bk)
+    age_group(bk, PHOTO)
+    stop_run(bk, monkeypatch, "placed", PHOTO, "jxl", "--update-changed")
+    assert {rel_of(PHOTO), rel_of(PHOTO) + ".jxl"} <= backed(bk.dest)
+    code, said, _detail = restore(bk)
+    assert code == 0 and got(bk, PHOTO) == 2, said
+    assert said[PHOTO] == ["RESTORED"] and said[PHOTO + ".jxl"] == ["NOT_NEEDED"]
+    assert run(bk, "jxl") == 0
+    assert rel_of(PHOTO) not in backed(bk.dest)
+    assert restore(bk)[0] == 0 and got(bk, PHOTO) == 2
+
+
+@pytest.mark.parametrize("page", [0, 1])
+@pytest.mark.parametrize("name", KINDS)
+def test_g6_a_jxl_deleted_by_hand_is_made_again(bk, capsys, name, page):
+    write(bk, name, 1)
+    assert run(bk, "jxl") == 0
+    group = group_rels(bk, name)
+    if page >= len(group):
+        pytest.skip("one page")
+    (bk.dest / group[page]).unlink()
+    capsys.readouterr()
+    assert run(bk, "jxl") == 0
+    out, log = capsys.readouterr().out, latest_log(bk.logs)
+    assert row_count(out, "JXL damaged or missing in the backup: made again") == "1", out
+    assert row_count(out, "replace (changed; the old copy to versions\\)") == "0", out
+    lost = group[page].replace("/", "\\")
+    assert (f"JXL DAMAGED OR MISSING {rel_of(name)}.jxl: ".replace("/", "\\")
+            + f"{lost} is not in the backup; made again") in log
+    # the sound page of the old group went to versions, nothing was deleted
+    assert under(bk.dest, "versions") == {rel for rel in group if rel != group[page]}
+    mended(bk, name, 1, converted_again=0)
+
+
+def test_g6_the_whole_folder_is_gone(bk):
+    write(bk, PHOTO, 1)
+    assert run(bk, "jxl") == 0
+    shutil.rmtree(bk.dest / "2019")
+    assert run(bk, "jxl") == 0
+    mended(bk, PHOTO, 1, converted_again=0)
+
+
+def test_g7_the_limit_same_size_and_date(bk):
+    """Not seen by a run (no JXL is read); --verify full finds it; deleted by hand, the
+    next run makes it again (what the docs say to do)."""
+    write(bk, PHOTO, 1)
+    assert run(bk, "jxl") == 0
+    damage(bk, rel_of(PHOTO) + ".jxl", "corrupt")
+    assert run(bk, "jxl") == 0
+    assert "DAMAGED" not in latest_log(bk.logs)
+    assert verify(bk) == 1
+    (bk.dest / (rel_of(PHOTO) + ".jxl")).unlink()
+    mended(bk, PHOTO, 1)
+
+
+def shift_dates(bk, *rels, days=400):
+    for rel in rels:
+        stat = os.stat(bk.dest / rel)
+        os.utime(bk.dest / rel, ns=(stat.st_atime_ns, stat.st_mtime_ns - days * DAY))
+
+
+def count_hashes(monkeypatch, dest):
+    """Which JXL of the backup are read, from now on."""
+    read = []
+    real = sb._sha256_file
+
+    def counted(path, *args, **kwargs):
+        text = str(path)
+        if text.casefold().endswith(".jxl") and str(dest) in text:
+            read.append(os.path.basename(text))
+        return real(path, *args, **kwargs)
+    monkeypatch.setattr(sb, "_sha256_file", counted)
+    return read
+
+
+def test_g8_a_cloned_backup_is_read_once_and_nothing_is_made_again(bk, monkeypatch):
+    for name in KINDS:
+        write(bk, name, 1)
+    assert run(bk, "jxl") == 0
+    jxl = [rel for rel in rows(bk) if rel.endswith(".jxl")]
+    assert len(jxl) == 4
+    shift_dates(bk, *jxl)
+    read = count_hashes(monkeypatch, bk.dest)
+    before, tree = len(list(bk.calls.glob("*.json"))), snapshot(bk.dest / "2019")
+    assert run(bk, "jxl", "--dry-run") == 0             # says it, writes nothing
+    assert len(read) == 4
+    assert any(abs(rows(bk)[rel][1] - os.stat(bk.dest / rel).st_mtime_ns) > DAY for rel in jxl)
+    del read[:]
+    assert run(bk, "jxl") == 0
+    assert len(read) == 4 and "DAMAGED" not in latest_log(bk.logs)
+    assert all(rows(bk)[rel][1] == os.stat(bk.dest / rel).st_mtime_ns for rel in jxl)
+    del read[:]
+    assert run(bk, "jxl") == 0
+    assert read == []
+    assert not [call for call in list(bk.calls.glob("*.json"))[before:]
+                if "transcode" in call.read_text() and ".jpg" in call.read_text()]
+    assert snapshot(bk.dest / "2019") == tree and not under(bk.dest, "versions")
+
+
+def test_g8_a_cloned_page_beside_a_damaged_one(bk):
+    """Two pages with other dates: the first holds its bytes, the second does not."""
+    write(bk, GROUP2, 1)
+    assert run(bk, "jxl") == 0
+    first, second = group_rels(bk, GROUP2)
+    damage(bk, second, "corrupt")
+    shift_dates(bk, first, second)
+    mended(bk, GROUP2, 1)
+
+
+def test_g8_nothing_is_read_when_the_group_is_known_to_be_broken(bk, monkeypatch):
+    write(bk, GROUP2, 1)
+    assert run(bk, "jxl") == 0
+    first, second = group_rels(bk, GROUP2)
+    shift_dates(bk, first)
+    (bk.dest / second).unlink()
+    with monkeypatch.context() as patch:
+        read = count_hashes(patch, bk.dest)
+        assert run(bk, "jxl", "--dry-run") == 0
+        assert read == []
+    mended(bk, GROUP2, 1)
+
+
+@pytest.mark.parametrize("where", ["stat", "read"])
+def test_g9_a_jxl_that_cannot_be_asked_is_not_broken(bk, monkeypatch, where):
+    """Access denied, a share that does not answer: CHANGED and skipped, as rc13 (a date
+    that differs and a file that cannot be read: the same as before). Never made again."""
+    write(bk, PHOTO, 1)
+    assert run(bk, "jxl") == 0
+    target = PHOTO + ".jxl"
+    before, tree = len(calls_of(bk, PHOTO)), snapshot(bk.dest / "2019")
+    with monkeypatch.context() as patch:
+        if where == "stat":
+            real_stat, real_list = os.stat, sb._list_dest_folder
+
+            def denied(path, *args, **kwargs):
+                if os.path.basename(str(path)) == target:
+                    raise PermissionError(13, "access is denied (test)")
+                return real_stat(path, *args, **kwargs)
+
+            def listed(folder):
+                found = real_list(folder)
+                if found:
+                    found.pop(target, None)
+                return found
+            patch.setattr(os, "stat", denied)
+            patch.setattr(sb, "_list_dest_folder", listed)
+        else:
+            shift_dates(bk, rel_of(target))
+            real_sha = sb._sha256_file
+
+            def locked(path, *args, **kwargs):
+                if os.path.basename(str(path)) == target:
+                    raise PermissionError(13, "in use (test)")
+                return real_sha(path, *args, **kwargs)
+            patch.setattr(sb, "_sha256_file", locked)
+        assert run(bk, "jxl") == 0
+        log = latest_log(bk.logs)
+        assert "DAMAGED" not in log
+        assert ("SKIP CHANGED" in log) == (where == "stat")
+    assert len(calls_of(bk, PHOTO)) == before
+    assert set(snapshot(bk.dest / "2019")) == set(tree)
+    mended(bk, PHOTO, 1, converted_again=0)
+
+
+def test_g9_not_found_without_proof_is_not_gone(bk, monkeypatch):
+    """A share that went away says "not found" (WinError 53 and 67 are ENOENT in Python):
+    only a folder above that can be listed proves that a file is not there."""
+    path = str(bk.root / "dest" / "x.tif.jxl")
+    bk.dest.mkdir(parents=True)
+    assert sb._group_file_state(path) == "gone"
+    real = os.scandir
+
+    def lost(folder=".", *args):
+        raise OSError(53, "the network path was not found (test)")
+    monkeypatch.setattr(os, "scandir", lost)
+    assert sb._group_file_state(path) == "unknown"
+    monkeypatch.setattr(os, "scandir", real)
+    (bk.dest / "x.tif.jxl").mkdir()                 # a folder has its name: nothing to judge
+    assert sb._group_file_state(path) == "unknown"
+
+
+def test_g10_a_healthy_backup_reads_no_jxl_and_writes_nothing(bk, monkeypatch):
+    for name in KINDS:
+        write(bk, name, 1)
+    assert run(bk, "jxl") == 0
+    assert run(bk, "jxl") == 0
+    read = count_hashes(monkeypatch, bk.dest)
+    held = rows(bk)
+    changes = []
+    real = sb._Catalog.commit
+
+    def commit(self):
+        changes.append(self.conn.total_changes)
+        return real(self)
+    monkeypatch.setattr(sb._Catalog, "commit", commit)
+    monkeypatch.setattr(sb, "SAVE_RESUME_PLAN", False)
+    assert run(bk, "jxl") == 0
+    assert read == [] and changes and set(changes) == {changes[0]}
+    assert rows(bk) == held
+
+
+def test_g10_a_migration_commits_as_often_as_before(bk, monkeypatch):
+    """`replaces` alone (plain copies becoming JXL) keeps the cadence: no commit per file."""
+    make_tree(bk.src, {f"{SHOOT}/m{index:03}.jpg": b"\xff\xd8 jpeg %d" % index * 9
+                       for index in range(60)})
+    assert run(bk, "copy") == 0
+    monkeypatch.setattr(sb, "CONVERT_COMMIT_S", 3600)
+    commits = []
+    real = sb._Catalog.commit
+    placed = []
+    real_place = sb._place_group
+
+    def place(*args, **kwargs):
+        placed.append(True)
+        before = len(commits)
+        real_place(*args, **kwargs)
+        assert len(commits) == before
+    monkeypatch.setattr(sb, "_place_group", place)
+    monkeypatch.setattr(sb._Catalog, "commit",
+                        lambda self: (commits.append(True), real(self))[1])
+    assert run(bk, "jxl") == 0
+    assert len(placed) == 60
+
+
+# ---- section 4.1, second table: each broken state and its neighbours -------------------------------
+BREAKS = ["gone", "size", "bytes"]
+
+
+def broken(bk, name, how, page=0):
+    """A group that is not its rows': a file gone, of another size, or of its size with
+    another date and other bytes. Returns its rels."""
+    write(bk, name, 1)
+    assert run(bk, "jxl") == 0
+    age_group(bk, name)
+    group = group_rels(bk, name)
+    path = bk.dest / group[page]
+    if how == "gone":
+        path.unlink()
+    elif how == "size":
+        path.write_bytes(path.read_bytes() + b"more")
+    else:
+        damage(bk, group[page], "corrupt")
+        os.utime(path)
+    return group
+
+
+@pytest.mark.parametrize("how", BREAKS)
+@pytest.mark.parametrize("name", KINDS)
+@pytest.mark.parametrize("source", ["same", "changed"])
+def test_n1_made_again_whatever_the_source_without_update_changed(bk, name, how, source):
+    broken(bk, name, how)
+    if source == "changed":
+        write(bk, name, 2)
+    mended(bk, name, 2 if source == "changed" else 1)
+
+
+@pytest.mark.parametrize("how", BREAKS)
+@pytest.mark.parametrize("page", [0, 1])
+def test_n2_one_page_of_two_and_a_changed_source(bk, how, page):
+    group = broken(bk, GROUP2, how, page)
+    write(bk, GROUP2, 2)
+    mended(bk, GROUP2, 2)
+    kept = under(bk.dest, "versions")
+    assert group[1 - page] in kept                      # the sound page
+    assert (group[page] in kept) == (how != "gone")     # and what was at the other name
+
+
+@pytest.mark.parametrize("how", BREAKS)
+@pytest.mark.parametrize("name", KINDS)
+def test_n3_no_convert_copies_it_as_it_is_then_the_rest_leaves(bk, capsys, name, how):
+    group = broken(bk, name, how)
+    capsys.readouterr()
+    assert run(bk, "jxl", "--no-convert") == 0
+    assert "copied as they are (--no-convert)" in capsys.readouterr().out
+    assert rel_of(name) in backed(bk.dest) and not group_rels(bk, name)
+    assert not set(group) & backed(bk.dest)
+    code, said, _detail = restore(bk)
+    assert code == 0 and got(bk, name) == 1, said
+    mended_plain = len(calls_of(bk, name))
+    assert run(bk, "jxl") == 0                          # a run with it converts
+    assert len(calls_of(bk, name)) == mended_plain + 1 and verify(bk) == 0
+
+
+@pytest.mark.parametrize("how", BREAKS)
+def test_n3_no_convert_and_another_profile_too(bk, monkeypatch, how):
+    """--no-convert keeps a sound JXL made with other settings; never a bad one."""
+    group = broken(bk, PHOTO, how)
+    monkeypatch.setattr(sb, "TIFF_JXL_EFFORT", 5)
+    assert run(bk, "jxl", "--no-convert") == 0
+    assert rel_of(PHOTO) in backed(bk.dest) and not set(group) & backed(bk.dest)
+    code, said, _detail = restore(bk)
+    assert code == 0 and got(bk, PHOTO) == 1, said
+
+
+@pytest.mark.parametrize("how", BREAKS)
+@pytest.mark.parametrize("name", [PHOTO, GROUP2])
+def test_n4_reconvert_older_makes_it_again(bk, monkeypatch, name, how):
+    monkeypatch.setenv("FAKE_JXLPHOTO_VERSION", "2.31.2")
+    sb._JXLPHOTO_VERSIONS.clear()
+    broken(bk, name, how)
+    monkeypatch.delenv("FAKE_JXLPHOTO_VERSION")
+    sb._JXLPHOTO_VERSIONS.clear()
+    assert run(bk, "jxl", "--reconvert-older") == 0
+    assert len(calls_of(bk, name)) == 2
+    mended(bk, name, 1, converted_again=0)
+
+
+@pytest.mark.parametrize("point", ["mid", "named"])
+@pytest.mark.parametrize("name", KINDS)
+def test_n4_resume_makes_it_again(bk, monkeypatch, name, point):
+    monkeypatch.setitem(CONTENT, name, (CONTENT[name][0], CONTENT[name][1] * 2))
+    group_run(bk, monkeypatch, name, "changed", point)
+    assert run(bk, "jxl", "--update-changed", "--resume") == 0
+    assert "JXL DAMAGED OR MISSING" in latest_log(bk.logs)
+    mended(bk, name, 2, converted_again=0)
+
+
+@pytest.mark.parametrize("how", BREAKS)
+@pytest.mark.parametrize("name", KINDS)
+@pytest.mark.parametrize("extra", [(), ("--reconvert-older",)])
+def test_n5_its_conversion_fails_it_is_copied_as_it_is(bk, monkeypatch, name, how, extra):
+    """Never `RECONVERT FAILED ... the JXL stays`: that would keep the bad one."""
+    group = broken(bk, name, how)
+    monkeypatch.setenv("FAKE_JXLPHOTO_FAIL", "exit")
+    assert run(bk, "jxl", *extra) == 1
+    log = latest_log(bk.logs)
+    assert "CONVERT FAILED" in log and "stays" not in log, log
+    assert rel_of(name) in backed(bk.dest) and not set(group) & backed(bk.dest)
+    code, said, _detail = restore(bk)
+    assert code == 0 and got(bk, name) == 1, said
+    monkeypatch.delenv("FAKE_JXLPHOTO_FAIL")
+    assert run(bk, "jxl") == 0
+    mended(bk, name, 1, converted_again=0)
+
+
+def test_n5_the_old_group_of_a_broken_status_is_never_whole(bk):
+    """The guard itself: every file and row there (its bytes are not), `broken` = False."""
+    group = broken(bk, PHOTO, "bytes")
+    planned = sb.PlannedFile(str(bk.src / rel_of(PHOTO)), rel_of(PHOTO).replace("/", "\\") + ".jxl",
+                             1, 1, "x", "jxl")
+    status = sb.FileStatus(planned, "", sb.ST_CHANGED, old_outputs=tuple(
+        rel.replace("/", "\\") for rel in group), reconvert=True)
+    catalog = sb._Catalog(str(bk.dest), create=False)
+    try:
+        assert sb._old_group_whole(status, str(bk.dest), catalog)
+        status.broken = "its bytes are not the row's"
+        assert not sb._old_group_whole(status, str(bk.dest), catalog)
+    finally:
+        catalog.close()
+
+
+@pytest.mark.parametrize("reason", ["_KEPT_AS_TIFF_REASON", "_LEFT_OUT_REASON"])
+@pytest.mark.parametrize("how", BREAKS)
+@pytest.mark.parametrize("converts", [True, False])
+def test_n6_a_jp25_or_jp26_row_with_a_broken_group(bk, monkeypatch, how, reason, converts):
+    """A TIFF kept as it is (JP-25) or left out (JP-26) whose old group is still there and
+    broken: the TIFF's copy, then the group leaves; with --no-convert too."""
+    group = broken(bk, PHOTO, how)
+    stat = os.stat(bk.src / rel_of(PHOTO))
+    settings = converted(bk.dest)[(rel_of(PHOTO) + ".jxl").casefold()][4]
+    execute(bk, ("INSERT INTO not_converted(key, rel, size, mtime_ns, tool, settings, reason, "
+                 "failures, last_at) VALUES(?, ?, ?, ?, 'jxl-photo 9.9.9', ?, ?, 1, '2026-12-01')",
+                 (key_of(PHOTO), rel_of(PHOTO).replace("/", "\\"), stat.st_size, stat.st_mtime_ns,
+                  settings, getattr(sb, reason) + "test")))
+    if converts:            # jxl-photo says it again
+        monkeypatch.setenv("FAKE_JXLPHOTO_LEFT_OUT", PHOTO)
+        assert run(bk, "jxl") == 0
+    else:
+        assert run(bk, "jxl", "--no-convert") == 0
+    assert rel_of(PHOTO) in backed(bk.dest) and not set(group) & backed(bk.dest)
+    code, said, _detail = restore(bk)
+    assert code == 0 and got(bk, PHOTO) == 1, said
+
+
+@pytest.mark.parametrize("how", BREAKS)
+@pytest.mark.parametrize("name", KINDS)
+def test_n7_copy_now_the_plain_copy_first(bk, name, how):
+    """`Tiff`/`Jpeg` = copy with a broken group: the copy, then the group; a JXL that is
+    not there only loses its row."""
+    group = broken(bk, name, how)
+    assert run(bk, "copy") == 0
+    assert rel_of(name) in backed(bk.dest) and not group_rels(bk, name)
+    kept = under(bk.dest, "versions")
+    assert (group[0] in kept) == (how != "gone")
+    code, said, _detail = restore(bk)
+    assert code == 0 and got(bk, name) == 1, said
+
+
+@pytest.mark.parametrize("name", KINDS)
+@pytest.mark.parametrize("how_to", ["jxl", "copy"])
+def test_n8_zero_days_does_not_count_a_file_that_is_not_there(bk, monkeypatch, capsys, name,
+                                                              how_to):
+    """VERSIONS_KEEP_DAYS = 0 and a scheduled --yes: "1 file would be deleted at once"
+    stopped every run for a file that does not exist."""
+    group = broken(bk, name, "gone")
+    for rel in group[1:]:
+        (bk.dest / rel).unlink()
+    monkeypatch.setattr(sb, "VERSIONS_KEEP_DAYS", 0)
+    capsys.readouterr()
+    assert run(bk, how_to) == 0, capsys.readouterr().err
+    code, said, _detail = restore(bk)
+    assert code == 0 and got(bk, name) == 1, said
+
+
+def test_n8_zero_days_counts_the_sound_page(bk, monkeypatch, capsys):
+    broken(bk, GROUP2, "gone")
+    monkeypatch.setattr(sb, "VERSIONS_KEEP_DAYS", 0)
+    before = snapshot(bk.dest)
+    capsys.readouterr()
+    assert run(bk, "jxl") == 2                          # one real file: a person types it
+    assert "1 files would be deleted at once" in capsys.readouterr().err
+    assert snapshot(bk.dest) == before
+
+
+def mirror(bk, how="jxl"):
+    profile = {"jxl": ("--tiff", "jxl", "--jpeg", "jxl"), "copy": ()}[how]
+    return mir.main([*argv_for(bk.src / "2019", bk.dest, bk.src), "--unattended",
+                     "--export-formats", "all", "--unexported", "copy", *profile])
+
+
+def actions(bk):
+    files = sorted(bk.logs.glob("*_actions.csv"), key=lambda path: path.stat().st_mtime_ns)
+    return list(csv.DictReader(io.StringIO(files[-1].read_text(encoding="utf-8-sig"))))
+
+
+@pytest.mark.parametrize("how", BREAKS)
+@pytest.mark.parametrize("name", KINDS)
+def test_n9_the_mirror_makes_it_again_outside_its_limit(bk, monkeypatch, capsys, name, how):
+    group = broken(bk, name, how)
+    monkeypatch.setattr(mir, "MIRROR_MAX_DELETE_PERCENT", 1)
+    monkeypatch.setattr(mir, "MIRROR_MAX_DELETE_MIN", 1)
+    capsys.readouterr()
+    assert mirror(bk) == 0, capsys.readouterr().out
+    if how == "gone":                   # nothing leaves: no line in the list of what does
+        assert not [row for row in actions(bk) if row["rel"].replace("\\", "/") == group[0]
+                    and row["action"] in ("replace", "versions")]
+    assert "JXL damaged or missing in the backup: made again" in capsys.readouterr().out
+    assert (bk.dest / group[0]).exists()
+    mended(bk, name, 1, converted_again=0)
+
+
+def test_n9_the_mirrors_limit_with_the_second_page_broken(bk, monkeypatch, capsys):
+    """The first page is ours and sound: it leaves because the group is mended, not because
+    the source changed: not in the limit."""
+    broken(bk, GROUP2, "gone", page=1)
+    monkeypatch.setattr(mir, "MIRROR_MAX_DELETE_PERCENT", 1)
+    monkeypatch.setattr(mir, "MIRROR_MAX_DELETE_MIN", 1)
+    assert mirror(bk) == 0, capsys.readouterr().out
+    assert [(row["action"], row["reason"]) for row in actions(bk)
+            if GROUP2 in row["rel"]] == [("replace", "broken")]
+
+
+@pytest.mark.parametrize("how_to", ["jxl", "copy"])
+def test_n9_the_mirror_with_zero_days_and_nothing_there(bk, monkeypatch, capsys, how_to):
+    group = broken(bk, GROUP2, "gone")
+    (bk.dest / group[1]).unlink()
+    monkeypatch.setattr(mir, "MIRROR_VERSIONS_KEEP_DAYS", 0)
+    monkeypatch.setattr(mir, "MIRROR_MAX_DELETE_PERCENT", 1)
+    monkeypatch.setattr(mir, "MIRROR_MAX_DELETE_MIN", 1)
+    assert mirror(bk, how_to) == 0, capsys.readouterr()
+    code, said, _detail = restore(bk)
+    assert code == 0 and got(bk, GROUP2) == 1, said
+
+
+@pytest.mark.parametrize("how", BREAKS)
+@pytest.mark.parametrize("name", KINDS)
+def test_n10_a_dry_run_says_it_and_writes_nothing(bk, capsys, name, how):
+    broken(bk, name, how)
+    before = snapshot(bk.dest)
+    capsys.readouterr()
+    assert run(bk, "jxl", "--dry-run") == 0
+    out = capsys.readouterr().out
+    assert row_count(out, "JXL damaged or missing in the backup: made again") == "1", out
+    assert snapshot(bk.dest) == before
+
+
+@pytest.mark.parametrize("name", KINDS)
+def test_n11_a_catalog_that_lost_a_row(bk, name):
+    """Rows fewer than `pages`, or a JXL without its files row: broken."""
+    write(bk, name, 1)
+    assert run(bk, "jxl") == 0
+    last = group_rels(bk, name)[-1].replace("/", "\\").casefold()
+    execute(bk, ("DELETE FROM files WHERE key=?", (last,)))
+    mended(bk, name, 1)
+    if name == GROUP2:
+        execute(bk, ("DELETE FROM files WHERE key=?", (last,)),
+                ("DELETE FROM converted WHERE key=?", (last,)))
+        mended(bk, name, 1)
+
+
+def test_i5_a_sound_old_jxl_still_waits_for_update_changed(bk):
+    """The rule that must not move: a changed source and a whole group = SKIP CHANGED."""
+    for name in KINDS:
+        write(bk, name, 1)
+    assert run(bk, "jxl") == 0
+    for name in KINDS:
+        write(bk, name, 2)
+    tree = snapshot(bk.dest / "2019")
+    shift_dates(bk, *[rel for rel in rows(bk) if rel.endswith(".jxl")])     # a clone, too
+    assert run(bk, "jxl") == 0
+    log = latest_log(bk.logs)
+    assert log.count("SKIP CHANGED") == 3 and "DAMAGED" not in log
+    assert {rel: item[2] for rel, item in snapshot(bk.dest / "2019").items()} == {
+        rel: item[2] for rel, item in tree.items()}
+
+
+def test_a_commit_that_fails_while_a_group_takes_its_place(bk, monkeypatch):
+    """The catalog locked at the new commit of _place_group: the run stops and says so;
+    the next plain run mends."""
+    write(bk, PHOTO, 1)
+    assert run(bk, "jxl") == 0
+    age_group(bk, PHOTO)
+    write(bk, PHOTO, 2)
+    state = {"in": False}
+    real_place, real_commit = sb._place_group, sb._Catalog.commit
+
+    def place(*args, **kwargs):
+        state["in"] = True
+        return real_place(*args, **kwargs)
+
+    def commit(self):
+        if state["in"]:
+            raise sqlite3.OperationalError("database is locked")
+        return real_commit(self)
+    with monkeypatch.context() as patch:
+        patch.setattr(sb, "_place_group", place)
+        patch.setattr(sb._Catalog, "commit", commit)
+        assert run(bk, "jxl", "--update-changed") in (1, 2)
+    assert "database is locked" in latest_log(bk.logs)
+    mended(bk, PHOTO, 2)

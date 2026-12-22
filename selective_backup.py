@@ -904,6 +904,13 @@ class FileStatus:
                                 # rc11): the TIFF as it is IS its backup, not a failure
     left_out_by_jxlphoto: bool = False  # `given_up` because jxl-photo leaves the file out on
                                 # purpose (JP-26, rc13): an original it copied beside a JXL
+    broken: str = None          # a JXL group whose files are not the ones its rows recorded: why, in
+                                # words; CHANGED, made again without --update-changed (rc14)
+    gone: tuple = ()            # ... the rels of its files that are not there (nothing to set aside)
+    recheck: tuple = ()         # ... the rels whose size is their row's and whose date is not: read
+                                # by _settle_groups, never judged by the date
+    redate: tuple = ()          # ... (key, mtime_ns) of those that hold their row's bytes: the row
+                                # takes the file's date in the write phase (_adopt_rows)
 
 
 @dataclass
@@ -1938,12 +1945,33 @@ def _listed_or_stat(path, listed):
     return stat.st_size, stat.st_mtime_ns
 
 
+def _group_file_state(path):
+    """"gone" (proven, as for a source: the system says it does not exist and the
+    nearest folder above can be listed -- a share that does not answer says "not
+    found" too), "file" (a plain file is there) or "unknown" (it cannot be asked, or
+    something else has its name) for one JXL of a group (rc14)."""
+    state, stat = _source_stat(path)
+    if state == SOURCE_MISSING:
+        return "gone"
+    if state == SOURCE_PRESENT and stat_module.S_ISREG(stat.st_mode):
+        return "file"
+    return "unknown"
+
+
 def _convert_status(planned, dst, dest, listed, groups, catalog_rows):
     """The state of a TIFF kept as JXL (planned.convert): from its JXL group in
     the catalog -- a JXL never has the TIFF's size, so no file of the planned
     name can say UP_TO_DATE by itself. A TIFF copy of it in the backup (ours,
     or the same size and date as the source TIFF: made by another program) is
-    retired once the JXL is in place."""
+    retired once the JXL is in place.
+
+    rc14: a group whose files are not the ones its rows recorded -- a run stopped
+    between the new names and their rows, a JXL deleted by hand -- is `broken`
+    (why): it is made again without --update-changed, there is no sound old copy to
+    protect. A file that is not there is `gone`; one of another size is not the
+    row's; one of the row's size with another date is in `recheck`, and its bytes
+    decide (_settle_groups). A file that cannot be asked breaks nothing: CHANGED,
+    as before."""
     tolerance = int(MTIME_TOLERANCE_S * 1_000_000_000)
     rows = catalog_rows or {}
     tiff_rel = planned.rel[:-len(".jxl")]
@@ -1970,11 +1998,28 @@ def _convert_status(planned, dst, dest, listed, groups, catalog_rows):
                           (), replaces)
     first = group[0]
     outputs_ok = len(group) == first.pages
+    broken, gone, recheck = None, [], []
+    if len(group) < first.pages:
+        broken = f"the catalog has {len(group)} of its {first.pages} JXL"
     for item in group:
         row = rows.get(item.key)
-        found = _listed_or_stat(os.path.join(dest, row.rel), listed) if row is not None else None
+        if row is None:
+            outputs_ok = False
+            broken = broken or f"{item.key} has no row of its own in the catalog"
+            continue
+        path = os.path.join(dest, row.rel)
+        found = _listed_or_stat(path, listed)
         if found is None or found[0] != row.size:
             outputs_ok = False
+            state = _group_file_state(path)
+            if state == "gone":
+                gone.append(row.rel)
+                broken = broken or f"{row.rel} is not in the backup"
+            elif state == "file" and found is not None:
+                broken = broken or (f"{row.rel} has {_num(found[0])} bytes, the catalog "
+                                    f"recorded {_num(row.size)}")
+        elif row.sha256 and abs(_db_ns(found[1]) - row.mtime_ns) > tolerance:
+            recheck.append(row.rel)
     same_source = (first.source_size == planned.size
                    and abs(first.source_mtime_ns - _db_ns(planned.mtime_ns)) <= tolerance)
     if planned.convert == JPEG_CONVERT:
@@ -1983,11 +2028,69 @@ def _convert_status(planned, dst, dest, listed, groups, catalog_rows):
         same_settings = first.settings.startswith(f"{JPEG_CONVERT}: lossless")
     else:
         same_settings = first.settings == _profile_settings(planned.convert)
+    recheck = () if broken else tuple(recheck)      # broken already: its bytes change nothing
     if outputs_ok and same_source and same_settings:
-        return FileStatus(planned, dst, ST_UP_TO_DATE, tuple(extra), (), replaces)
+        return FileStatus(planned, dst, ST_UP_TO_DATE, tuple(extra), (), replaces,
+                          recheck=recheck)
     old = tuple(rows[item.key].rel for item in group if item.key in rows)
     return FileStatus(planned, dst, ST_CHANGED, tuple(extra), old, replaces,
-                      outputs_ok and same_source)
+                      outputs_ok and same_source, broken=broken, gone=tuple(gone),
+                      recheck=recheck)
+
+
+def _settle_groups(statuses, groups, rows_by_key, dest, log):
+    """The JXL groups whose files' dates are not their rows' (`recheck`), settled by
+    their bytes before anything trusts UP_TO_DATE (rc14). A run stopped after a new
+    JXL took its name and before its row was written leaves the new file with the old
+    row, and two jxl-photo versions can give the same size: the date is the only sign.
+    But a date alone never causes a conversion: a cloned or copied backup has other
+    dates too. The row's SHA-256 = the file is the row's, which takes its date
+    (`redate`, once); another = `broken`. A file that cannot be read says nothing: the
+    group stays as it was. Reads only the backup; writes nothing (a --dry-run too)."""
+    these = [status for status in statuses if status.recheck]
+    if these:
+        files = sum(len(status.recheck) for status in these)
+        total = sum(rows_by_key[rel.casefold()].size for status in these
+                    for rel in status.recheck)
+        log.out(f"Reading {_num(files)} JXL of the backup whose date is not the catalog's "
+                f"({_gb(total)}): with the same bytes nothing is made again")
+        speed, done, done_bytes, last_report = _Speed(), 0, 0, time.monotonic()
+    result = []
+    for status in statuses:
+        if status.recheck:
+            why, redate = None, []
+            for rel in status.recheck:
+                row = rows_by_key[rel.casefold()]
+                path = os.path.join(dest, rel)
+                try:
+                    mtime_ns = os.stat(_io(path), follow_symlinks=False).st_mtime_ns
+                    if _sha256_file(path) == row.sha256:
+                        redate.append((row.key, _db_ns(mtime_ns)))
+                    else:
+                        why = f"{rel} does not hold the bytes the catalog recorded"
+                except OSError as exc:
+                    log.log(f"JXL NOT READ {rel}: its date is not the catalog's, and it cannot "
+                            f"be read ({exc}); left as it is")
+                done += 1
+                done_bytes += row.size
+                if time.monotonic() - last_report >= PROGRESS_EVERY_S:
+                    print(f"[{done}/{files}] {_gb(done_bytes)}/{_gb(total)}  "
+                          f"{speed.text(done_bytes, total)}")
+                    last_report = time.monotonic()
+                if why is not None:
+                    break
+            if why is None:
+                status = _replace_fields(status, recheck=(), redate=tuple(redate))
+            else:
+                group = groups[status.planned.rel[:-len(".jxl")].casefold()]
+                status = _replace_fields(
+                    status, status=ST_CHANGED, recheck=(), broken=why, settings_only=False,
+                    old_outputs=tuple(rows_by_key[item.key].rel for item in group
+                                      if item.key in rows_by_key))
+        if status.broken:
+            log.log(f"JXL DAMAGED OR MISSING {status.planned.rel}: {status.broken}; made again")
+        result.append(status)
+    return result
 
 
 def _without_conversion(statuses, dest):
@@ -3303,6 +3406,10 @@ class _Catalog:
             (planned.rel.casefold(), planned.rel, size, _db_ns(mtime_ns),
              sha256, planned.src, now))
 
+    def set_mtime(self, key, mtime_ns):
+        """The date of a backup file proven to hold its row's bytes (rc14)."""
+        self.conn.execute("UPDATE files SET mtime_ns=? WHERE key=?", (_db_ns(mtime_ns), key))
+
     def set_verified(self, key, when):
         self.conn.execute("UPDATE files SET verified_at=? WHERE key=?", (when, key))
 
@@ -3948,11 +4055,13 @@ def _typed_confirmation(lines, count, log):
     return ok
 
 
-def _set_aside_counts(statuses, args):
+def _set_aside_counts(statuses, args, dest=None):
     """{kind: files} this run would set aside (at most: an old copy found
     identical to the new one stays nowhere; a JPEG copy proven by its JXL is
     deleted): the old copies of changed files, the JXL groups undone or made
-    again, the TIFF copies a JXL replaces."""
+    again, the TIFF copies a JXL replaces. A JXL that is not there is not counted
+    (rc14): of a group made again it is known (`gone`), of one undone the disk is
+    asked when `dest` is given (else counted)."""
     counts = collections.Counter()
     update_changed = bool(getattr(args, "update_changed", False))
     for status in statuses:
@@ -3960,10 +4069,12 @@ def _set_aside_counts(statuses, args):
         if status.status == ST_CHANGED and copying and not status.planned.convert:
             counts["versions"] += 1
         if status.planned.convert and copying:
-            counts["versions"] += len(status.old_outputs)
+            counts["versions"] += len(status.old_outputs) - len(status.gone)
         if status.undoes and _plain_copy_coming(status, args):
             if not status.undo_older or update_changed:
-                counts["versions"] += len(status.undoes)
+                counts["versions"] += sum(
+                    1 for rel in status.undoes if dest is None
+                    or _group_file_state(os.path.join(dest, rel)) != "gone")
         if status.planned.convert and status.replaces and (
                 status.status == ST_UP_TO_DATE or copying):
             counts["originals" if status.planned.convert != JPEG_CONVERT else "versions"] += 1
@@ -4435,6 +4546,8 @@ def _will_copy(status, args):
         return True
     if status.status == ST_CHANGED and getattr(status, "reconvert", False):
         return True                     # --reconvert-older is the owner's consent
+    if status.status == ST_CHANGED and getattr(status, "broken", None):
+        return True                     # a JXL gone or not its row's: nothing sound to protect
     return status.status == ST_CHANGED and (args.update_changed or _auto_updated(status, args))
 
 
@@ -4454,6 +4567,8 @@ def _adopt_rows(catalog, statuses):
             planned = status.planned
             catalog.adopt(PlannedFile(planned.src, planned.rel[:-len(".jxl")], planned.size,
                                       planned.mtime_ns, planned.category))
+        for key, mtime_ns in status.redate:
+            catalog.set_mtime(key, mtime_ns)    # a copied backup: read once, not every run
     catalog.commit()
 
 
@@ -6258,9 +6373,10 @@ def _old_group_whole(status, dest, catalog):
     group (`status.old_outputs`) still in the backup, with its files row and
     its converted row of this very TIFF? The same connection sees what
     _place_group retired before it failed (review 261126, M1). Anything else
-    -- a page gone, a row gone, a name that cannot be asked -- is False: the
-    TIFF is then copied as it is."""
-    if not status.old_outputs:
+    -- a page gone, a row gone, a name that cannot be asked, a group whose files
+    are not its rows' (`broken`, rc14) -- is False: the TIFF is then copied as it
+    is."""
+    if not status.old_outputs or status.broken:
         return False
     source_key = status.planned.rel[:-len(".jxl")].casefold()
     try:
@@ -6315,7 +6431,10 @@ def _place_group(status, conversion, dest, stamp, catalog, log, keep_old_file, t
     (`taken`: their rels, casefolded) or a JXL of another source in the
     catalog -- is refused, OSError, before anything is written: two files
     never share a name in the backup (v0.14.0-rc6 review, S1). `timing` (a
-    dict): seconds spent writing the copies, added to "write"."""
+    dict): seconds spent writing the copies, added to "write". When it takes the
+    place of an old group, the catalog is committed here (rc14): a stop later in the
+    run never leaves new names under old rows. A stop inside (between the old files
+    and the commit) does: the next run finds the group `broken` and makes it again."""
     planned = status.planned
     ext = os.path.splitext(planned.src)[1]
     tiff_rel = planned.rel[:-len(".jxl")]
@@ -6365,6 +6484,8 @@ def _place_group(status, conversion, dest, stamp, catalog, log, keep_old_file, t
                     rel.casefold(), tiff_rel.casefold(), tiff_rel, conversion.source_size,
                     conversion.source_mtime_ns, conversion.source_sha256, page, len(final), tool,
                     settings, conversion.kind, conversion.lossless))
+            if status.old_outputs:
+                catalog.commit()
             log.log(f"CONVERTED {tiff_rel} -> {len(final)} JXL, "
                     f"{_gb(conversion.source_size)} -> {_gb(sum(item[2] for item in final))}")
     except BaseException:
@@ -7398,7 +7519,9 @@ def _summary_lines(args, planned, statuses, needed, free, margin, fits, log_path
     new = [status for status in statuses if status.status == ST_NEW
            and not getattr(status, "from_original", None)]     # put back: a row of its own
     changed = [status for status in statuses if status.status == ST_CHANGED
-               and not getattr(status, "held", None)]      # a held one has its own row
+               and not getattr(status, "held", None)       # a held one has its own row
+               and not getattr(status, "broken", None)]    # so has a broken JXL group (rc14)
+    broken = [status for status in statuses if getattr(status, "broken", None)]
     auto = [status for status in changed if _auto_updated(status, args)]
     up_to_date = [status for status in statuses if status.status == ST_UP_TO_DATE]
     sources = [os.path.abspath(source) for source in args.source]
@@ -7442,6 +7565,12 @@ def _summary_lines(args, planned, statuses, needed, free, margin, fits, log_path
         sum(s.planned.size for s in changed) if changed else None,
         f"{_num(len(auto))} of them edit settings/sidecars, updated by themselves" if auto
         else ""))
+    if broken:
+        lines.append(_summary_row(
+            "JXL damaged or missing in the backup: made again", len(broken),
+            sum(s.planned.size for s in broken),
+            "copied as they are (--no-convert)" if getattr(args, "no_convert", False)
+            else "JXL DAMAGED OR MISSING in the log"))
     lines.append(_summary_row("already the same", len(up_to_date)))
     lines.extend(extra_lines)
     if orphan_lines:
@@ -8307,6 +8436,9 @@ def _run_backup(args, log, stamp, plan_fn=None, mirror=None, plan_extra=None):
     groups = _converted_groups(converted)
     rows_by_key = {row.key: row for row in rows}
     statuses = _file_statuses(planned.files, dest, listings, groups, rows_by_key)
+    # a JXL that is not the one its row recorded is known before any step below
+    # trusts UP_TO_DATE (rc14)
+    statuses = _settle_groups(statuses, groups, rows_by_key, dest, log)
     # the manifest is the state: a plain copy planned for a file whose JXL group
     # is in the catalog takes that group away once it is in place (261126)
     statuses = _undo_groups(statuses, groups, rows_by_key, log,
@@ -8419,7 +8551,9 @@ def _run_backup(args, log, stamp, plan_fn=None, mirror=None, plan_extra=None):
         if cleared:
             to_copy = [status for status in statuses if _will_copy(status, args)]
             needed = sum(status.planned.size for status in to_copy)
-        counts = _set_aside_counts(statuses, args)
+        counts = _set_aside_counts(statuses, args, dest if any(
+            scan.store.kind == "versions" and scan.store.days == 0 for scan in owned_scans)
+            else None)
         # a resume: what leaves goes to its store even with 0 days (the next full
         # run deletes it after the typed number), and nothing kept there is deleted
         at_once = ({} if resume is not None else
