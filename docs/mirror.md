@@ -105,7 +105,10 @@ And in every mode:
   then, and counts as written by the backup.
 - **A changed file** is replaced. Its old copy goes to `trash_versions\` when the
   backup wrote it, and to `versions\` (as in a normal backup) when it did not.
-  An old copy identical byte for byte to the new one is not kept.
+  An old copy identical byte for byte to the new one is not kept. One that changed
+  **without a new date** ([how it is seen](verifying.md#an-edit-that-keeps-size-and-date),
+  *v0.14.1*) is replaced when you answer the box, which counts it; `--unattended` or `--yes`
+  leaves it, named, exit 1.
 - **A JXL the manifest no longer wants** (the line's `Tiff` or `Jpeg` says copy
   now) leaves like the old copy of a changed file, to `trash_versions\` when the
   backup wrote it, only after the plain copy of the same file is in the backup

@@ -28,6 +28,7 @@ if sys.version_info[:2] < _MIN_PYTHON:
     raise SystemExit(2)
 
 import argparse
+import atexit
 import contextlib
 import datetime
 import importlib.util
@@ -417,7 +418,7 @@ def session_from(saved):
 
 
 # ---- When a photo changed on the source (v0.14.1) --------------------------------------------
-_CHANGED_FLAGS = {"ask": [], "always": ["--changed", "replace"], "never": ["--changed", "keep"],
+_CHANGED_FLAGS = {"ask": [], "always": ["--changed", "always"], "never": ["--changed", "keep"],
                   "update": ["--update-changed"]}
 _CHANGED_TEXT = {"ask": "ask", "always": "always replace it (the old copy to versions)",
                  "never": "never replace it (the backup keeps the old copy)",
@@ -474,6 +475,7 @@ def _report_file():
     try:
         yield path
     finally:
+        _remove_seen_files()
         if path is not None:
             with contextlib.suppress(OSError):
                 os.remove(path)
@@ -492,12 +494,36 @@ def _read_report(path, *keys):
 
 
 _REPORT_KEYS = ("odd", "bytes", "noun", "days", "lines", "names", "csv", "enter_yes", "room", "small",
-                "small_shown", "small_bytes", "small_open", "small_lines", "small_names")
+                "small_shown", "undated", "guarded", "guarded_bytes", "guarded_lines", "guarded_names")
 
 
-def _smaller_flags(words):
-    """What a person said about the photos that are now empty or far smaller."""
-    return [part for word in words for part in ("--allow-smaller", word)]
+def _saw_flags(smaller, undated):
+    """What a person said about the photos that no answer given for later covers: far smaller
+    ones, and (`undated`: their names, or None = no) those that changed without a new date.
+    The names go by a file: the copy step reads more of the source than the dry run did, and
+    what it finds there nobody has seen."""
+    flags = [part for word in smaller for part in ("--allow-smaller", word)]
+    if undated is None:
+        return flags + ["--allow-undated", "none"]
+    if undated:
+        handle, path = tempfile.mkstemp(prefix="photo_backup_seen_", suffix=".txt")
+        _SEEN_FILES.append(path)
+        with open(handle, "w", encoding="utf-8") as out:
+            out.write("\n".join(undated))
+        flags += ["--allow-undated", "@" + path]
+    return flags
+
+
+_SEEN_FILES = []                        # of _saw_flags; removed when the copy step has ended
+
+
+def _remove_seen_files():
+    while _SEEN_FILES:
+        with contextlib.suppress(OSError):
+            os.remove(_SEEN_FILES.pop())
+
+
+atexit.register(_remove_seen_files)     # "copy now?" answered with no
 
 
 def _ask_until_understood(count, nbytes, odd, enter_yes, remember, hidden, names, csv_path):
@@ -521,9 +547,9 @@ def _changed_step(choice, report):
     the dry-run found. Returns (the copy step's options, whether it gets --yes, the choice to
     remember or None). No report: nothing is asked here, the program asks (--changed ask).
     With VERSIONS_KEEP_DAYS = 0 a yes deletes the old copies: the program asks for their
-    number itself, so it gets no --yes. Far too many changed photos, and photos that are now
-    empty or far smaller, are asked about whatever is remembered; a yes covers of the latter
-    the ones that were on the screen."""
+    number itself, so it gets no --yes. Far too many changed photos, photos that are now
+    empty or far smaller, and photos that changed without a new date are asked about whatever is
+    remembered; a yes covers what the dry-run found."""
     if report is None:
         flags = [] if choice in ("always", "never") else list(_CHANGED_FLAGS[choice])
         no_days = _keep_days_value("versions_keep_days", "backup", "VERSIONS_KEEP_DAYS") == "0"
@@ -542,23 +568,23 @@ def _changed_step(choice, report):
     replace = list(_CHANGED_FLAGS["update" if choice == "update" else "always"])
     small, shown = report["small"], report["small_shown"]
     hidden = max(0, small - len(shown))
-    covers = {"all": [f"all*{small}"]}
+    covers, undated = {"all": [f"all*{small}"]}, report["undated"]
     if choice != "ask" and not odd:
         for line in report["room"]:
             say(line, "yellow")
-        others = count - small
+        others = count - report["guarded"]
         if others:
             say(f"{_backend()._num(others)} changed {report['noun'] if others == count else 'photos'} "
                 f"{'is' if others == 1 else 'are'} replaced (remembered: always).")
-        if not report["small_open"]:
+        if not report["guarded"]:
             return replace, not keeps_none, None
         say()
-        for line in report["small_lines"]:
+        for line in report["guarded_lines"]:
             say(line, "yellow" if line.startswith("!!") else None)
-        answer = _ask_until_understood(small, report["small_bytes"], False, False, False, hidden,
-                                       report["small_names"], report["csv"])
-        words = ["none"] if answer == "keep" else covers.get(answer, shown)
-        return replace + _smaller_flags(words), not keeps_none, None
+        answer = _ask_until_understood(report["guarded"], report["guarded_bytes"], False, False, False,
+                                       hidden, report["guarded_names"], report["csv"])
+        saw = (["none"], None) if answer == "keep" else (covers.get(answer, shown), undated)
+        return replace + _saw_flags(*saw), not keeps_none, None
     say()
     for line in report["lines"]:
         say(line, "yellow" if line.startswith("!!") else None)
@@ -568,9 +594,9 @@ def _changed_step(choice, report):
         return (list(_CHANGED_FLAGS["never"]) + (["--allow-mass-change"] if odd else []), True,
                 "never" if answer == "never" else None)
     if odd:
-        return (replace + ["--allow-mass-change"] + _smaller_flags(covers["all"] if small else []),
+        return (replace + ["--allow-mass-change"] + _saw_flags(covers["all"] if small else [], undated),
                 not keeps_none, None)
-    return (replace + _smaller_flags(covers.get(answer, shown)), not keeps_none,
+    return (replace + _saw_flags(covers.get(answer, shown), undated), not keeps_none,
             "always" if answer == "always" else None)
 
 

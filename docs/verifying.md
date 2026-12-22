@@ -53,12 +53,30 @@ right. Delete that copy in the backup and run the backup again.
 ### An edit that keeps size and date
 
 Some metadata tools keep a file's date (`exiftool -P`), and the size can stay the
-same too: a scan's date corrected, for example. No backup run and no mirror sees
-such a change, and the backup keeps the old file. `--verify full` names it
-`SOURCE_CORRUPT_SUSPECT` (or `DEST_DIFFERS`, when the catalog has no hash of it).
-If the change was yours, give the file a new date and back up again (a yes to the
-question about changed photos). If it was not, do not: with `SOURCE_CORRUPT_SUSPECT` the copy
-in the backup still holds the bytes of the day it was made.
+same too: a scan's date corrected, for example. **Since v0.14.1 a backup sees it on an NTFS
+disk**: Windows keeps the time of the last change of any kind, and a file whose change
+time is not the one the backup noted is read and compared with its recorded SHA-256.
+
+- **The same bytes** (rights, attributes or a name changed): noted, nothing copied.
+- **Other bytes**: a changed photo *without a new date*. It is what an edit of yours looks like,
+  and damage too, so only you replace the old copy: the menu asks, `always` does not cover
+  it, and a run without a person leaves it, named, exit 1. If the change was yours, say yes
+  (or `--changed replace`). If it was not, say no: the copy in the backup still holds the
+  bytes of the day it was made.
+- At most `CHECK_MAX_GB` (50) are read a run, the newest change first; the rest is counted on
+  the screen (*not read yet*, exit 0) and read by the next runs. New rights on the whole
+  library touch every file: the run says so, with the hours it takes.
+
+**Not seen**, and then `--verify full` names it `SOURCE_CORRUPT_SUSPECT` (or `DEST_DIFFERS`):
+
+- a source on a disk without change times (exFAT, FAT, some network drives): the run says so;
+- a file recorded without a SHA-256 (adopted, not copied): counted on the screen;
+- a file that was edited elsewhere and carried in by a Windows copy, which keeps the old change
+  time, before the backup's first look at it (the first run of v0.14.1): run one
+  `--verify full` after the update if you did that;
+- an edit through another name of a hard link; a program that also sets the change time back;
+- bytes that rot: nothing wrote to the file;
+- the files of the Capture One backup.
 
 ### What is checked
 

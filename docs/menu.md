@@ -65,6 +65,11 @@ Replace them? [y/N, Enter = no; list = all names; always / never = remember it]
   files, and then the backup has the good one. A TIFF that you cropped or exported again in 8 bits
   looks the same: then type `y`. A yes covers those on the screen (`all` when there are more than 20). They are asked about
   after `always` too, and an unattended run leaves them, named, with result 1.
+- **Changed WITHOUT A NEW DATE** (the same date and size, other bytes): your ExifTool with `-P`, or
+  damage. A group of its own; Enter is no. Asked about after `always` too, and left, named, with
+  result 1 when nobody is there. The copy step reads more files than the dry-run: one it finds
+  itself waits for the next run's question
+  ([more](verifying.md#an-edit-that-keeps-size-and-date)).
 - **Far too many** (more than `CHANGED_ODD_MIN`, and more than `CHANGED_ODD_PERCENT` % of the files
   compared or more than `CHANGED_ODD_MANY`) is no normal day, unless you exported or re-encoded them
   again: you type their number to replace them, also after `always`. Enter leaves them.
@@ -83,7 +88,7 @@ python photo_backup.py --run-preset "NIGHTLY"
 
 `--run-preset` runs a saved preset without questions and without the dry-run step; `selective_backup.py` still refuses to start when the destination drive is missing or too full (exit 2). For the Task Scheduler, run it through `cmd /c`: the window closes when the run ends, and the task's **Last Run Result** is the backup's own exit code (see [Exit codes](commands_and_settings.md#exit-codes)); what happened is in the log and the CSVs of `Logs\`.
 
-**Changed photos in a nightly run** *(v0.14.1)*: it never asks. The new photos are copied; the changed ones are replaced (`always`; not those that are now empty or far smaller), kept (`never`, result `0`; `1` when they are far too many), or, when nobody answered yet, left, named and listed in `_changed.csv`, with result `1` (`0x1` in the Task Scheduler; an `&&` or `if errorlevel 1` after it takes the other way). Run the preset once from the menu and type `always` or `never`. The first run after the update can show a big number: all that waited in silence before.
+**Changed photos in a nightly run** *(v0.14.1)*: it never asks. The new photos are copied; the changed ones are replaced (`always`; not those that are now empty or far smaller, or changed without a new date), kept (`never`, result `0`; `1` when they are far too many), or, when nobody answered yet, left, named and listed in `_changed.csv`, with result `1` (`0x1` in the Task Scheduler; an `&&` or `if errorlevel 1` after it takes the other way). Run the preset once from the menu and type `always` or `never`. The first run after the update can show a big number: all that waited in silence before.
 
 ```
 Program:   cmd

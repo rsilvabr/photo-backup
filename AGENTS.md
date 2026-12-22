@@ -341,12 +341,25 @@ from the command line. A future job (e.g. a full mirror) is a new
   step of a copy, `_land_temp`. (6) `_plain_state` / `_settle_groups`: a plain copy that is not its
   row's is `broken` (copied again without a question), one with another date is read
   (`CHECK_MAX_GB` a run; what is not read is `unread` and trusted by nothing; a dry run counts plain
-  copies and still reads JXL) and gets its date back (`dated`, `_put_dates_back`). `verify` and
+  copies and reads JXL up to `CHECK_DRY_RUN_GB`) and gets its date back (`dated`, `_put_dates_back`). `verify` and
   `captureone_backup.py` call `_file_statuses` without rows: the source only, as before. (4) the
   question: `_changed_facts`, `_ask_changed`, `_write_changed_report` (the menu asks with the
   lines the backend wrote). (7) `restore_backup._find_unrecorded`; `--verify full` adopts nothing
   before it has proven it. (8) `_jxl_state`: a JXL pushes its TIFF out only when known whole;
   `_LATER_KINDS` and `_may_be_original` are looked at second and never make a session.
+  **Round PB-3b (table "A x C" in `_AI_tools/photo-backup/261222_PB3b_coder_report.md` is the spec;
+  `tests/test_pb3b_*.py`).** `_quiet_edits`, after `_settle_groups` and before anything trusts
+  UP_TO_DATE: the change time of the source's folder listing says which files of the recorded size
+  to read, the SHA-256 decides. `source_seen` in the catalog (no schema change) = "with this change
+  time the source had these bytes", two per file (two disks that take turns; no volume number:
+  `st_dev` differs between Python versions). Rules: never "later than", only "not noted"
+  (Windows' copies keep the change time); never `verified_at` as proof (a verify records it for a
+  sound copy of an edited source); a note only for bytes that were read, or when nothing wrote since
+  the copy (`_nothing_since`, 26 h); the notes of a photo that is being replaced go BEFORE the copy; a
+  dry run writes none. `quiet` = other bytes under the recorded date: `_undated_allowed`, never by an
+  answer given for later (`--changed always` is what the menu sends for those; the names a person
+  saw go by `--allow-undated @FILE`, because the copy step reads more than the dry run).
+  `follow` / `_follow_source` = a new date, the same bytes: rows first, then the copy's date.
 - `manifest_backup.py` — per-folder modes, read from `backup_manifest.csv`
   (gitignored; `backup_manifest.example.csv` is versioned) and
   `backup_modes.csv` (versioned, UTF-8; `--modes` reads another). The code

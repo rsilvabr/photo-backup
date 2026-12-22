@@ -253,8 +253,11 @@ def test_p09_p10b_p11_a_sound_or_unknown_copy_waits(backup, monkeypatch, state):
     read = reads(monkeypatch)
     run(backup)
     assert at(backup).read_bytes() == old and set_aside(backup) == {}
-    assert "SKIP CHANGED " in log(backup) and "DAMAGED" not in log(backup)
-    assert len(read) == (1 if state == "P10b" else 0)
+    assert "DAMAGED" not in log(backup)
+    assert ("SKIP CHANGED " in log(backup)) == (state != "P9d")         # PB-3b: a new date alone
+    if state == "P9d":
+        assert date_of(at(backup)) == 2
+    assert len(read) == {"P9": 1, "P9d": 1, "P10b": 2, "P11": 0}[state]
     if state == "P10b":                     # its own date is back: not read again every night
         assert date_of(at(backup)) == 0
         del read[:]

@@ -45,8 +45,13 @@ On every run, each planned file is compared against the destination:
   `CHANGED_ODD_PERCENT` % of the files compared or more than `CHANGED_ODD_MANY`): a person
   types their number, and a run without one leaves them, exit 1, whatever was answered
   before (`--allow-mass-change`).
-- A change that keeps the size and the date is not seen by any backup run
-  ([what to do](verifying.md#an-edit-that-keeps-size-and-date)).
+- **A new date and the same size** *(v0.14.1)*: the source is read before anything is
+  asked. The same bytes (a time zone, a restored library): the catalog and the copy take the
+  date, nothing is copied, no question. More than `CHECK_MAX_GB` (50) a run waits for the
+  next ones, counted, exit 0.
+- **An edit that keeps the size and the date** is seen on an NTFS disk, and asked about by
+  itself: `always` and `--update-changed` do not cover it (`--allow-undated`)
+  ([how](verifying.md#an-edit-that-keeps-size-and-date)).
 - **Same bytes, new date.** Capture One rewrites every `.cos` of a folder it
   opens, without changing them. Such a file is still copied, but when the bytes
   copied are identical to the old copy, the old copy is not kept in the versions

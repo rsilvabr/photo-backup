@@ -663,6 +663,7 @@ class MirrorJob:
         self.errors = 0
         self.purged = [0, 0, 0]             # files, bytes, problems
         self.replaced = collections.Counter()   # trash | for_good | versions | done | jxl_*
+        self.waits = []                     # edits without a new date, left with nobody there (review)
         self.convert_info = {}              # _copy_all's TIFF-to-JXL counts
         self.retire_items = {}              # TIFF copies a JXL replaces: {key: _Item}
         self.adoptable = {}                 # ... without a row: {key: (size, mtime_ns) of the source}
@@ -787,6 +788,9 @@ class MirrorJob:
         self.planned_keys.update(key for status in statuses for key in status.extra_keys)
         self.run_errors = len(planned.errors)
         link_keys = {_fold(path) for path in list(planned.links) + list(planned.cache_links)}
+        # edits that kept the date (v0.14.1): a person at this box answers for them, as for
+        # everything the mirror replaces; with nobody there they are `held` (exit 1)
+        self.waits = [status for status in statuses if status.quiet and status.held]
         self.items = []
         candidates = []
         for reason, row in orphans:
@@ -1054,7 +1058,8 @@ class MirrorJob:
         new = [s for s in statuses if s.status == sb.ST_NEW and not s.planned.convert]
         changed = [s for s in statuses if s.status == sb.ST_CHANGED and not s.planned.convert
                    and not s.held]
-        held = [s for s in statuses if s.held]
+        held = [s for s in statuses if s.held and not s.quiet and not s.unasked and not s.unread]
+        undated = [s for s in statuses if s.quiet and not s.held]
         converts = [s for s in statuses if s.planned.convert
                     and s.status in (sb.ST_NEW, sb.ST_CHANGED)]
         jpegs = [s for s in converts if s.planned.convert == sb.JPEG_CONVERT]
@@ -1115,6 +1120,16 @@ class MirrorJob:
             if others:
                 lines.append(_table_line("old copy to versions\\ (not written by the backup)",
                                          len(others), sum(item.size for item in others), indent=4))
+        if undated:
+            lines.append(_table_line("of them WITHOUT A NEW DATE (other bytes)", len(undated),
+                                     sum(s.planned.size for s in undated), indent=4))
+        if self.waits:
+            lines.append(_table_line("left: changed without a new date",
+                                     len(self.waits), sum(s.planned.size for s in self.waits)))
+        unsettled = [s for s in statuses if s.unasked or s.unread]
+        if unsettled:
+            lines.append(_table_line("left: not asked or not read yet (the log)",
+                                     len(unsettled), sum(s.planned.size for s in unsettled)))
         if held:
             lines.append(_table_line("left as they are (read-only, the source's bytes)",
                                      len(held), sum(s.planned.size for s in held)))
@@ -1638,6 +1653,11 @@ class MirrorJob:
                       f"the log.")
         else:
             ending = "No errors."
+        if self.waits:
+            one = len(self.waits) == 1
+            ending += (f" {_n(len(self.waits))} photo{'' if one else 's'} changed WITHOUT A NEW DATE and "
+                       f"{'was' if one else 'were'} left (the backup keeps its copy): run the mirror "
+                       f"with a person there.")
         headline = "; ".join(parts) + ". " + ending
         if stopped:
             headline = (f"It stopped before copying: {stopped}. Nothing was copied. What had "

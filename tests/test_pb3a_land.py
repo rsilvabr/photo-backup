@@ -2,6 +2,7 @@
 L1 to L18). The old copy leaves, the new file takes the name and its row is written together;
 nothing is replaced that was not seen; a file another program holds is met while the old copy
 is still there; "cannot be asked" is not "not there"."""
+import contextlib
 import os
 import shutil
 import sqlite3
@@ -84,9 +85,18 @@ def test_l03_a_changed_file_goes_to_versions(shoot, way):
     assert at(shoot).read_bytes() == NEW and set_aside(shoot) == {PHOTO: [OLD]}
 
 
+def no_hash(env):
+    """A row without a SHA-256: a new date alone still means a copy (PB-3b: else only the date
+    is taken over, test_pb3b_quiet.py::test_t09_...)."""
+    path = env.dest / sb.CATALOG_FOLDER / "catalog.sqlite"
+    with contextlib.closing(sqlite3.connect(path)) as conn, conn:
+        conn.execute("UPDATE files SET sha256 = NULL")
+
+
 @pytest.mark.parametrize("read_only", [False, True])
 def test_l04_the_same_bytes_keep_no_version(shoot, way, read_only):
     assert run(shoot) == 0
+    no_hash(shoot)
     put(shoot, PHOTO, OLD, 2)
     if read_only:
         os.chmod(at(shoot), 0o444)
@@ -99,6 +109,7 @@ def test_l05_the_stored_file_changed_since_it_was_read(shoot, way, monkeypatch):
     """The new bytes are the old copy's, so it would be replaced -- but somebody wrote into the
     backup after the look: what is there now is kept."""
     assert run(shoot) == 0
+    no_hash(shoot)
     put(shoot, PHOTO, OLD, 2)
     real = sb._handle_old_copy
 
@@ -176,6 +187,8 @@ def test_l09_the_last_rename_fails_all_the_same(shoot, way, monkeypatch, days):
     """The old copy has its name again (0 days: it never left it)."""
     assert run(shoot) == 0
     os.chmod(at(shoot), 0o444)
+    if days == "identical":
+        no_hash(shoot)
     before = rows(shoot)
     put(shoot, PHOTO, OLD if days == "identical" else NEW, 2)
     extra = zero_days(monkeypatch) if days == "0 days" else ("--update-changed", "--yes")

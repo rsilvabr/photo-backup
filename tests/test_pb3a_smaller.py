@@ -358,6 +358,7 @@ def test_q_enter_covers_only_what_is_on_the_screen(shoot, monkeypatch, capsys, c
     assert run(shoot) == 0
     for name in names:
         put(shoot, name, OLD, 1)
+    sql(shoot, "UPDATE files SET sha256 = NULL")        # nothing to compare them with (PB-3b)
     prompts = answering(monkeypatch, "n", "y")
     capsys.readouterr()
     assert run(shoot, yes=False) == 0

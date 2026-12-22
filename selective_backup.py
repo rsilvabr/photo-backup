@@ -130,7 +130,10 @@ CHANGED_ODD_MANY = 5000             # ... nor are more than this, whatever their
                                     # 80,000)
 CHECK_MAX_GB = 50                   # backup: files whose date in the backup is not the one it recorded are read,
                                     # to tell a new date from a damaged file: at most this much a run
-                                    # (--check-gb); the next runs go on; 0 = no limit
+                                    # (--check-gb); the next runs go on; 0 = no limit. As much again of the source:
+                                    # files that something wrote to or touched since their backup
+CHECK_DRY_RUN_GB = 5                # ... in a dry run, which cannot remember what it read (but for the files with a
+                                    # new date and the same size: they decide what is asked)
 SPACE_MARGIN_GB = 20.0              # free space kept on the destination (default --space-margin-gb)
 MTIME_TOLERANCE_S = 2.0             # FAT/exFAT store mtimes in 2 s steps
 COPY_CHUNK_MB = 8
@@ -1037,6 +1040,16 @@ class FileStatus:
     both_bad: str = None        # ... its source is empty or far smaller AND the backup's copy is not what
                                 # was recorded (why): waits for an answer, exit 1 whatever is answered,
                                 # until one of the two is good
+    quiet: bool = False         # a changed photo whose size AND date are the recorded ones: other bytes
+                                # (_quiet_edits, v0.14.1). No stored answer replaces its old copy
+    differs: bool = False       # its source was read (now, or by a note): not the bytes of the backup, so a
+                                # copy with its size and date is not current
+    source_unread: bool = False # its source has a new date and the recorded size, and was not read in this
+                                # run (CHECK_MAX_GB): left as it is (`held` too), exit 0
+    source_sha256: str = None   # what the source is known to hold now (a note)
+    follow: tuple = None        # its rows and its copy follow the source in the write phase (_follow_source):
+                                # (key, rel of the plain copy or None, (its size, date), new date or None,
+                                # new SHA-256 or None)
     dated: tuple = None         # a sound plain copy whose date somebody changed: (its (size, date) when
                                 # it was read, the date it gets back, None or what a row without a
                                 # SHA-256 gets: _source_now)
@@ -1050,6 +1063,7 @@ class VerifyResult:
     detail: str = ""
     new_hash: str = None
     dest_verified: bool = False
+    seen: tuple = None          # (key, change time, SHA-256) of the source, read whole (source_seen)
 
 
 # A relative path with a name that Windows rewrites when it opens it: one that
@@ -2003,6 +2017,10 @@ def _validate_usage(args):
             _smaller_word(word)
         except ValueError as exc:
             errors.append(str(exc))
+    try:
+        args.allow_undated = _undated_names(getattr(args, "allow_undated", None)) or None
+    except (OSError, ValueError) as exc:
+        errors.append(f"--allow-undated: {exc}")
     if answer == "keep" and args.update_changed:
         errors.append("--changed keep cannot be combined with --update-changed: one leaves the "
                       "changed photos, the other replaces them")
@@ -2318,7 +2336,8 @@ def _settle_groups(statuses, groups, rows_by_key, dest, log, limit_gb=0, dry_run
     """The files of the backup whose dates are not their rows' (`recheck`: JXL groups, and
     plain copies since v0.14.1), settled by their bytes before anything trusts UP_TO_DATE
     (rc14). At most `limit_gb` are read in one run (0 = no limit; the first file always); a
-    dry run reads the JXL, as since rc14, and only counts the plain copies. The rest is left
+    dry run reads the JXL, as since rc14 (at most CHECK_DRY_RUN_GB), and only counts the plain
+    copies. The rest is left
     as it is and counted (_left_unread). A run stopped after a new
     JXL took its name and before its row was written leaves the new file with the old
     row, and two jxl-photo versions can give the same size: the date is the only sign.
@@ -2334,6 +2353,7 @@ def _settle_groups(statuses, groups, rows_by_key, dest, log, limit_gb=0, dry_run
             total *= 2                      # the source too
         return total
 
+    limit_gb = _check_limit(limit_gb, dry_run)
     chosen, total, left = set(), 0, 0
     for index, status in enumerate(statuses):
         if status.recheck:
@@ -2407,6 +2427,457 @@ def _settle_groups(statuses, groups, rows_by_key, dest, log, limit_gb=0, dry_run
                     f"the damaged file is set aside")
         result.append(status)
     return result
+
+
+def _check_limit(limit_gb, dry_run):
+    return min(limit_gb, CHECK_DRY_RUN_GB) if dry_run and limit_gb > 0 else limit_gb
+
+
+# ---- An edit that keeps size and date (v0.14.1) ------------------------------------------
+# NTFS keeps a fourth date, the change time, which no program sets by habit: it moves when
+# anything is written to the file (ExifTool -P, a date put back) -- and also when its rights,
+# its attributes or its name change. So it says which sources to read; the SHA-256 decides.
+# The catalog's `source_seen` holds what was learnt: "with this change time the source had
+# these bytes". It is compared for "the same", never for "later": a copy made by Windows
+# keeps the change time.
+_CHANGE_TIME_ZONE_S = 26 * 3600     # `copied_at` is local time without its zone
+_CHANGE_TIME_NONE_MIN = 100         # as many files, all with change time = write time: the disk has none
+_TOUCHED_MIN = 1000                 # as many files touched within a day: one event, said in one sentence
+_FILETIME_1970 = 116444736000000000
+
+
+def _folder_times(folder):
+    """{name: (size, mtime_ns, change time in 100 ns since 1601)} of one folder, from one
+    question; {} where Windows does not answer."""
+    if os.name != "nt":
+        return {}
+    import ctypes
+    from ctypes import wintypes
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.CreateFileW.restype = wintypes.HANDLE
+    kernel32.CreateFileW.argtypes = (wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID,
+                                     wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE)
+    kernel32.GetFileInformationByHandleEx.argtypes = (wintypes.HANDLE, ctypes.c_int, wintypes.LPVOID,
+                                                      wintypes.DWORD)
+    kernel32.CloseHandle.argtypes = (wintypes.HANDLE,)
+    # LIST_DIRECTORY, shared with everybody, OPEN_EXISTING, BACKUP_SEMANTICS
+    handle = kernel32.CreateFileW(_io(folder), 0x1, 7, None, 3, 0x02000000, None)
+    if handle is None or handle == wintypes.HANDLE(-1).value:
+        return {}
+    found, size = {}, 1 << 16
+    buffer = ctypes.create_string_buffer(size)
+    question = 11                       # FileIdBothDirectoryRestartInfo, then FileIdBothDirectoryInfo
+    try:
+        while kernel32.GetFileInformationByHandleEx(handle, question, buffer, size):
+            question, raw, at = 10, buffer.raw, 0
+            while True:
+                (step, _index, _created, _read, written, changed, end, _allocated, _attributes,
+                 length) = _DIRECTORY_ENTRY.unpack_from(raw, at)
+                name = raw[at + 104:at + 104 + length].decode("utf-16-le", "surrogatepass")
+                found[name] = (end, (written - _FILETIME_1970) * 100, changed)
+                if not step:
+                    break
+                at += step
+    finally:
+        kernel32.CloseHandle(handle)
+    return found
+
+
+_DIRECTORY_ENTRY = struct.Struct("<IIqqqqqqII")
+
+
+def _change_time(path):
+    """The change time of one file, asked of the file (a full verify), or None."""
+    if os.name != "nt":
+        return None
+    import ctypes
+    from ctypes import wintypes
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.CreateFileW.restype = wintypes.HANDLE
+    kernel32.CreateFileW.argtypes = (wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID,
+                                     wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE)
+    kernel32.GetFileInformationByHandleEx.argtypes = (wintypes.HANDLE, ctypes.c_int, wintypes.LPVOID,
+                                                      wintypes.DWORD)
+    kernel32.CloseHandle.argtypes = (wintypes.HANDLE,)
+    handle = kernel32.CreateFileW(_io(path), 0x80, 7, None, 3, 0x02000000, None)    # READ_ATTRIBUTES
+    if handle is None or handle == wintypes.HANDLE(-1).value:
+        return None
+    try:
+        buffer = ctypes.create_string_buffer(40)        # FileBasicInfo
+        if not kernel32.GetFileInformationByHandleEx(handle, 0, buffer, 40):
+            return None
+        return struct.unpack_from("<qqqq", buffer.raw)[3] or None
+    finally:
+        kernel32.CloseHandle(handle)
+
+
+def _source_times(files):
+    """{own key: change time} of the planned files, one listing per source folder: asked
+    before any of their bytes is read, so a save in between costs one more reading and never
+    hides an edit. A file that is not the planned one any more (size, date) is left out. {}
+    when the disk has no change times: they are 0, or every one is the write time."""
+    by_folder = collections.defaultdict(list)
+    for planned in files:
+        by_folder[os.path.dirname(planned.src)].append(planned)
+    times, own = {}, False
+    for folder, these in by_folder.items():
+        listed = _folder_times(folder)
+        for planned in these:
+            size, mtime_ns, changed = listed.get(os.path.basename(planned.src), (None, None, 0))
+            if changed > 0 and (size, mtime_ns) == (planned.size, planned.mtime_ns):
+                times[_own_rel(planned).casefold()] = changed
+                own = own or changed != mtime_ns // 100 + _FILETIME_1970
+    return times if own or len(times) < _CHANGE_TIME_NONE_MIN else {}
+
+
+@dataclass
+class _Recorded:
+    """What the catalog recorded of the source of one planned file."""
+    key: str
+    size: int
+    mtime_ns: int
+    sha256: str
+    copied_at: str
+    rel: str                    # its plain copy in the backup, or None (kept as JXL)
+
+
+def _recorded_source(status, groups, rows_by_key):
+    """The _Recorded of a file whose copy in the backup is the recorded one, else None: a new
+    file, one that is damaged, held, not asked or not read, another program's."""
+    if status.held or status.unasked or status.unread or status.broken or status.from_original:
+        return None
+    planned = status.planned
+    key = _own_rel(planned).casefold()
+    if planned.convert:
+        group = groups.get(key)
+        if group:
+            row = rows_by_key.get(group[0].key)
+            return _Recorded(key, group[0].source_size, group[0].source_mtime_ns,
+                             group[0].source_sha256, row.copied_at if row else None, None)
+        if not status.replaces:
+            return None
+    elif status.status == ST_NEW:
+        group = groups.get(key)         # its JXL, which this plain copy replaces
+        row = rows_by_key.get(group[0].key) if group else None
+        return _Recorded(key, group[0].source_size, group[0].source_mtime_ns, group[0].source_sha256,
+                         row.copied_at, None) if row else None
+    row = rows_by_key.get(key)
+    return _Recorded(key, row.size, row.mtime_ns, row.sha256, row.copied_at, row.rel) if row else None
+
+
+def _nothing_since(change_time, copied_at):
+    """Whether nothing wrote to the source since it was copied. Not `verified_at`: a verify
+    records it for a sound copy, whatever the source holds."""
+    try:
+        copied = datetime.fromisoformat(copied_at).timestamp()
+    except (TypeError, ValueError, OSError, OverflowError):
+        return False
+    return (change_time - _FILETIME_1970) / 1e7 < copied - _CHANGE_TIME_ZONE_S
+
+
+@dataclass
+class _Quiet:
+    """What _quiet_edits learnt."""
+    notes: dict = field(default_factory=dict)   # {key: (change time, SHA-256)} for the catalog
+    noted: int = 0              # nothing wrote to them since their copy: not read
+    waiting: list = field(default_factory=list)     # (planned, change time): touched, not read yet
+    no_hash: int = 0            # the catalog has nothing to compare them with
+    no_time: int = 0            # the disk of the source has no change times
+    failed: int = 0             # touched, and could not be read
+    read_bytes: int = 0
+    seconds: float = 0.0
+
+
+def _choose_reading(candidates, limit_gb):
+    """The files to read: (index, what, change time, size) of `candidates`, the newest change
+    first, at most `limit_gb` (0 = all; the first one always). The two kinds take turns by
+    their bytes: neither 400,000 new dates nor 400,000 new rights hide the other's edits of
+    today."""
+    queues = {what: sorted((item for item in candidates if item[1] == what),
+                           key=lambda item: -item[2]) for what in ("date", "time")}
+    chosen, used, at = [], {"date": 0, "time": 0}, {"date": 0, "time": 0}
+    while True:
+        open_ = [what for what, queue in queues.items() if at[what] < len(queue)]
+        if not open_:
+            return chosen
+        what = min(open_, key=used.get)
+        item = queues[what][at[what]]
+        at[what] += 1
+        if limit_gb <= 0 or not chosen or sum(used.values()) + item[3] <= limit_gb * 1e9:
+            chosen.append(item)
+            used[what] += item[3]
+
+
+def _quiet_edits(statuses, groups, rows_by_key, notes, times, dest, log, args, always_replaces=False):
+    """The files whose SIZE is the recorded one, settled by their source's bytes before
+    anything is asked (v0.14.1; table "A x C" of _AI_tools/photo-backup/
+    261222_PB3b_coder_report.md): one with the recorded date whose change time is not a noted
+    one -- something wrote to it, or only touched it -- and one with a new date. The same
+    bytes: noted, the rows and the copy take the date (`follow`), no question. Other bytes: a
+    changed photo (`quiet` when its date is the same). At most CHECK_MAX_GB are read, the rest
+    is left and counted. `always_replaces` (the mirror): a new date past the limit is replaced
+    as ever. Returns (statuses, _Quiet); reads, writes nothing."""
+    result, found = list(statuses), _Quiet()
+    candidates, recorded = [], {}
+    for index, status in enumerate(statuses):
+        planned = status.planned
+        base = _recorded_source(status, groups, rows_by_key)
+        if base is None or planned.size != base.size:
+            continue
+        same_date = _same_as_row(planned, base.size, base.mtime_ns)
+        settled = status.status == ST_UP_TO_DATE or status.settings_only or status.status == ST_NEW
+        if not base.sha256:
+            found.no_hash += same_date and settled
+            continue
+        now = times.get(base.key)
+        known = notes.get(base.key, ())
+        said = next((sha256 for time_, sha256 in known if time_ == now), None)
+        if not same_date:
+            if (status.status == ST_CHANGED and not status.settings_only
+                    and not _auto_updated(status, args)):
+                if said is not None and said != base.sha256:    # read by an earlier run, waits
+                    result[index] = _replace_fields(status, differs=True)
+                    continue
+                recorded[index] = base
+                candidates.append((index, "date", now or 0, planned.size))
+            continue
+        if not now:
+            found.no_time += 1
+            continue
+        if said is None and base.sha256 not in {sha256 for _time, sha256 in known} and _nothing_since(
+                now, base.copied_at):
+            said = base.sha256
+            found.notes[base.key] = now, said
+            found.noted += 1
+        if status.status == ST_NEW and not planned.convert:     # copied anyway, or put back
+            result[index] = _replace_fields(status, source_sha256=said)
+        elif said is None:
+            recorded[index] = base
+            candidates.append((index, "time", now, planned.size))
+        elif said != base.sha256:       # read by an earlier run, which left it
+            # ... and found its copy sound. A copy that a JXL is to replace is looked at again: a
+            # row that says other bytes than the copy holds is no edit
+            if not (planned.convert and base.rel and _holds(os.path.join(dest, base.rel), said)):
+                result[index] = _changed_quietly(status, groups, rows_by_key)
+    limit_gb = getattr(args, "check_gb", CHECK_MAX_GB)
+    chosen = _choose_reading([item for item in candidates if item[1] == "date"], limit_gb) + (
+        _choose_reading([item for item in candidates if item[1] == "time"],
+                        _check_limit(limit_gb, True))) if args.dry_run else (
+        _choose_reading(candidates, limit_gb))
+    if chosen:
+        total = sum(item[3] for item in chosen)
+        left = len(candidates) - len(chosen)
+        log.out(f"Reading {_num(len(chosen))} files of the source ({_gb(total)}) that something wrote "
+                f"to or touched since their backup, with the same size: only other bytes are a change"
+                + (f"; {_num(left)} more in the next runs (CHECK_MAX_GB, --check-gb)" if left else ""))
+        speed, last_report, started = _Speed(), time.monotonic(), time.monotonic()
+        for number, (index, what, now, size) in enumerate(chosen, 1):
+            result[index] = _settle_quiet(result[index], recorded[index], what, now, groups,
+                                          rows_by_key, dest, log, found)
+            found.read_bytes += size
+            if time.monotonic() - last_report >= PROGRESS_EVERY_S:
+                print(f"[{number}/{len(chosen)}] {_gb(found.read_bytes)}/{_gb(total)}  "
+                      f"{speed.text(found.read_bytes, total)}")
+                last_report = time.monotonic()
+        found.seconds = time.monotonic() - started
+    read = {item[0] for item in chosen}
+    for index, what, now, _size in candidates:
+        if index in read:
+            continue
+        status = result[index]
+        if what == "time":
+            found.waiting.append((status.planned, now))
+        elif not always_replaces:
+            result[index] = _replace_fields(status, source_unread=True, settings_only=False,
+                                            held="a new date and the same size, not read yet")
+            log.log(f"NOT READ YET {_own_rel(status.planned)}: a new date and the same size; left "
+                    f"as it is")
+    if found.waiting:
+        log.log(f"TOUCHED ON THE SOURCE, NOT READ YET: {_num(len(found.waiting))} files; the newest: "
+                + "; ".join(_own_rel(planned) for planned, _now in sorted(
+                    found.waiting, key=lambda item: -item[1])[:20]))
+    return result, found
+
+
+def _holds(path, sha256):
+    try:
+        return _sha256_file(path) == sha256
+    except OSError:
+        return False
+
+
+def _changed_quietly(status, groups, rows_by_key):
+    planned = status.planned
+    old = status.old_outputs
+    if planned.convert:
+        old = tuple(rows_by_key[item.key].rel for item in groups.get(_own_rel(planned).casefold(), ())
+                    if item.key in rows_by_key)
+    return _replace_fields(status, status=ST_CHANGED, settings_only=False, quiet=True, differs=True,
+                           old_outputs=old)
+
+
+def _settle_quiet(status, base, what, now, groups, rows_by_key, dest, log, found):
+    """One source that was chosen: read, compared with what the catalog recorded."""
+    planned = status.planned
+    rel = _own_rel(planned)
+    try:
+        digest = _source_now(planned)[0]
+    except OSError as exc:
+        if what == "date":              # an ordinary changed photo: its copy says the rest
+            return status
+        found.failed += 1
+        log.log(f"NOT READ {rel}: something wrote to it or touched it since its backup, and it "
+                f"cannot be read ({exc}); left as it is")
+        return status
+    if digest == base.sha256:
+        if now:
+            found.notes[base.key] = now, digest
+        if what == "time":
+            log.log(f"TOUCHED {rel}: the same bytes, noted")
+            return status
+        log.log(f"NEW DATE {rel}: the same bytes; the backup takes the date")
+        old = _replace_fields(planned, mtime_ns=base.mtime_ns)
+        seen = status.dated[0] if status.dated else (base.size, base.mtime_ns)
+        if planned.convert:             # as if it still had its old date, until the rows follow
+            again = _convert_status(old, status.dst, dest, None, groups, rows_by_key)
+            status = _replace_fields(again, recheck=(), redate=status.redate)
+        else:
+            status = _replace_fields(status, status=ST_UP_TO_DATE)
+        return _replace_fields(status, planned=old, dated=None, follow=(
+            base.key, base.rel, seen, planned.mtime_ns, None))
+    if what == "date":
+        if now:
+            found.notes[base.key] = now, digest
+        return _replace_fields(status, differs=True)
+    if base.rel is not None:
+        path = os.path.join(dest, base.rel)
+        try:
+            info = os.stat(_io(path), follow_symlinks=False)
+            there = _sha256_file(path)
+        except OSError as exc:
+            why = f"its source was edited, and its copy cannot be read ({exc})"
+            return _replace_fields(status, status=ST_CHANGED, held=why, unasked=why,
+                                   settings_only=False)
+        if there == digest:             # a run that was stopped before it wrote the row
+            log.log(f"ROW MENDED {rel}: the backup holds the source's bytes; its row held the "
+                    f"SHA-256 of an older version")
+            found.notes[base.key] = now, digest
+            return _replace_fields(status, follow=(base.key, base.rel, (
+                info.st_size, info.st_mtime_ns), None, digest))
+        if there != base.sha256:
+            log.log(f"DAMAGED IN THE BACKUP {rel}: it holds neither the bytes the catalog recorded "
+                    f"nor the source's; copied again, the damaged file is set aside")
+            return _replace_fields(status, status=ST_CHANGED, settings_only=False, differs=True,
+                                   broken=f"{base.rel} does not hold the bytes the catalog recorded")
+    found.notes[base.key] = now, digest
+    log.log(f"EDITED WITHOUT A NEW DATE {rel}: the size and the date are the recorded ones, the bytes "
+            f"are not")
+    return _changed_quietly(status, groups, rows_by_key)
+
+
+def _follow_source(statuses, catalog, dest, log):
+    """The write phase of `follow`, after _adopt_rows: a source with a new date and the recorded
+    bytes gives that date to its rows and to its copy; a row that held an older version's
+    SHA-256 gets the right one. The rows first: a run that is stopped in between leaves a copy
+    whose date is not its row's, which the next run reads and dates."""
+    done = failed = 0
+    these = [status for status in statuses if status.follow]
+    for at in range(0, len(these), 500):
+        batch = these[at:at + 500]
+        for status in batch:
+            key, rel, _seen, date, sha256 = status.follow
+            catalog.follow_source(key, date, sha256, rel is not None)
+        catalog.commit()
+        for status in batch:
+            key, rel, seen, date, _sha256 = status.follow
+            if date is None:
+                continue
+            try:
+                if rel is not None:
+                    path = os.path.join(dest, rel)
+                    info = os.stat(_io(path), follow_symlinks=False)
+                    if info.st_size != seen[0] or abs(info.st_mtime_ns - seen[1]) > int(
+                            MTIME_TOLERANCE_S * 1_000_000_000):
+                        raise OSError(errno.EBUSY, "it changed since it was looked at", path)
+                    _set_file_date(path, info.st_atime_ns, date)
+                done += 1
+                status.planned = _replace_fields(status.planned, mtime_ns=date)
+            except OSError as exc:
+                failed += 1
+                catalog.follow_source(key, status.planned.mtime_ns, None, rel is not None)
+                status.held = "its date in the backup could not be set"
+                log.log(f"DATE NOT SET {_own_rel(status.planned)}: {exc}")
+        catalog.commit()
+    if done or failed:
+        log.out(f"New dates of the source taken over: {_num(done)} files with the same bytes, nothing "
+                f"copied" + (f"; {_num(failed)} could not be (DATE NOT SET in the log)" if failed else ""))
+
+
+def _write_notes(catalog, notes, log):
+    if not notes:
+        return
+    try:
+        with _ctrl_c_after():
+            for key, (time_, sha256) in notes.items():
+                catalog.note_source(key, time_, sha256)
+            catalog.commit()
+    except sqlite3.Error as exc:        # they only save reading
+        log.log(f"WARNING the change times could not be noted ({exc}): the next run reads those files")
+
+
+def _notes_of_copies(statuses, times, catalog, log, limit_gb, may_read=True):
+    """{key: (change time, SHA-256)} of the files this run copied or converted (what the
+    catalog was given, never what was only planned). The change time of the listing before
+    their bytes were read must still be theirs. One that moved is read again, within the
+    limit: jxl-photo makes a hard link beside a file with `%` in its name, which moves it."""
+    by_folder = collections.defaultdict(list)
+    for status in statuses:
+        key = _own_rel(status.planned).casefold()
+        if key in catalog.recorded and key in times:
+            by_folder[os.path.dirname(status.planned.src)].append((key, status.planned))
+    notes, used = {}, 0
+    for folder, these in by_folder.items():
+        listed = _folder_times(folder)
+        for key, planned in these:
+            sha256, size, mtime_ns = catalog.recorded[key]
+            there = listed.get(os.path.basename(planned.src))
+            if there is None or there[0] != size or _db_ns(there[1]) != _db_ns(mtime_ns):
+                continue
+            if there[2] != times[key]:
+                if not may_read or limit_gb > 0 and used and used + size > limit_gb * 1e9:
+                    continue
+                used += size
+                try:
+                    now = _replace_fields(planned, size=there[0], mtime_ns=there[1])
+                    if _source_now(now)[0] != sha256:
+                        continue
+                except OSError:
+                    continue
+                log.log(f"TOUCHED {_own_rel(planned)} while it was backed up: the same bytes, noted")
+            notes[key] = there[2], sha256
+    return notes
+
+
+def _touched_sentence(found, compared, limit_gb):
+    """One sentence when one event touched most files: 400,000 to read are no 400,000 edits."""
+    if len(found.waiting) < _TOUCHED_MIN or len(found.waiting) * 2 < compared:
+        return None
+    times = sorted(now for _planned, now in found.waiting)
+    middle = times[len(times) // 2]
+    near = [now for now in times if abs(now - middle) <= 12 * 3600 * 10 ** 7]
+    if len(near) * 10 < len(times) * 8:
+        return None
+    nbytes = sum(planned.size for planned, _now in found.waiting)
+    when = datetime.fromtimestamp((near[0] - _FILETIME_1970) / 1e7)
+    hours = ""
+    if found.read_bytes >= 1e8 and found.seconds > 0:
+        hours = f" takes about {max(1, round(nbytes / (found.read_bytes / found.seconds) / 3600))} hours"
+    runs = "" if limit_gb <= 0 else (f" {limit_gb:g} GB per run ("
+                                     f"{_num(math.ceil(nbytes / (limit_gb * 1e9)))} runs), or once with "
+                                     f"--check-gb 0")
+    return (f"Something touched most files on {when:%Y-%m-%d} around {when:%H:%M} (rights or attributes, "
+            f"not the photos; or another program copied them there). Reading them ({_gb(nbytes)})"
+            f"{hours or ' takes a while'}:{runs or ' the next run'}.")
 
 
 def _damaged_but_smaller(status, groups, rows_by_key, log):
@@ -2487,6 +2958,7 @@ class _Changed:
     shift: str = ""             # nine in ten differ by the same time: "9 h 0 min later"
     csv: str = None
     small: list = field(default_factory=list)   # those that are now empty or far smaller
+    quiet: list = field(default_factory=list)   # those that have other bytes and no new date
     silent: bool = False        # the catalog was last written by a version that said nothing of them
 
     @property
@@ -2551,11 +3023,12 @@ def _changed_facts(statuses, args):
                  and (len(photos) * 100 > CHANGED_ODD_PERCENT * max(compared, 1)
                       or len(photos) > CHANGED_ODD_MANY))
     facts.small = [status for status in photos if _far_smaller(status)]
-    facts.same_size = sum(1 for status in photos
-                          if status.stored and status.stored[0] == status.planned.size)
+    facts.quiet = [status for status in photos if status.quiet]
+    facts.same_size = sum(1 for status in photos if not status.differs
+                          and status.stored and status.stored[0] == status.planned.size)
     minutes = collections.Counter(
         round((status.planned.mtime_ns - status.stored[1]) / 60e9)
-        for status in photos if status.stored)
+        for status in photos if status.stored and not status.quiet)
     if minutes:
         shift, times = minutes.most_common(1)[0]
         if shift and times * 10 >= 9 * len(photos):
@@ -2572,6 +3045,8 @@ def _changed_dates(status):
     if _far_smaller(status):
         return (f"now {_size_words(planned.size)}, in the backup {_size_words(stored[0])}"
                 + (", DAMAGED there" if status.both_bad else ""))
+    if status.quiet:
+        return f"{now[:10]}, the same date and size, other bytes"
     if stored is None:
         return f"now {now[:10]}, in the backup: not known"
     then = _csv_date(stored[1])
@@ -2641,6 +3116,18 @@ def _smaller_lines(facts, who=""):
             + _changed_names_lines(facts.small, _CHANGED_SHOWN_ALL))
 
 
+def _undated_lines(facts, who=""):
+    """The photos that changed without a new date, a group of its own: he knows his ExifTool
+    day, and damage looks the same."""
+    if not facts.quiet:
+        return []
+    count, one = len(facts.quiet), len(facts.quiet) == 1
+    who = who or ("It" if facts.count == 1 else f"{_num(count)} of them")
+    return ([f"!! {who} changed WITHOUT A NEW DATE: the same date and size, other bytes. An edit that "
+             f"keeps the date does that (ExifTool -P), and damage does too:"]
+            + _changed_names_lines(facts.quiet, _CHANGED_SHOWN_ALL))
+
+
 def _smaller_shown(facts):
     """--allow-smaller words for the far smaller files the question showed."""
     return [f"{_own_rel(status.planned)}*{status.planned.size}"
@@ -2667,7 +3154,7 @@ def _changed_lines(facts, days, room=""):
                   "   disk; a clock or a time zone changed; a program touched every date. If you do "
                   "not know which, look at",
                   "   a few of them first. Saying no loses nothing."]
-        lines += _smaller_lines(facts)
+        lines += _smaller_lines(facts) + _undated_lines(facts)
         if days == 0:
             lines.append("   Their old versions would be DELETED (VERSIONS_KEEP_DAYS = 0).")
         return lines + ([f"   {room}"] if room else [])
@@ -2682,8 +3169,8 @@ def _changed_lines(facts, days, room=""):
     alike = _changed_alike(facts)
     if alike:
         lines.append(alike)
-    lines += _smaller_lines(facts)
-    far = {id(status) for status in facts.small}
+    lines += _smaller_lines(facts) + _undated_lines(facts)
+    far = {id(status) for status in facts.small + facts.quiet}
     others = [status for status in facts.photos if id(status) not in far]
     if others:
         lines += _changed_names_lines(others, _CHANGED_SHOWN_ALL if facts.count
@@ -2701,11 +3188,20 @@ def _changed_lines(facts, days, room=""):
     return lines + ([room] if room else [])
 
 
-def _smaller_question(facts, days):
-    """The question about the far smaller files alone: the others have their answer already
-    (`always`, --changed replace, --update-changed), which never covers these."""
-    one = len(facts.small) == 1
+def _guarded(facts, args):
+    """The changed photos that no answer given for later covers, and that nothing on the
+    command line lets through: a _Changed of these alone (far smaller, or without a new date)."""
+    small = [status for status in facts.small if not _smaller_allowed(status, args)]
+    quiet = [status for status in facts.quiet if not _undated_allowed(status, args)]
+    return _Changed(small + quiet, facts.compared, small=small, quiet=quiet, csv=facts.csv)
+
+
+def _guarded_question(facts, days):
+    """The question about _guarded alone: the others have their answer already (`always`,
+    --update-changed)."""
+    one = facts.count == 1
     lines = _smaller_lines(facts, f"{_num(len(facts.small))} changed {facts.noun(len(facts.small))}")
+    lines += _undated_lines(facts, f"{_num(len(facts.quiet))} {facts.noun(len(facts.quiet))}")
     lines.append(("Yes: " + ("it is" if one else "they are") + " copied all the same, and the "
                   + ("backup's copy" if one else "backup's copies"))
                  + (f" {'is' if one else 'are'} deleted (VERSIONS_KEEP_DAYS = 0)." if days == 0
@@ -2715,7 +3211,7 @@ def _smaller_question(facts, days):
 
 def _enter_means_yes(facts, days):
     """Enter replaces only what is on the screen, kept afterwards, and not suspicious."""
-    return (not facts.odd and days != 0 and not facts.small
+    return (not facts.odd and days != 0 and not facts.small and not facts.quiet
             and facts.count <= _CHANGED_SHOWN_ALL)
 
 
@@ -2753,18 +3249,18 @@ def _read_changed_answer(text, count, odd, enter_yes, remember=False, hidden=0):
     return text if remember and text in ("always", "never") else None
 
 
-def _ask_changed(facts, args, log, only_smaller=False):
+def _ask_changed(facts, args, log, only_guarded=False):
     """The question about the changed photos, on the console: ("replace" | "keep", the
-    --allow-smaller words that go with it), or None = no answer at all (a closed console,
-    Ctrl+C): the run stops, nothing changed. `only_smaller`: only the far smaller ones are
-    open."""
+    --allow-smaller words and the --allow-undated words that go with it), or None = no answer
+    at all (a closed console, Ctrl+C): the run stops, nothing changed. `only_guarded`: `facts`
+    are the _guarded ones."""
     days = getattr(args, "versions_keep_days", None)
-    odd = facts.odd and not only_smaller
-    enter_yes = not only_smaller and _enter_means_yes(facts, days)
-    photos = facts.small if only_smaller else facts.photos
+    odd = facts.odd and not only_guarded
+    enter_yes = not only_guarded and _enter_means_yes(facts, days)
+    photos = facts.photos
     count, hidden = len(photos), max(0, len(facts.small) - _CHANGED_SHOWN_ALL)
     log.out("")
-    for line in (_smaller_question if only_smaller else _changed_lines)(facts, days):
+    for line in (_guarded_question if only_guarded else _changed_lines)(facts, days):
         log.out(line)
     while True:
         try:
@@ -2785,19 +3281,20 @@ def _ask_changed(facts, args, log, only_smaller=False):
         else:
             log.log(f"CHANGED PHOTOS: the answer is {answer} ({count})")
             if answer == "keep":
-                return "keep", ["none"]
-            return "replace", (["all"] if answer == "all" or odd else _smaller_shown(facts))
+                return "keep", ["none"], ["none"]
+            return ("replace", ["all"] if answer == "all" or odd else _smaller_shown(facts), ["all"])
 
 
 def _write_changed_csv(facts, args, log):
     facts.csv = log.csv(
         "_changed.csv", ["what", "rel", "size_now", "date_now", "size_backup", "date_backup",
-                         "recorded", "src"],
+                         "recorded", "src", "how"],
         [("replaced" if _will_copy(status, args) else "waits", _own_rel(status.planned),
           status.planned.size, _csv_date(status.planned.mtime_ns),
           status.stored[0] if status.stored else "",
           _csv_date(status.stored[1]) if status.stored else "",
-          "no" if status.unrecorded else "yes", status.planned.src)
+          "no" if status.unrecorded else "yes", status.planned.src,
+          "without a new date" if status.quiet else "")
          for status in facts.photos])
 
 
@@ -2827,9 +3324,23 @@ def _changed_after(waiting, facts, args):
         return (f"MORE THAN USUAL: {count} of {_num(total)} {facts.noun(total)} "
                 f"changed. None was replaced; the new ones were copied. If you exported or re-encoded "
                 f"them again, run it from the menu and type their number. If not, look at them first.")
+    undecided = _undecided(waiting, args)
+    if not undecided:
+        return (f"{count} changed {facts.noun(len(waiting))} keep{'s' if one else ''} "
+                f"{'its' if one else 'their'} old version in the backup, as you chose.")
+    count, one = _num(len(undecided)), len(undecided) == 1
+    waiting = undecided
     far = [status for status in waiting if _far_smaller(status)]
-    if len(far) == len(waiting) and answer != "keep" and (args.update_changed or answer == "replace"
-                                                          ) and not _smaller_declined(args):
+    quiet = [status for status in waiting if status.quiet]
+    answered = args.update_changed or answer in ("replace", "always")
+    if len(quiet) == len(waiting) and answered:
+        shown = "; ".join(_own_rel(status.planned) for status in quiet[:3])
+        return (f"NOT REPLACED: {count} {facts.noun(len(waiting))} changed WITHOUT A NEW DATE (the same "
+                f"date and size, other bytes: an edit that keeps the date, or damage), so the backup keeps "
+                f"{'its copy' if one else 'its copies'}: {shown}"
+                + (f"; and {_num(len(quiet) - 3)} more" if len(quiet) > 3 else "")
+                + ". If that was you, run it from the menu, or with --changed replace.")
+    if len(far) == len(waiting) and answered:
         shown = "; ".join(f"{_own_rel(status.planned)} ({_changed_dates(status)})" for status in far[:3])
         return (f"NOT REPLACED: {count} changed {facts.noun(len(waiting))} {'is' if one else 'are'} now "
                 f"EMPTY or less than half of what the backup holds, so the backup keeps "
@@ -2837,19 +3348,23 @@ def _changed_after(waiting, facts, args):
                 + (f"; and {_num(len(far) - 3)} more" if len(far) > 3 else "")
                 + f". If {'it is' if one else 'they are'} right, run it from the menu, or with "
                   f"--allow-smaller all.")
-    if answer == "keep" or _smaller_declined(args) and len(far) == len(waiting):
-        return (f"{count} changed {facts.noun(len(waiting))} keep{'s' if one else ''} "
-                f"{'its' if one else 'their'} old version in the backup, as you chose.")
     return (f"NOT UP TO DATE: {count} changed {facts.noun(len(waiting))} "
             f"{'was' if one else 'were'} NOT copied: the backup holds {'its' if one else 'their'} "
             f"OLD version. Run it from the menu, or with --changed replace."
             + (f" {_num(len(far))} of them {'is' if len(far) == 1 else 'are'} now EMPTY or less than "
-               f"half of what the backup holds (--allow-smaller)." if far else ""))
+               f"half of what the backup holds (--allow-smaller)." if far else "")
+            + (f" {_num(len(quiet))} of them changed without a new date." if quiet else ""))
 
 
-def _smaller_declined(args):
-    """Whether a person said no to the far smaller files, and only to them."""
-    return "none" in [str(word).casefold() for word in getattr(args, "allow_smaller", None) or ()]
+def _undecided(waiting, args):
+    """Those of `waiting` that nobody said no to: they are exit 1."""
+    if getattr(args, "changed", None) == "keep":
+        return []
+    declined = {name: "none" in [str(word).casefold() for word in getattr(args, name, None) or ()]
+                for name in ("allow_smaller", "allow_undated")}
+    return [status for status in waiting
+            if not (declined["allow_smaller"] and _far_smaller(status)
+                    or declined["allow_undated"] and status.quiet)]
 
 
 def _without_conversion(statuses, dest):
@@ -3211,6 +3726,10 @@ def _put_back_originals(statuses, dest, catalog, log, copied_keys, info):
                 if (now.st_size != planned.size
                         or abs(now.st_mtime_ns - planned.mtime_ns) > tolerance):
                     why = "the source changed since it was planned"
+            if why is None and status.source_sha256 != wanted:
+                # an edit that keeps size and date (v0.14.1): copied, not put back
+                if status.source_sha256 or _source_now(planned)[0] != wanted:
+                    why = "the source has other bytes, with the same size and date"
             if os.path.lexists(_io(status.dst)):
                 why = appeared          # first, whatever else failed (final review, F7)
             if why is None:
@@ -3805,6 +4324,8 @@ class _Catalog:
         self.has_converted = False
         self.has_not_converted = False
         self.converted_columns = set()
+        self.recorded = {}          # {key: (SHA-256, size, mtime_ns)} of the sources whose bytes
+                                    # this run read and recorded (_notes_of_copies)
         database = self.path
         if readonly and _exists(self.path + "-journal"):
             # An interrupted commit left its journal: reading the catalog here
@@ -3883,6 +4404,13 @@ class _Catalog:
                     "key TEXT PRIMARY KEY, stored_rel TEXT NOT NULL, source_rel TEXT NOT NULL, "
                     "size INTEGER NOT NULL, mtime_ns INTEGER NOT NULL, sha256 TEXT, "
                     "stored_at TEXT NOT NULL)")
+                # v0.14.1: "with this change time the source of `key` had these bytes", the last
+                # two (two source disks that take turns). No new schema version: an older
+                # program ignores the table
+                self.conn.execute(
+                    "CREATE TABLE IF NOT EXISTS source_seen ("
+                    "key TEXT PRIMARY KEY, change_time INTEGER NOT NULL, sha256 TEXT NOT NULL, "
+                    "before_time INTEGER, before_sha256 TEXT) WITHOUT ROWID")
                 self.conn.commit()
             # A damaged page can sit where a plain read of the table never
             # goes (an index): a verify said OK with it, and the next backup
@@ -4097,6 +4625,8 @@ class _Catalog:
              _db_ns(converted.source_mtime_ns), converted.source_sha256, converted.page,
              converted.pages, converted.tool, converted.settings, converted.kind,
              None if converted.lossless is None else int(bool(converted.lossless))))
+        self.recorded[converted.source_key] = (converted.source_sha256, converted.source_size,
+                                               converted.source_mtime_ns)
 
     def has_file(self, key):
         """A files row with this key (review 261126, M1)."""
@@ -4154,6 +4684,49 @@ class _Catalog:
         if self.has_converted:
             self.conn.execute("DELETE FROM converted WHERE key=?", (key,))
 
+    def _has_notes(self):
+        return self.conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' "
+                                 "AND name='source_seen'").fetchone() is not None
+
+    def source_notes(self):
+        """{key: ((change time, SHA-256), ...)}, or {} (v0.14.1; _quiet_edits)."""
+        if not self._has_notes():
+            return {}
+        return {key: ((time_, sha256),) if before is None else ((time_, sha256),
+                                                                (before, before_sha256))
+                for key, time_, sha256, before, before_sha256 in self.conn.execute(
+                    "SELECT key, change_time, sha256, before_time, before_sha256 FROM source_seen")}
+
+    def note_source(self, key, change_time, sha256):
+        old = self.conn.execute("SELECT change_time, sha256 FROM source_seen WHERE key=?",
+                                (key,)).fetchone()
+        if old is not None and old[0] == change_time:
+            self.conn.execute("UPDATE source_seen SET sha256=? WHERE key=?", (sha256, key))
+        else:
+            self.conn.execute("INSERT OR REPLACE INTO source_seen VALUES(?, ?, ?, ?, ?)",
+                              (key, change_time, sha256) + (tuple(old) if old else (None, None)))
+
+    def forget_notes(self, key):
+        self.conn.execute("DELETE FROM source_seen WHERE key=?", (key,))
+
+    def follow_source(self, key, mtime_ns, sha256, plain):
+        """The rows of a file whose source has a new date and the recorded bytes
+        (`mtime_ns`), or whose copy holds the source's bytes and whose row did not say so
+        (`sha256`). `plain`: its copy is a file of its own, else its JXL group."""
+        if sha256 is not None:
+            self.conn.execute("UPDATE files SET sha256=?, copied_at=?, verified_at=NULL WHERE key=?",
+                              (sha256, datetime.now().isoformat(timespec="seconds"), key))
+        if mtime_ns is None:
+            return
+        if plain:
+            self.set_mtime(key, mtime_ns)
+            if self.has_not_converted:
+                self.conn.execute("UPDATE not_converted SET mtime_ns=? WHERE key=?",
+                                  (_db_ns(mtime_ns), key))
+        elif self.has_converted:
+            self.conn.execute("UPDATE converted SET source_mtime_ns=? WHERE source_key=?",
+                              (_db_ns(mtime_ns), key))
+
     def saved_rows(self, key):
         """The files and converted rows of one backup file as they are, for put_rows
         (v0.14.1: a file that leaves for a moment and comes back)."""
@@ -4199,6 +4772,7 @@ class _Catalog:
         size = planned.size if size is None else size
         mtime_ns = planned.mtime_ns if mtime_ns is None else mtime_ns
         now = datetime.now().isoformat(timespec="seconds")
+        self.recorded[planned.rel.casefold()] = sha256, size, mtime_ns
         self.conn.execute(
             "INSERT INTO files"
             "(key, rel, size, mtime_ns, sha256, source_path, copied_at, verified_at) "
@@ -5487,7 +6061,9 @@ def _will_copy(status, args):
 
 # args.changed: the answer about the photos that changed on the source (v0.14.1). None =
 # nobody said; "odd" is never given: far too many changed, and no person was there
-CHANGED_ANSWERS = ("ask", "replace", "keep")
+# ("always": as "replace", for the photos with a new date only: what the menu sends for an
+# answer that was given for later)
+CHANGED_ANSWERS = ("ask", "replace", "always", "keep")
 _CHANGED_ODD = "odd"
 
 
@@ -5500,9 +6076,38 @@ def _answered_yes(status, args):
     if status.settings_only:
         return args.update_changed
     answer = getattr(args, "changed", None)
-    if answer in ("keep", _CHANGED_ODD) or not _smaller_allowed(status, args):
+    if (answer in ("keep", _CHANGED_ODD) or not _smaller_allowed(status, args)
+            or not _undated_allowed(status, args)):
         return False
-    return args.update_changed or answer == "replace"
+    return args.update_changed or answer in ("replace", "always")
+
+
+def _undated_allowed(status, args):
+    """A photo that changed without a new date (`quiet`) is what damage looks like too: only
+    a person who saw it, or `--changed replace` on the command line, replaces its old copy;
+    no answer that was given for later. `args.undated_ok`: "all", the keys that are covered, or
+    None = no such rule (the mirror)."""
+    allowed = getattr(args, "undated_ok", None)
+    return (not status.quiet or allowed is None or allowed == "all"
+            or getattr(args, "changed", None) == "replace"
+            or _own_rel(status.planned).casefold() in allowed)
+
+
+def _undated_ok(words):
+    words = [str(word).replace("/", "\\").strip().casefold() for word in words or ()]
+    return "all" if "all" in words else {word for word in words if word != "none"}
+
+
+def _undated_names(words):
+    """--allow-undated as given: @FILE = the names in it, one a line (OSError, ValueError)."""
+    names = []
+    for word in words or ():
+        if str(word).startswith("@"):
+            with open(_io(word[1:]), encoding="utf-8") as handle:
+                names += [line.strip("\r\n") for line in handle if line.strip()]
+        else:
+            names.append(word)
+    return names
 
 
 def _far_smaller(status):
@@ -7778,7 +8383,7 @@ def _copy_as_is(status, dest, stamp, catalog, log, keep_old_file, args,
     _refuse_shrunk(status, os.stat(_io(planned.src), follow_symlinks=False).st_size, args)
     there = _listed_or_stat(dst, None)
     tolerance = int(MTIME_TOLERANCE_S * 1_000_000_000)
-    if (there is not None and there[0] == planned.size
+    if (there is not None and there[0] == planned.size and not status.differs
             and abs(there[1] - planned.mtime_ns) <= tolerance):
         catalog.adopt(copy)             # a copy of this TIFF is there already
         log.log(f"KEPT {tiff_rel} as it is ({why}; the copy there is current)")
@@ -7948,6 +8553,7 @@ def _finish_kept_as_tiff(statuses, groups, rows_by_key, not_converted, dest, con
     for status in statuses:
         planned = status.planned
         if (planned.convert and planned.convert != JPEG_CONVERT and not status.reconvert
+                and not status.quiet and not status.source_unread
                 and status.status in (ST_UP_TO_DATE, ST_CHANGED)):
             tiff_rel = planned.rel[:-len(".jxl")]
             group = groups.get(tiff_rel.casefold())
@@ -8873,6 +9479,11 @@ def _summary_lines(args, planned, statuses, needed, free, margin, fits, log_path
             lines.append(_summary_row("  of them now EMPTY or less than half of the backup's",
                                       len(far), sum(s.planned.size for s in far),
                                       "no stored answer replaces them (--allow-smaller)"))
+        undated = [status for status in waiting if status.quiet]
+        if undated:
+            lines.append(_summary_row("  of them changed without a new date", len(undated),
+                                      sum(s.planned.size for s in undated),
+                                      "no stored answer replaces them (--allow-undated)"))
         strangers = [status for status in waiting if status.unrecorded]
         if strangers:
             lines.append(_summary_row("  of them never recorded by this backup", len(strangers),
@@ -8896,6 +9507,13 @@ def _summary_lines(args, planned, statuses, needed, free, margin, fits, log_path
         lines.append(_summary_row(
             "another date in the backup, not read yet", len(unread),
             sum(s.planned.size for s in unread),
+            "left as they are; " + ("a real run reads them" if args.dry_run
+                                    else "the next runs read them")))
+    late = [status for status in statuses if status.source_unread]
+    if late:
+        lines.append(_summary_row(
+            "a new date and the same size on the source, not read yet", len(late),
+            sum(s.planned.size for s in late),
             "left as they are; " + ("a real run reads them" if args.dry_run
                                     else "the next runs read them")))
     if broken:
@@ -9027,7 +9645,8 @@ _RESUME_FORMAT = 1
 _RESUME_KEY_OPTIONS = ("source", "base", "export_formats", "exclude_export_subfolders",
                        "export_name_contains", "exclude_export_names", "unselected", "unexported",
                        "c1_cache", "derivatives", "exclude_folders", "tiff", "jpeg",
-                       "update_changed", "changed", "allow_smaller", "auto_update", "no_convert", "retry_conversions",
+                       "update_changed", "changed", "allow_smaller", "allow_undated", "auto_update",
+                       "no_convert", "retry_conversions",
                        "reconvert_older", "adopt_by_hash")
 _RESUME_FREE_SETTINGS = frozenset({
     "SPACE_MARGIN_GB", "COPY_CHUNK_MB", "READ_AHEAD_MB", "SMALL_FILE_KB", "FLUSH_BATCH_FILES",
@@ -9035,7 +9654,7 @@ _RESUME_FREE_SETTINGS = frozenset({
     "PROGRESS_EVERY_S", "PROGRESS_RECENT_S", "VERIFY_COPY", "VERIFY_MAX_GB", "VERIFY_PARALLEL",
     "VERIFY_COMMIT_S", "VERIFY_QUICK_USES_PLAN", "SUMMARY_FOLDER_LINES", "SUMMARY_INSIDE_NAMES",
     "JXLPHOTO", "JXLPHOTO_RESTORE_MIN_VERSION", "JXL_WORKERS", "JXL_TIFF_WORKERS", "DJXL",
-    "CHECK_MAX_GB", "CHANGED_ODD_MIN", "CHANGED_ODD_PERCENT",
+    "CHECK_MAX_GB", "CHECK_DRY_RUN_GB", "CHANGED_ODD_MIN", "CHANGED_ODD_PERCENT",
     "CHANGED_ODD_MANY", "JXL_TIMEOUT_MIN", "JXLPHOTO_SERVE", "JXL_WORK_DIR", "JXL_WORK_FOLDER",
     "KEEP_TOOLS_IN_BACKUP", "KEEP_TOOLS_EXTRA", "LOG_DIR", "PLAN_CSV_UP_TO_DATE",
     "VERIFY_CSV_OK", "CONVERT_COMMIT_S", "RESUME_MAX_DAYS", "SAVE_RESUME_PLAN"})
@@ -9350,8 +9969,12 @@ def _plan_header_problem(header):
     for key in ("options", "settings", "extra"):
         if not isinstance(header.get(key), dict):
             return f"has no {key}"
-    if header["options"].get("changed") not in (None, "replace", "keep", _CHANGED_ODD):
+    if header["options"].get("changed") not in (None, "replace", "always", "keep", _CHANGED_ODD):
         return "has an answer about changed photos that is none"
+    words = header["options"].get("allow_undated")
+    if words is not None and (not isinstance(words, list)
+                              or not all(isinstance(word, str) for word in words)):
+        return "has an answer about photos without a new date that is none"
     words = header["options"].get("allow_smaller")
     try:
         if words is not None and (not isinstance(words, list) or not all(
@@ -9534,6 +10157,8 @@ def _resume_load(args, dest, plan_extra, log):
         args.changed = header["options"].get("changed")
     if not getattr(args, "allow_smaller", None):
         args.allow_smaller = header["options"].get("allow_smaller")
+    if not getattr(args, "allow_undated", None):
+        args.allow_undated = header["options"].get("allow_undated")
     why = _resume_mismatch(header, sha256, meta, args, dest, plan_extra)
     if why == _RESUME_NOTHING:
         raise _PlanRefused(f"Nothing to resume: the plan of {started:%Y-%m-%d %H:%M} was "
@@ -9766,6 +10391,7 @@ def _run_backup(args, log, stamp, plan_fn=None, mirror=None, plan_extra=None):
     converted = {}
     not_converted = {}
     originals = []
+    notes = {}
     candidates = {}
     try:
         read_only_catalog = _Catalog(dest, create=False, readonly=True)
@@ -9789,6 +10415,7 @@ def _run_backup(args, log, stamp, plan_fn=None, mirror=None, plan_extra=None):
             converted = read_only_catalog.converted_rows()
             not_converted = read_only_catalog.not_converted_rows()
             originals = read_only_catalog.originals_rows()
+            notes = read_only_catalog.source_notes()
         except sqlite3.Error as exc:
             message = f"cannot read catalog {read_only_catalog.path}: {exc}"
             print(message, file=sys.stderr)
@@ -9808,6 +10435,15 @@ def _run_backup(args, log, stamp, plan_fn=None, mirror=None, plan_extra=None):
     statuses = _settle_groups(statuses, groups, rows_by_key, dest, log,
                               getattr(args, "check_gb", CHECK_MAX_GB), args.dry_run,
                               asks=mirror is None)      # the mirror always replaces
+    # the source's files with the recorded size: the change time says which of them to read
+    # (v0.14.1), before anything below trusts UP_TO_DATE or asks about them
+    times = _source_times(planned.files)
+    statuses, quiet = _quiet_edits(statuses, groups, rows_by_key, notes, times, dest, log, args,
+                                   always_replaces=mirror is not None)
+    if mirror is not None and args.yes:     # nobody there: no old copy leaves for such a one
+        statuses = [_replace_fields(status, held="changed without a new date: it waits for a person")
+                    if status.quiet and not _auto_updated(status, args) else status
+                    for status in statuses]
     # the manifest is the state: a plain copy planned for a file whose JXL group
     # is in the catalog takes that group away once it is in place (261126)
     statuses = _undo_groups(statuses, groups, rows_by_key, log,
@@ -9872,6 +10508,7 @@ def _run_backup(args, log, stamp, plan_fn=None, mirror=None, plan_extra=None):
         changed.odd = changed.odd and resume is None
         changed.silent = silent_before and resume is None
         args.small_ok = _small_ok(getattr(args, "allow_smaller", None), changed.small)
+        args.undated_ok = _undated_ok(getattr(args, "allow_undated", None))
         if changed.photos:
             _write_changed_csv(changed, args, log)
         person = (not args.yes or asked_to_ask) and not args.dry_run and resume is None
@@ -9889,17 +10526,18 @@ def _run_backup(args, log, stamp, plan_fn=None, mirror=None, plan_extra=None):
             else:
                 real_run_asks = args.dry_run
                 args.changed = _CHANGED_ODD if odd else args.changed
-        elif (person and args.changed != "keep" and not _smaller_declined(args)
-                and any(not _smaller_allowed(status, args) for status in changed.small)):
+        elif person and args.changed != "keep" and _undecided(_guarded(changed, args).photos, args):
             # `always`, --changed replace and --update-changed cover the others
-            answer = _ask_changed(changed, args, log, only_smaller=True)
+            answer = _ask_changed(_guarded(changed, args), args, log, only_guarded=True)
             if answer is None:
                 return 2
-            answer = args.changed, answer[1]
+            answer = (args.changed,) + answer[1:]
         if answer is not None:
             args.changed = answer[0]
             args.allow_smaller = list(getattr(args, "allow_smaller", None) or ()) + answer[1] or None
+            args.allow_undated = list(getattr(args, "allow_undated", None) or ()) + answer[2]
             args.small_ok = _small_ok(args.allow_smaller, changed.small)
+            args.undated_ok = _undated_ok(args.allow_undated)
         if changed.photos:              # with what happens to each of them now
             _write_changed_csv(changed, args, log)
     status_at = time.monotonic()
@@ -9998,6 +10636,23 @@ def _run_backup(args, log, stamp, plan_fn=None, mirror=None, plan_extra=None):
         extra_lines.append(_summary_row(
             "recorded before, gone from the backup: copied again", len(gone_again),
             sum(status.planned.size for status in gone_again), "included in the new ones"))
+    for count, nbytes, label, note in (
+            (len(quiet.waiting), sum(item.size for item, _now in quiet.waiting),
+             "touched on the source, the same size and date, not read yet",
+             "an edit that keeps the date would be among them; "
+             + ("a real run reads more" if args.dry_run else "the next runs read them")),
+            (quiet.failed, None, "touched on the source, and cannot be read", "NOT READ in the log"),
+            (quiet.noted, None, "their change time noted, not read",
+             "nothing wrote to them since their backup"),
+            (quiet.no_hash, None, "recorded without a SHA-256",
+             "an edit that keeps size and date is not seen; --verify full fills it"),
+            (0 if times else quiet.no_time, None, "from a disk without change times",
+             "an edit that keeps size and date is not seen; --verify full sees it")):
+        if count:
+            extra_lines.append(_summary_row(label, count, nbytes, note))
+    touched = _touched_sentence(quiet, len(statuses), getattr(args, "check_gb", CHECK_MAX_GB))
+    if touched:
+        extra_lines += [f"    {line}" for line in _wrap_text(touched, 92)]
     possible = [status for status, _matches in candidates.values()]
     if possible:
         extra_lines.append(_summary_row(
@@ -10209,7 +10864,8 @@ def _run_backup(args, log, stamp, plan_fn=None, mirror=None, plan_extra=None):
     listed = [status for status in statuses
               if args.dry_run or PLAN_CSV_UP_TO_DATE or status.status != ST_UP_TO_DATE]
     log.csv("_plan.csv", ["action", "category", "size", "mtime", "src", "rel"],
-            [("NOT_ASKED" if status.unasked else "NOT_READ" if status.unread else status.status,
+            [("NOT_ASKED" if status.unasked else "NOT_READ" if status.unread or status.source_unread
+              else status.status,
               status.planned.category,
               status.planned.size,
               _csv_date(status.planned.mtime_ns), status.planned.src,
@@ -10240,13 +10896,15 @@ def _run_backup(args, log, stamp, plan_fn=None, mirror=None, plan_extra=None):
     for status in statuses:
         if status.unasked:
             log.log(f"NOT ASKED {status.planned.rel}: {status.unasked}; left as it is")
-        elif status.status == ST_CHANGED and not status.unread and not _will_copy(status, args):
+        elif (status.status == ST_CHANGED and not status.unread and not status.source_unread
+              and not _will_copy(status, args)):
             stored = status.stored
             log.log(f"SKIP CHANGED {status.planned.rel}"
                     + (f": now {_csv_date(status.planned.mtime_ns)}, {_num(status.planned.size)} "
                        f"bytes, in the backup {_csv_date(stored[1])}, {_num(stored[0])} bytes"
                        if stored else "")
-                    + ("; NOW FAR SMALLER THAN THE BACKUP'S COPY" if _far_smaller(status) else ""))
+                    + ("; NOW FAR SMALLER THAN THE BACKUP'S COPY" if _far_smaller(status) else "")
+                    + ("; CHANGED WITHOUT A NEW DATE" if status.quiet else ""))
     report_path = getattr(args, "changed_report", None)
     if report_path and mirror is None and args.dry_run:
         # for the menu, which asks before "copy now?": everything its question says
@@ -10254,6 +10912,7 @@ def _run_backup(args, log, stamp, plan_fn=None, mirror=None, plan_extra=None):
         days = getattr(args, "versions_keep_days", None)
         room = free + freed - margin
         fits_with = needed + waits <= room
+        guarded = _guarded(changed, args)
         no_room = "" if fits_with or dest_error else (
             f"!! NO ROOM for {'it' if changed.count == 1 else 'them'}: "
             f"{_gb(needed + waits)} would be copied, and {_gb(max(room, 0))} are free beyond the "
@@ -10266,10 +10925,10 @@ def _run_backup(args, log, stamp, plan_fn=None, mirror=None, plan_extra=None):
             enter_yes=_enter_means_yes(changed, days) and fits_with,
             lines=_changed_lines(changed, days, no_room) if changed.photos else [],
             small=len(changed.small), small_shown=_smaller_shown(changed),
-            small_bytes=sum(status.planned.size for status in changed.small),
-            small_open=sum(1 for status in changed.small if not _smaller_allowed(status, args)),
-            small_lines=_smaller_question(changed, days) if changed.small else [],
-            small_names=_changed_names_lines(changed.small, _CHANGED_LISTED),
+            undated=[_own_rel(status.planned) for status in changed.quiet],
+            guarded=guarded.count, guarded_bytes=guarded.nbytes,
+            guarded_lines=_guarded_question(guarded, days) if guarded.photos else [],
+            guarded_names=_changed_names_lines(guarded.photos, _CHANGED_LISTED),
             room=[no_room] if no_room else [],
             names=_changed_names_lines(changed.photos, _CHANGED_LISTED))
     if dest_error:
@@ -10560,6 +11219,16 @@ def _run_backup(args, log, stamp, plan_fn=None, mirror=None, plan_extra=None):
                        f"the log)" if adopt_errors else ""))
         _put_dates_back(statuses, args, catalog, log)
         _adopt_rows(catalog, statuses)
+        _follow_source(statuses, catalog, dest, log)
+        # what was learnt of the sources. A photo that is replaced now loses its notes first: a
+        # stop between its new copy and its row must be read by the next run, not asked about
+        for status in statuses:
+            if status.quiet and _will_copy(status, args):
+                key = _own_rel(status.planned).casefold()
+                quiet.notes.pop(key, None)
+                catalog.forget_notes(key)
+        catalog.commit()
+        _write_notes(catalog, quiet.notes, log)
         # the rows a stopped run left without a file: here for a JXL that is there
         # already, after the copy for one this run makes (PB-2b)
         left_rows = _left_rows(statuses, rows_by_key)
@@ -10636,6 +11305,15 @@ def _run_backup(args, log, stamp, plan_fn=None, mirror=None, plan_extra=None):
         done, done_bytes, error_count, interrupted = _copy_all(
             args, statuses, dest, stamp, catalog, log, stop_info, old_copy, keep_old_file,
             convert_info, planned_keys=resume.all_keys if resume is not None else None)
+        if catalog.recorded and not stop_info:
+            try:
+                _write_notes(catalog, _notes_of_copies(
+                    statuses, times, catalog, log, getattr(args, "check_gb", CHECK_MAX_GB),
+                    may_read=not interrupted), log)
+            except KeyboardInterrupt:       # the next run reads them
+                _say_stopping(log)
+                log.log("INTERRUPTED while noting the change times")
+                interrupted = True
         if (not interrupted and not planned.errors and not stop_info and not_converted
                 and resume is None):
             # rc9 (N7 of the rc6 review): the conversion failures of a file that is
@@ -10812,9 +11490,10 @@ def _run_backup(args, log, stamp, plan_fn=None, mirror=None, plan_extra=None):
     problems = bool(error_count or move_errors or adopt_errors or planned.errors or stop_info
                     or mirror_problems or convert_info.get("failed")
                     or convert_info.get("errors") or purge_problems or unasked
-                    or any(status.both_bad for status in left_changed))
-    undecided = 0 if args.changed == "keep" or (
-        _smaller_declined(args) and all(map(_far_smaller, left_changed))) else len(left_changed)
+                    or any(status.both_bad for status in left_changed) or quiet.failed)
+    undecided = len(_undecided(left_changed, args))
+    if mirror is not None:              # unattended: they wait for a person (held)
+        undecided = sum(1 for status in statuses if status.quiet and status.held)
     if report_path and mirror is None:
         _write_changed_report(report_path, log, count=changed.count, waiting=len(left_changed),
                               noun=changed.noun(len(left_changed)), problems=problems,
@@ -11041,6 +11720,8 @@ def _verify_row(job, dest, deep, reader=None):
     # most. A copy with a catalog hash is always read; one without is read
     # only to be compared with a source that still has the row's size and date.
     hash_dst = hash_src = dest_error = source_error = None
+    # before a byte of it is read (v0.14.1): what the next backup compares (_quiet_edits)
+    changed = _change_time(row.source_path) if deep and source_same else None
     if deep and (row.sha256 or source_same):
         if source_same and reader is not None and reader.parallel(dst, row.source_path):
             waiting = reader.start(dst)
@@ -11088,14 +11769,16 @@ def _verify_row(job, dest, deep, reader=None):
                             f"source cannot be read: {_error_text(source_error)}" + copy_note,
                             dest_verified=dest_verified)
     if row.sha256:
+        seen = (conv.source_key if conv is not None else row.key, changed, hash_src) if changed else None
         if hash_src != source_want[2]:
             return VerifyResult("SOURCE_CORRUPT_SUSPECT", row.rel, row.source_path,
                                 "source sha256 differs from the catalog with same size/mtime",
-                                dest_verified=dest_verified)
-        return VerifyResult("OK", row.rel, row.source_path, "", dest_verified=dest_verified)
+                                dest_verified=dest_verified, seen=seen)
+        return VerifyResult("OK", row.rel, row.source_path, "", dest_verified=dest_verified, seen=seen)
     if hash_src == hash_dst:
         return VerifyResult("HASH_FILLED", row.rel, row.source_path,
-                            "hash recorded", new_hash=hash_dst, dest_verified=True)
+                            "hash recorded", new_hash=hash_dst, dest_verified=True,
+                            seen=(row.key, changed, hash_src) if changed else None)
     return VerifyResult("DEST_DIFFERS", row.rel, row.source_path,
                         "destination differs from the source (no catalog hash)")
 
@@ -11259,6 +11942,7 @@ def _verify_catalog(args, log, plan_fn, dest, catalog, deep, reader):
     now = datetime.now().isoformat(timespec="seconds")
     marks = []              # (key, new hash or None, the PlannedFile of a file that gets its
                             # row now, or None): verified, not yet in the catalog
+    seen = []               # (key, change time, SHA-256) of the sources that were read
     catalog_error = None
     stopped = False         # the destination went away: nothing after it was checked
 
@@ -11268,9 +11952,12 @@ def _verify_catalog(args, log, plan_fn, dest, catalog, deep, reader):
         out for the hours a full verify takes."""
         nonlocal catalog_error, last_write
         last_write = time.monotonic()
-        if catalog_error is not None or not marks:
+        if catalog_error is not None or not (marks or seen):
             return
         try:
+            for note in seen:
+                catalog.note_source(*note)
+            seen.clear()
             for key, new_hash, unrecorded in marks:
                 if unrecorded is not None:
                     catalog.upsert(unrecorded, new_hash)
@@ -11306,6 +11993,8 @@ def _verify_catalog(args, log, plan_fn, dest, catalog, deep, reader):
         verified = (result.status in ("HASH_FILLED", "OK") or result.dest_verified)
         # Only a full verify reads the files: a quick one never records
         # verified_at, or it would reset the --max-gb queue (B23).
+        if result.seen is not None and (job.in_catalog or result.status == "HASH_FILLED"):
+            seen.append(result.seen)
         filled = result.status == "HASH_FILLED"
         if deep and verified and (job.in_catalog or job.unrecorded is not None and filled):
             marks.append((job.row.key, result.new_hash if filled else None, job.unrecorded))
@@ -11498,10 +12187,17 @@ def _build_parser():
                         help="abort unless the destination holds this backup ID")
     parser.add_argument("--space-margin-gb", type=float, default=SPACE_MARGIN_GB, metavar="N",
                         help="free space kept on the destination (default: %(default)s)")
+    parser.add_argument("--allow-undated", action="append", default=None, metavar="WHAT",
+                        help="a photo that changed without a new date (the same date and size, "
+                             "other bytes) is left by --update-changed and --changed always until "
+                             "a person sees it. This lets it through: a path of the backup "
+                             "(repeatable), @FILE (paths, one a line), all, or none = keep the "
+                             "backup's copies, exit 0")
     parser.add_argument("--check-gb", type=float, default=CHECK_MAX_GB, metavar="N",
-                        help="read at most N GB a run of the files whose date in the backup is "
-                             "not the one it recorded, to tell a new date from a damaged file; "
-                             "0 = no limit (default: CHECK_MAX_GB)")
+                        help="read at most N GB a run of the backup's files whose date is not the "
+                             "one it recorded, and N GB of the source's files that something wrote "
+                             "to or touched since their backup, with the same size: only other "
+                             "bytes are a change; 0 = no limit (default: CHECK_MAX_GB)")
     parser.add_argument("--versions-keep-days", type=_keep_days_arg, default=VERSIONS_KEEP_DAYS,
                         metavar="N|never",
                         help="days a run folder of versions\\ is kept, then deleted by the next "

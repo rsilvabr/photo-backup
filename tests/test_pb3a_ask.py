@@ -244,7 +244,7 @@ def test_a10_the_log_and_the_list(changed, monkeypatch):
     assert re.search(re.escape(f"SKIP CHANGED {rel}: now ") + r"2025-12-1\d \d\d:\d\d:\d\d, 5,400 "
                      r"bytes, in the backup 2025-12-1\d \d\d:\d\d:\d\d, 3,000 bytes", log(changed))
     lines = latest_csv(changed.logs, "_changed.csv").splitlines()
-    assert lines[0] == "what,rel,size_now,date_now,size_backup,date_backup,recorded,src"
+    assert lines[0] == "what,rel,size_now,date_now,size_backup,date_backup,recorded,src,how"
     assert len(lines) == 2 and lines[1].startswith("waits,") and rel in lines[1]
 
 
@@ -649,7 +649,8 @@ def test_a30_a_big_change_that_is_wanted(tmp_path):
     code, screen = talk(env, (CHOOSE, "1"), (USE, "y"), ("type 501.", ""), (COPY_NOW, "y"),
                         (SAVE, "n"), (CHOOSE, "0"))
     assert "501 of 501 photos changed (100 %)" in screen
-    assert "All have the same size" in screen and "Nearly all are 9 h 0 min later." in screen
+    assert "Nearly all are 9 h 0 min later." in screen
+    assert "same size" not in screen        # PB-3b: read, and their bytes are other ones
     assert "Backup: done, but 501 changed photos keep their old version." in screen
     assert at(env, names[0]).read_bytes() == b"one"
     code, screen = talk(env, (CHOOSE, "1"), (USE, "y"), ("type 501.", "yes"), ("type 501.", "501"),

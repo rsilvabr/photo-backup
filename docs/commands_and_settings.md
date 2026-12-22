@@ -58,11 +58,12 @@ selective_backup.py --source PATH [--source PATH ...] --dest PATH [options]
 | `--no-convert` | the conversion off for this run (a slow computer, a trip): a TIFF or JPEG that `--tiff`/`--jpeg` would convert is copied as it is, not a failure; the JXL already in the backup stay unless their file changed; no jxl-photo needed *(v0.14.0-rc5; [the conversion off](tiff_to_jxl.md#the-conversion-off-a-trip-with-a-slow-computer))* |
 | `--work-dir PATH` | where the conversions of `--tiff` and `--jpeg` run, jxl-photo's temp files too (default `JXL_WORK_DIR`; empty = the system's temp folder); never inside or above a source or the backup, exit 2 *(v0.14.0-rc5)* |
 | `--expect-backup-id ID` | abort (exit 2) unless the destination holds this backup ID; also applies to `--verify` and `--dry-run` |
-| `--changed ANSWER` | the photos that changed on the source since they were backed up: `replace` = copy them, the old versions go to `versions\`; `keep` = the backup keeps the old versions (exit 0); `ask` = ask, also with `--yes`. Not given: a person is asked; with `--yes` they stay, are named, and the exit code is 1 (*v0.14.1*) |
+| `--changed ANSWER` | the photos that changed on the source since they were backed up: `replace` = copy them, the old versions go to `versions\`; `always` = the same, but for a photo that changed without a new date (what the menu sends when `always` is remembered); `keep` = the backup keeps the old versions (exit 0); `ask` = ask, also with `--yes`. Not given: a person is asked; with `--yes` they stay, are named, and the exit code is 1 (*v0.14.1*) |
 | `--allow-mass-change` | replace the changed photos also when they are far too many for a normal day (`CHANGED_ODD_MIN`, `CHANGED_ODD_PERCENT`, `CHANGED_ODD_MANY`), without typing their number (*v0.14.1*) |
+| `--allow-undated WHAT` | let photos through that changed without a new date (the same date and size, other bytes): a path of the backup (repeatable), `@FILE` (paths, one a line), `all`, or `none` = keep the backup's copies, exit 0. Without it only a person, or `--changed replace`, replaces their old copy (*v0.14.1*) |
 | `--allow-smaller WHAT` | let changed photos through that are now empty or less than half of what the backup holds: a path of the backup (repeatable), `all`, `all*N` (while they are at most N), or `none` = keep the backup's copies, exit 0. Without it no answer covers them in a run without a person (*v0.14.1*) |
 | `--changed-report FILE` | write what the run knows about the changed photos to this file (JSON; the menu reads it). Only a new or an empty file, or an earlier report (*v0.14.1*) |
-| `--check-gb N` | files whose date in the backup is not the one it recorded are read, to tell a new date from a damaged file: at most N GB a run (default `50`); the next runs go on; `0` = no limit, *v0.14.1* |
+| `--check-gb N` | files whose date in the backup is not the one it recorded are read, to tell a new date from a damaged file: at most N GB a run (default `50`); the next runs go on; `0` = no limit. As much again of the source: files of the recorded size that something wrote to or touched ([why](verifying.md#an-edit-that-keeps-size-and-date)), *v0.14.1* |
 | `--space-margin-gb N` | free space kept on the destination, in GB (default `20.0`) |
 | `--versions-keep-days N\|never` | days a run folder of `versions\` is kept, then deleted by the first real run on or after that day; `0` = not kept (deleted at once, the number of files is typed; `--yes` stops); `never` = only when space is short (default `VERSIONS_KEEP_DAYS`; [what the backup sets aside](reruns_and_moves.md#what-the-backup-sets-aside-and-for-how-long)) |
 | `--originals-keep-days N\|never` | the same for `originals\`, the TIFF copies a JXL replaced (default `ORIGINALS_KEEP_DAYS`) |
@@ -115,6 +116,7 @@ default everywhere — the menu reads them from there too.
 | `ADOPT_BY_HASH` | `False` | default `--adopt-by-hash`: adopt a backup file that has no row only when its bytes are the source's (both are read) |
 | `CHANGED_ODD_MIN` / `CHANGED_ODD_PERCENT` / `CHANGED_ODD_MANY` | `500` / `20` / `5000` | more changed photos than the first, and more than that share of the files compared or more than the third: a person types their number, and a run without one leaves them, whatever was answered before (*v0.14.1*) |
 | `CHECK_MAX_GB` | `50` | default for `--check-gb` (*v0.14.1*) |
+| `CHECK_DRY_RUN_GB` | `5` | the same in a dry run, which cannot remember what it read; files with a new date and the same size are read up to `CHECK_MAX_GB` in it too, because they decide what is asked (*v0.14.1*) |
 | `SPACE_MARGIN_GB` | `20.0` | free space kept on the destination |
 | `MTIME_TOLERANCE_S` | `2.0` | mtime tolerance (FAT/exFAT stores 2 s steps) |
 | `COPY_CHUNK_MB` | `8` | read/write block size, at most: a smaller file is read with a block of its own size *(v0.13.1; 2.5 ms less per small file)* |
@@ -199,7 +201,7 @@ Every run writes `<LOG_DIR>\<YYMMDD_HHMMSS>_backup` (or `_verify`) plus:
 - `_resume_left.csv` — `why,size,mtime,src,rel`: a `--resume` that left files
   for the next full run (changed or gone since the plan) *(v0.14.0-rc10)*;
 - `_plan.csv` — `action,category,size,mtime,src,rel` (written on every run).
-- `_changed.csv` — `what,rel,size_now,date_now,size_backup,date_backup,recorded,src`:
+- `_changed.csv` — `what,rel,size_now,date_now,size_backup,date_backup,recorded,src,how`:
   the photos that changed on the source, `what` = `replaced` or `waits` (written when
   there are any; *v0.14.1*).
   A `--dry-run` lists every planned file. A run that copies lists what it
