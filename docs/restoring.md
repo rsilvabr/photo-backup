@@ -74,6 +74,11 @@ the console, in the log and in `<log>_restore.csv`:
   only djxl, *rc4*). The others are
   restored, the run exits 1; `--convert-back none` gives the JXL files as they
   are;
+- `NOT_NEEDED` *(v0.14.0-rc14)* — the backup has this file twice, as itself and
+  as JXL, and the other one gave it back ([below](#one-file-in-the-backup-twice));
+  not a problem, exit 0;
+- `OTHER_VERSION` *(v0.14.0-rc14)* — the backup has two versions of this file and
+  the one recorded last was used; the line says how to get this one; exit 1;
 - `ALREADY_THERE` — the target exists with the same content (size and hash;
   for a file kept as JXL: the original TIFF's or JPEG's);
 - `CONFLICT` — the target exists with different content; it is left alone and
@@ -85,6 +90,27 @@ the console, in the log and in `<log>_restore.csv`:
   or a folder that is a junction or a link into the backup, *v0.13.2*), or
   another error; all exit 1;
 - an `--only` that matches nothing also makes the run exit 1.
+
+### One file in the backup twice
+
+*(v0.14.0-rc14)* A file can be in the backup as itself (`photo.tif`) and as JXL
+(`photo.tif.jxl`) at the same time: a run stopped between the copy and the old
+JXL's leaving, an old JXL another program held open, or a changed file whose
+older JXL waits for `--update-changed`. Both would come back at the same name.
+The restore gives one of them and names the other:
+
+- **The same file** (the copy's SHA-256 is the one the JXL was made from): the
+  copy, byte for byte. The JXL is `NOT_NEEDED`; no JXL is decoded; exit 0.
+- **Two versions**: the one the backup recorded last (when that cannot be told:
+  the one whose source has the later date). The other is `OTHER_VERSION`, exit 1.
+  Its line in the CSV says the `--only` that gives it back: use another `--to`
+  folder.
+- **The first one cannot be used** (missing, damaged, or its JXL cannot be
+  decoded): the other comes back, both are named, and the exit code is 1.
+- With `--convert-back none` (or `lossless` for a lossy JXL) the two have
+  different names, and both come back.
+
+The next backup run puts the backup in order: run it once more when you can.
 
 A restored file gets the date its copy has in the backup. When that date is
 the catalog's within `MTIME_TOLERANCE_S` (a backup disk in FAT/exFAT keeps

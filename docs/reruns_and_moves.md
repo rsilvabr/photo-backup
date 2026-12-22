@@ -107,11 +107,15 @@ catalog that names a file already moved (the restore said `MISSING_IN_BACKUP`
 until the next run). *(v0.14.0-rc13)* Inside one TIFF copied as it is (kept as
 TIFF, left out by jxl-photo, a failed conversion), its copy is in the catalog
 before its old JXL starts to leave. A kill in the middle of that TIFF can still
-leave both in the catalog: a restore made before the next backup run gives the
-TIFF back and says `MISSING_IN_BACKUP` for the old JXL when a page of it had
-already left, or says `CONFLICT` for the TIFF when none had (it may then write
-the old JXL's flattened TIFF; [known limitation](tiff_to_jxl.md#known-limitation-a-restore-right-after-a-stop-inside-one-tiff)).
-The next backup run mends both.
+leave both in the catalog: since rc14 a restore made before the next backup run
+gives the TIFF back and says `NOT_NEEDED` or `OTHER_VERSION` for the old JXL
+([restoring](restoring.md#one-file-in-the-backup-twice)). A kill while a new JXL
+takes the place of the old one can leave that one file `MISSING_IN_BACKUP` or
+`CORRUPT_IN_BACKUP` until the next run, which makes it again without
+`--update-changed` ([how](tiff_to_jxl.md#a-jxl-missing-or-damaged-in-the-backup)).
+The next backup run mends both. With `--no-convert` the catalog is written every
+`CONVERT_COMMIT_S` seconds too, and the next run records any copy left without
+its row *(rc14)*.
 
 ## What the backup sets aside, and for how long
 

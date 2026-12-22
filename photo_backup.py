@@ -37,7 +37,7 @@ import sqlite3
 import string
 import subprocess
 
-__version__ = "0.14.0-rc13"
+__version__ = "0.14.0-rc14"
 
 # ---- Settings ------------------------------------------------------------------
 CONFIG_PATH = os.environ.get("PHOTOBACKUP_CONFIG") or os.path.join(

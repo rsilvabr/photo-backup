@@ -269,13 +269,28 @@ from the command line. A future job (e.g. a full mirror) is a new
   `_copy_without_conversion` commits after a file with `old_outputs`/`replaces`: a kill **after
   a finished file** never leaves a committed catalog naming a file that has left (the restore's
   MISSING_IN_BACKUP); inside one file `_copy_as_is` commits the copy's row before the old
-  group's pages leave (rc13, m2): a kill between pages leaves the old group's rows (MISSING for
-  it in a restore right after; the copy restores), one before the first page leaves both (m1's
-  CONFLICT, PB-2); the next run mends;
+  group's pages leave (rc13, m2): a kill there leaves the copy AND the old group's rows (rc14:
+  the restore pairs them); the next run mends;
   `KEPT AS TIFF UNFINISHED` makes no claim about a TIFF copy; in `_apply_formats` an error JXL
   with an unmatched key (`?<stem>`) meets the chosen key of its name without
   `_jxlphoto-error`. Tests: `tests/test_pb1b.py` (with the checker's stops at either kept TIFF
   and every combination of one photo's exports).
+  **v0.14.0-rc14 (round PB-2a, plan `_AI_tools/photo-backup/261222_PB2_plan.md`, its tables
+  3.1, 4.1 and 5 are the spec; tests `tests/test_pb2a.py`, one per row).** (m1) the restore:
+  `_pair_versions` pairs a plain copy with a JXL group that would land at the same target:
+  same bytes (`source_sha256`; a row without a hash is read) -> the copy, `NOT_NEEDED`; two
+  versions -> `_recorded_last` (`copied_at`, then the source's date, then the copy),
+  `OTHER_VERSION`, exit 1; a first choice that fails gives way to the second (`settle`), both
+  named. Never "always the plain copy": a changed TIFF converted while its old copy was held
+  open is newer as JXL. (m3) `_settle_groups`: a group whose files are not its rows' (gone with
+  proof, `_group_file_state`; another size; another date AND other bytes) is `broken`: made
+  again without `--update-changed`, never "the old JXL stays" (`_old_group_whole`), what is
+  gone never counted or retired (`gone`); a date alone goes to the row (`redate`,
+  `_Catalog.set_mtime`); unaskable = not broken. A healthy group is never read.
+  `_place_group` commits when it set an old group aside, before anything else happens; not for
+  `replaces` alone (a migration keeps its cadence). (m-a) a copy current under `--no-convert`
+  is adopted when it has no row (`as_is_current`), and that loop commits every
+  `CONVERT_COMMIT_S`.
   **v0.14.0-rc13 (round PB-F, plan `_AI_tools/photo-backup/261219_PBF_plan.md`): the last
   round before v0.14.0.** (m2) `_copy_as_is` commits after the copy's row when the status has
   `old_outputs`, before the old group's pages leave. (m4) the kill sentences of

@@ -254,18 +254,16 @@ itself: `--reconvert-older` does it (every TIFF of an older jxl-photo, once).
 
 ### Known limitation: a restore right after a stop inside one TIFF
 
-*(v0.14.0-rc13; to be mended in a later version, round PB-2)* Since rc13 the TIFF
-copy is in the catalog before its old JXL starts to leave, so a kill between two
-pages of the old JXL leaves a catalog whose restore gives the TIFF back byte for
-byte (and says `MISSING_IN_BACKUP` for the old JXL, part of which had left). One
-state is left: the TIFF copy **and** its whole old JXL both in the catalog — a
-kill right after the copy, before the first page of the old JXL left, or an old
-JXL that could not leave because a program held it open (an image viewer). A
-restore made before the next backup run then takes the old JXL first: it may
-write the old JXL's flattened TIFF at that name and then say `CONFLICT` for the
-TIFF copy (exit 1). It never gives back less than the backup held before the
-stopped run (that JXL alone), and the next backup run mends the catalog: run the
-backup once more before you restore.
+*(v0.14.0-rc14)* One state is left: a hard stop (`taskkill /F`, a power cut) in
+the instant when the old JXL of a file has left and the new one is not recorded
+yet. A restore made **before the next backup run** then says `MISSING_IN_BACKUP`
+or `CORRUPT_IN_BACKUP` for that one file, exit 1; it never hides it, and the old
+JXL is in `versions\` (the mirror: its trash). The next backup run makes the JXL
+again ([below](#a-jxl-missing-or-damaged-in-the-backup)): run the backup once
+more, then restore. Ctrl+C does not stop there: it waits for the file.
+
+What rc13 listed here is mended: a file that is in the backup as itself and as
+JXL comes back right ([restoring](restoring.md#one-file-in-the-backup-twice)).
 
 ## A file jxl-photo leaves out on purpose
 
@@ -351,7 +349,29 @@ says `serve mode`, and its end `jxl-photo serve: N processes for M files`.
   CHANGED, converted again the same way. The catalog keeps the settings each
   JXL was made with. Another `JPEG_JXL_EFFORT` is not a change: every effort
   gives the same JPEG back, so a JPEG already kept as JXL stays as it is.
-- **A page missing in the backup**: the group is made again.
+- **A JXL missing or damaged in the backup**: made again (below).
+
+### A JXL missing or damaged in the backup
+
+*(v0.14.0-rc14)* The JXL files of a TIFF or a JPEG must be the ones the catalog
+recorded. When one of them is not there, has another size, or has another date
+and other bytes, the next run makes them all again from the source, **without
+`--update-changed`**: there is no sound copy to protect. That is what a hard stop
+in the middle of a replacement leaves, and a JXL deleted by hand.
+
+- The log says `JXL DAMAGED OR MISSING <file>: <why>; made again`, the summary
+  counts it in its own row. What is still there goes to `versions\` (the mirror:
+  its trash; it does not count in `MIRROR_MAX_DELETE_PERCENT`).
+- If the conversion fails, or with `--no-convert`, the TIFF or JPEG is copied as
+  it is.
+- A JXL whose bytes are right and only its date is another (a backup copied to a
+  new disk by a program that does not keep dates) is read once, its date goes to
+  the catalog, and nothing is made again.
+- A file that cannot be asked (access denied, a share that does not answer) is
+  not damaged: it is left as it is.
+- **The limit**: a JXL with other bytes and the same size and date is not seen by
+  a normal run, which reads no JXL. `--verify full` finds it; delete that JXL and
+  run the backup: it is made again.
 
 ## A new jxl-photo
 
@@ -406,8 +426,8 @@ without it it waits (`UNDO WAITS`; the summary: *JXL of an older version: waits 
 --update-changed*). A copy that failed, a changed copy that waits for
 `--update-changed`, or a plain copy of another program with other bytes (no proof of
 which one is current) keeps the JXL (`UNDO SKIPPED` in the log; its JXL is never an
-orphan). A JXL that stays competes with the plain copy in a restore: `--only` on the
-plain file, or `--convert-back none`, gets the current one.
+orphan). While both are there, the restore gives the version recorded last and says
+`OTHER_VERSION` for the other one ([how](restoring.md#one-file-in-the-backup-twice)).
 
 ### Going back from JXL to TIFF: the kept original is renamed back (v0.14.0-rc9)
 
@@ -465,7 +485,9 @@ nothing in this run: no jxl-photo, no djxl, no work folder needed.
 - **A changed one** (with `--update-changed`, or in the mirror): the new
   TIFF or JPEG is copied as it is, and only then does its outdated JXL go to
   `versions\` (the mirror: to its trash).
-- **A second run with it** finds those copies current and leaves them.
+- **A second run with it** finds those copies current and leaves them, and
+  records in the catalog any copy that a hard stop left without its row
+  *(v0.14.0-rc14)*.
 - **Back home, a run with the conversion on** converts what was copied as it
   is, and the copy goes to `originals\` (the mirror: its `trash_originals\`; a
   JPEG copy is deleted when its JXL gives its bytes back) once its JXL is

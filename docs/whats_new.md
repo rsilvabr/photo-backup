@@ -3,6 +3,14 @@
 The short notes of each recent release, newest first; the README keeps the
 current one. Every release in detail: [version_history.md](version_history.md).
 
+## v0.14.0-rc14 (test version, not released yet)
+
+2026-12-22. After a stop, the backup and the restore say what is really there. Needs jxl-photo 2.31.2-dev5 (unchanged). Everything of rc13 and below holds.
+
+- **A photo that is in the backup twice, as itself and as JXL, comes back right**: the restore gives the exact copy, or the version recorded last when the two are different, and names the other one (`NOT_NEEDED`, `OTHER_VERSION`). Before, the older JXL could be the one that came back. [How](restoring.md#one-file-in-the-backup-twice)
+- **A JXL that is missing or damaged in the backup is made again by the next run**, without `--update-changed`, also when the run before was stopped in the middle of replacing it. Before, the run said "already the same" or waited. [How](tiff_to_jxl.md#a-jxl-missing-or-damaged-in-the-backup)
+- **`--no-convert` records every copy**: after a hard stop, the next run writes the rows the stop lost, so a restore and `--verify` know every file.
+
 ## v0.14.0-rc13 (test version, not released yet)
 
 2026-12-19. Ready for the release: the last fixes before v0.14.0. Needs jxl-photo 2.31.2-dev5. Everything of rc12 and below holds.
