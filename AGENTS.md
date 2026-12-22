@@ -299,7 +299,12 @@ from the command line. A future job (e.g. a full mirror) is a new
   never decodes a TIFF's JXL with a jxl-photo older than its `tool` (`_made_by`; a tool with no
   version and a JPEG ask for nothing): `_find_jxlphoto(..., needed)` takes the newest `tool`
   of the TIFF groups to decode now (after `_pair_versions`; no second choice, no kept
-  original), `program_for` answers per group, again right before a decode.
+  original), `program_for` answers per group, again right before a decode. (6.3)
+  `captureone_backup.py`: a restore to the real places, `--force` and `--revert-last` (not
+  `--to`, not `--dry-run`) refuse in a process of a Windows package (`_package_name`,
+  `_refused_in_a_package`, exit 2 before any write); after one, `_warn_private_copies` looks
+  for Capture One folders in `Packages\*\LocalCache\Local` (named, exit 1; only looks).
+  `conftest.py` answers "no package" for every test.
   **v0.14.0-rc13 (round PB-F, plan `_AI_tools/photo-backup/261219_PBF_plan.md`): the last
   round before v0.14.0.** (m2) `_copy_as_is` commits after the copy's row when the status has
   `old_outputs`, before the old group's pages leave. (m4) the kill sentences of

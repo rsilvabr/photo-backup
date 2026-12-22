@@ -2,6 +2,7 @@
 report's state table of item 2b-4): the originals that come along with a JXL that is not the
 whole photo, a restore with a jxl-photo older than the JXL's, the Capture One restore started
 from a packaged program, and a row whose file left for good."""
+import ctypes
 import itertools
 import os
 import shutil
@@ -9,14 +10,18 @@ from pathlib import Path
 
 import pytest
 
+import captureone_backup as c1
 import selective_backup as sb
 
 from conftest import argv_for, latest_log, snapshot
+from test_captureone import ICC, backup as c1_backup, machine, rels  # noqa: F401
+from test_captureone import restore as c1_restore
 from test_pb2a import (GROUP2, HOUR, JPEG, KINDS, PHOTO, bk, damage, execute, got,  # noqa: F401
                        jxl_newer, key_of, plain_newer, rel_of, restore, run, write)
 from test_tiff_jxl import FAKE, backed, converted
 from test_v05 import DERIVED, MASTER, jxl as jxl_bytes
 
+REAL_PACKAGE_NAME = c1._package_name        # conftest answers "no package" for every test
 HOSTILE = "250118_吾妻山公園_菜の花 [FINAL] 5% off"
 
 
@@ -373,3 +378,120 @@ def test_62_serve_mode_too(two_tiffs, monkeypatch, tmp_path):
     kept(bk, "2.31.2")
     assert restore(bk)[0] == 0
     assert [got(bk, name) for name in KINDS] == [1, 1, 1]
+
+
+# ---- 2b-3: a Capture One restore started from a packaged program (6.3) ----------------------------
+PACKAGE = "PythonSoftwareFoundation.Python.3.12_3.12.2800.0_x64__qbz5n2kfra8p0"
+
+
+@pytest.fixture
+def packaged(machine, monkeypatch):  # noqa: F811
+    """A backup, a place to restore into that lost a file, and a process in a package."""
+    assert c1_backup(machine) == 0
+    (machine["user"] / "Color Profiles" / ICC).unlink()
+    monkeypatch.setattr(c1, "_package_name", lambda: PACKAGE)
+    return machine
+
+
+def _store(machine, name, package="Claude_1.0.0.0_x64__pzs8sxrjxfjjc"):  # noqa: F811
+    folder = machine["appdata"] / "Packages" / package / "LocalCache" / "Local" / name
+    folder.mkdir(parents=True)
+    return folder
+
+
+@pytest.mark.parametrize("extra", [(), ("--force",), ("--force", "--force-installed"),
+                                   ("--also", "Preferences")])
+def test_63_a_restore_inside_a_package_is_refused(packaged, capsys, extra):
+    before = snapshot(packaged["root"])
+    capsys.readouterr()
+    assert c1_restore(packaged, *extra) == 2
+    assert snapshot(packaged["root"]) == before
+    said = capsys.readouterr().err
+    assert PACKAGE in said and "normal terminal" in said and "Nothing changed" in said
+    assert str(packaged["backup"] / c1.RESTORE_SCRIPT) in said
+
+
+def test_63_the_undo_inside_a_package_is_refused(machine, monkeypatch, capsys):  # noqa: F811
+    assert c1_backup(machine) == 0
+    (machine["user"] / "Color Profiles" / ICC).write_bytes(b"other")
+    assert c1_restore(machine, "--force") == 0
+    monkeypatch.setattr(c1, "_package_name", lambda: PACKAGE)
+    before = snapshot(machine["root"])
+    capsys.readouterr()
+    assert c1.main(["--revert-last", "--yes"]) == 2
+    assert snapshot(machine["root"]) == before
+    assert PACKAGE in capsys.readouterr().err
+    assert c1.main(["--revert-last", "--dry-run"]) == 0
+    monkeypatch.setattr(c1, "_package_name", lambda: None)
+    assert c1.main(["--revert-last", "--yes"]) == 0
+    assert (machine["user"] / "Color Profiles" / ICC).read_bytes() == b"other"
+
+
+def test_63_to_a_folder_and_a_dry_run_still_work_there(packaged):
+    out = packaged["dest"].parent / "out [1] 50%"
+    _store(packaged, "CaptureOne")
+    assert c1_restore(packaged, "--to", str(out)) == 0      # not a real place: nothing to warn of
+    assert f"UserData/Color Profiles/{ICC}" in rels(out)
+    assert c1_restore(packaged, "--dry-run") == 0
+    assert c1_backup(packaged) == 0
+    assert c1.main(["--verify", str(packaged["dest"])]) == 0
+
+
+@pytest.mark.parametrize("name", ["CaptureOne", "Capture_One"])
+@pytest.mark.parametrize("extra", [(), ("--force",)])
+def test_63_a_private_copy_is_named_after_a_restore(packaged, monkeypatch, capsys, name, extra):
+    monkeypatch.setattr(c1, "_package_name", lambda: None)
+    store = _store(packaged, name)
+    (store / "Styles50").mkdir()
+    capsys.readouterr()
+    assert c1_restore(packaged, *extra) == 1
+    out = capsys.readouterr().out
+    assert "WARNING" in out and str(store) in out
+    assert (packaged["user"] / "Color Profiles" / ICC).stat().st_size == 500    # it is restored
+    assert (store / "Styles50").is_dir()                                        # only looked at
+    # again, with nothing left to restore: still said
+    assert c1_restore(packaged, *extra) == 1
+    shutil.rmtree(store)
+    assert c1_restore(packaged, *extra) == 0
+
+
+def test_63_a_private_copy_is_named_after_an_undo(machine, capsys):  # noqa: F811
+    assert c1_backup(machine) == 0
+    (machine["user"] / "Color Profiles" / ICC).write_bytes(b"other")
+    assert c1_restore(machine, "--force") == 0
+    store = _store(machine, "CaptureOne")
+    capsys.readouterr()
+    assert c1.main(["--revert-last", "--yes"]) == 1
+    assert str(store) in capsys.readouterr().out
+    assert (machine["user"] / "Color Profiles" / ICC).read_bytes() == b"other"
+
+
+def test_63_other_packages_and_files_are_not_a_private_copy(machine):  # noqa: F811
+    assert c1_backup(machine) == 0
+    _store(machine, "CaptureOne Helper")
+    (_store(machine, "x", "Other_1").parent / "CaptureOne").write_bytes(b"a file")
+    (machine["appdata"] / "Packages" / "a file").write_bytes(b"x")
+    assert c1_restore(machine) == 0
+
+
+def test_63_what_windows_answers(monkeypatch):
+    def windows(first, second=0):
+        def ask(length, name):
+            if name is None:
+                length._obj.value = len(PACKAGE) + 1 if first == 122 else 0
+                return first
+            if second == 0:
+                name.value = PACKAGE
+            return second
+        kernel32 = type("K", (), {"GetCurrentPackageFullName": staticmethod(ask)})
+        monkeypatch.setattr(ctypes, "windll", type("W", (), {"kernel32": kernel32}))
+        return REAL_PACKAGE_NAME()
+    if os.name != "nt":
+        pytest.skip("Windows only")
+    assert windows(15700) is None               # APPMODEL_ERROR_NO_PACKAGE
+    assert windows(122) == PACKAGE
+    assert windows(122, second=87) is None and windows(5) is None
+    monkeypatch.setattr(ctypes, "windll", type("W", (), {"kernel32": object()}))
+    assert REAL_PACKAGE_NAME() is None          # a Windows without packages
+    monkeypatch.undo()
+    assert REAL_PACKAGE_NAME() is None or isinstance(REAL_PACKAGE_NAME(), str)

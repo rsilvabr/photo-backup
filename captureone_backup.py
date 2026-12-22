@@ -167,6 +167,70 @@ def _is_admin():
         return False
 
 
+def _package_name():
+    """The full name of the Windows package this process belongs to, or None. A Store
+    app (its Python too) writes new files of %LOCALAPPDATA% to a private store of its
+    package, which Capture One never sees (v0.14.0, PB-2b). An answer Windows does not
+    give is None: _private_copies looks at the disk after the restore."""
+    if os.name != "nt":
+        return None
+    import ctypes
+    try:
+        ask = ctypes.windll.kernel32.GetCurrentPackageFullName
+        length = ctypes.c_uint32(0)
+        if ask(ctypes.byref(length), None) != 122 or not length.value:
+            return None                 # 15700, no package; 122 = "the name has this length"
+        name = ctypes.create_unicode_buffer(length.value)
+        return name.value if ask(ctypes.byref(length), name) == 0 else None
+    except (AttributeError, OSError):
+        return None
+
+
+def _refused_in_a_package(log, script=None):
+    """Whether this process may not write to Capture One's real places: it belongs to a
+    Windows package. Says so; nothing was changed."""
+    package = _package_name()
+    if not package:
+        return False
+    print(f"This program runs inside a Windows package ({package}): Windows would put what it "
+          f"writes to %LOCALAPPDATA% in a private store of that package, where Capture One does "
+          f"not see it. Nothing changed. Start it from a normal terminal, with a Python that is "
+          f"not the Microsoft Store's"
+          + (f", or double-click {script}" if script else "") + ".", file=sys.stderr)
+    log.log(f"Refused: this process belongs to the Windows package {package}")
+    return True
+
+
+def _private_copies():
+    """Capture One folders in the private store of any Windows package of this user
+    (%LOCALAPPDATA%\\Packages\\<package>\\LocalCache\\Local): a restore that ran inside
+    that package, now or earlier, left them there. Only looks."""
+    parent = os.path.join(_local_appdata(), "Packages")
+    try:
+        with os.scandir(sb._io(parent)) as iterator:
+            packages = sorted(entry.name for entry in iterator)
+    except OSError:
+        return []
+    places = [os.path.join(parent, package, "LocalCache", "Local", name) for package in packages
+              for name in (USER_FOLDER_NAME, PREFERENCES_FOLDER_NAME)]
+    return [path for path in places if os.path.isdir(sb._io(path))]
+
+
+def _warn_private_copies(log):
+    """After a write to the real places: whether one of _private_copies is there (exit 1)."""
+    found = _private_copies()
+    if found:
+        log.out("  WARNING: Capture One files are in the private store of a Windows package, "
+                "where Capture One does not see them:")
+        for path in found:
+            log.out(f"    {path}")
+        log.out(f"  A program that runs inside that package wrote them, now or earlier. Look for "
+                f"your styles in {os.path.join(_local_appdata(), USER_FOLDER_NAME)}; if they are "
+                f"not there, run this again from a normal terminal. Move those folders away "
+                f"yourself when you do not need them: nothing here deletes them.")
+    return bool(found)
+
+
 def _captureone_running():
     """True / False, or None when Windows could not say."""
     if os.name != "nt":
@@ -996,6 +1060,9 @@ def run_restore(args, log):
         print(f"--to cannot be inside the backup or contain it: {to} vs {backup}"
               + sb._really(to, backup), file=sys.stderr)
         return 2
+    if not to and not args.dry_run and _refused_in_a_package(
+            log, os.path.join(backup, RESTORE_SCRIPT)):
+        return 2
     if args.force and not _local_appdata():
         print("--force needs %LOCALAPPDATA%: there is nowhere safe to keep the old files.",
               file=sys.stderr)
@@ -1153,7 +1220,8 @@ def run_restore(args, log):
     elif snapshot is not None and snapshot.folder is not None:
         log.out(f"Nothing was replaced or added: {snapshot.folder} records no change "
                 f"(--revert-last would undo nothing)")
-    return 1 if any(result[0] in BAD_RESTORE for result in results) else 0
+    hidden = not to and _warn_private_copies(log)
+    return 1 if hidden or any(result[0] in BAD_RESTORE for result in results) else 0
 
 
 # ---- Revert ---------------------------------------------------------------------------------
@@ -1277,6 +1345,8 @@ def _same_bytes(first, second):
 def run_revert(args, log):
     if not _local_appdata():
         print("%LOCALAPPDATA% is not set.", file=sys.stderr)
+        return 2
+    if not args.dry_run and _refused_in_a_package(log):
         return 2
     folder = _last_snapshot()
     if folder is None:
@@ -1431,7 +1501,8 @@ def run_revert(args, log):
             log.out(f"  {status} {rel}" + (f": {detail}" if detail else ""))
     if snapshot.folder is not None:
         log.out(f"What this replaced is kept in: {snapshot.folder}")
-    return 1 if any(result[0] in BAD_REVERT for result in results) else 0
+    hidden = _warn_private_copies(log)
+    return 1 if hidden or any(result[0] in BAD_REVERT for result in results) else 0
 
 
 # ---- Command line ---------------------------------------------------------------------------

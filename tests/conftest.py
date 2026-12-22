@@ -7,6 +7,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+import captureone_backup  # noqa: E402
 import selective_backup  # noqa: E402
 
 
@@ -41,6 +42,9 @@ def photobackup_log_dir(tmp_path, monkeypatch):
     monkeypatch.setenv("PHOTOBACKUP_C1_LOCALAPPDATA", str(empty))
     monkeypatch.setenv("PHOTOBACKUP_C1_INSTALL", str(empty / "install"))
     monkeypatch.setenv("PHOTOBACKUP_C1_WINDOWS_COLOR", str(empty / "color"))
+    # whatever Python runs the tests (the Microsoft Store's is a Windows package,
+    # where a Capture One restore refuses to run): the tests of that say so
+    monkeypatch.setattr(captureone_backup, "_package_name", lambda: None)
     return log_dir
 
 
