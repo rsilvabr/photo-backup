@@ -752,7 +752,9 @@ from the command line. A future job (e.g. a full mirror) is a new
   CSV, the menu's report and the exit code are about; `args.changed` is the answer (None,
   `replace`, `keep`, internal `odd` = far too many and nobody there), and it never reaches a JXL of
   another profile (`settings_only`). An unattended run never asks; `--changed ask` is the
-  menu's own "a person is there".
+  menu's own "a person is there". A source that is now empty or less than half of the backup's
+  copy (`_far_smaller`) is covered by no stored answer: only by a person who had it on the
+  screen, or `--allow-smaller` (`args.small_ok`; None only in the mirror).
 - **The order of a copy is write → on the disk → final name → catalog.** The
   backup reads ahead on a thread (`_ReadAhead`) and flushes small files in
   batches (`finish_pending` in `_copy_all`), but a file gets its final name

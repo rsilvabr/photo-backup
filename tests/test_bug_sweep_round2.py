@@ -887,7 +887,7 @@ def test_7_backup_runs_the_capture_one_step_and_update_changed(tmp_path, monkeyp
     manifest = tmp_path / "m.csv"
     dest = tmp_path / "out"
     #                                               choice c1   replace copy?
-    answers(monkeypatch, manifest_answers(manifest, dest, "2", "", "y", "y"))
+    answers(monkeypatch, manifest_answers(manifest, dest, "2", "", "update", "y"))
     assert menu.main([]) == 0
     dry, copy = calls["manifest"]
     # N4 of the second sweep: the dry-run that is confirmed carries the choice too

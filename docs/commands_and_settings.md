@@ -59,7 +59,8 @@ selective_backup.py --source PATH [--source PATH ...] --dest PATH [options]
 | `--work-dir PATH` | where the conversions of `--tiff` and `--jpeg` run, jxl-photo's temp files too (default `JXL_WORK_DIR`; empty = the system's temp folder); never inside or above a source or the backup, exit 2 *(v0.14.0-rc5)* |
 | `--expect-backup-id ID` | abort (exit 2) unless the destination holds this backup ID; also applies to `--verify` and `--dry-run` |
 | `--changed ANSWER` | the photos that changed on the source since they were backed up: `replace` = copy them, the old versions go to `versions\`; `keep` = the backup keeps the old versions (exit 0); `ask` = ask, also with `--yes`. Not given: a person is asked; with `--yes` they stay, are named, and the exit code is 1 (*v0.14.1*) |
-| `--allow-mass-change` | replace the changed photos also when they are far too many for a normal day (`CHANGED_ODD_MIN`, `CHANGED_ODD_PERCENT`), without typing their number (*v0.14.1*) |
+| `--allow-mass-change` | replace the changed photos also when they are far too many for a normal day (`CHANGED_ODD_MIN`, `CHANGED_ODD_PERCENT`, `CHANGED_ODD_MANY`), without typing their number (*v0.14.1*) |
+| `--allow-smaller WHAT` | let changed photos through that are now empty or less than half of what the backup holds: a path of the backup (repeatable), `all`, `all*N` (while they are at most N), or `none` = keep the backup's copies, exit 0. Without it no answer covers them in a run without a person (*v0.14.1*) |
 | `--changed-report FILE` | write what the run knows about the changed photos to this file (JSON; the menu reads it). Only a new or an empty file, or an earlier report (*v0.14.1*) |
 | `--check-gb N` | files whose date in the backup is not the one it recorded are read, to tell a new date from a damaged file: at most N GB a run (default `50`); the next runs go on; `0` = no limit, *v0.14.1* |
 | `--space-margin-gb N` | free space kept on the destination, in GB (default `20.0`) |
@@ -112,7 +113,7 @@ default everywhere — the menu reads them from there too.
 | `SYSTEM_SKIP_FOLDERS` | `$RECYCLE.BIN;System Volume Information` | always skipped |
 | `VERIFY_COPY` | `hash` | default `--verify-copy` |
 | `ADOPT_BY_HASH` | `False` | default `--adopt-by-hash`: adopt a backup file that has no row only when its bytes are the source's (both are read) |
-| `CHANGED_ODD_MIN` / `CHANGED_ODD_PERCENT` | `500` / `20` | more changed photos than the first, and more than that share of the files compared: a person types their number, and a run without one leaves them, whatever was answered before (*v0.14.1*) |
+| `CHANGED_ODD_MIN` / `CHANGED_ODD_PERCENT` / `CHANGED_ODD_MANY` | `500` / `20` / `5000` | more changed photos than the first, and more than that share of the files compared or more than the third: a person types their number, and a run without one leaves them, whatever was answered before (*v0.14.1*) |
 | `CHECK_MAX_GB` | `50` | default for `--check-gb` (*v0.14.1*) |
 | `SPACE_MARGIN_GB` | `20.0` | free space kept on the destination |
 | `MTIME_TOLERANCE_S` | `2.0` | mtime tolerance (FAT/exFAT stores 2 s steps) |
@@ -288,8 +289,8 @@ manifest still writes its 83 MB every time.
 
 | Code | Meaning |
 |---|---|
-| 0 | everything fine (also a dry-run without read errors). Changed photos that keep their old version because you said so (`--changed keep`, `never` in the menu) are named, and it is still 0 |
-| 1 | changed photos were not copied and nobody said so (`NOT UP TO DATE`, or `LOOKS WRONG` when they are far too many), or a file's place in the backup could not be asked (`NOT ASKED`), *v0.14.1*; finished with file errors or unreadable folders (a dry-run too; a `--resume` of a plan whose run had unreadable folders too, *v0.14.0-rc10*), the destination stopped taking writes, or verify found a problem |
+| 0 | everything fine (also a dry-run without read errors). Changed photos that keep their old version because you said so (`--changed keep`, `never` in the menu) are named, and it is still 0, unless they are far too many |
+| 1 | changed photos were not copied and nobody said so (`NOT UP TO DATE`; `MORE THAN USUAL` when they are far too many; `NOT REPLACED` when they are now empty or far smaller), or a file's place in the backup could not be asked (`NOT ASKED`), *v0.14.1*; finished with file errors or unreadable folders (a dry-run too; a `--resume` of a plan whose run had unreadable folders too, *v0.14.0-rc10*), the destination stopped taking writes, or verify found a problem |
 | 2 | aborted before copying: usage error (a `--space-margin-gb` or `--max-gb` that is not a number, *v0.13.2*), not enough space, destination not available, a destination that is really inside a source (a junction or a `subst` letter, *v0.13.2*), no confirmation, bad or damaged catalog (a row leading outside the backup too, *v0.13.2*), a plan that would write into `_photo_backup`; 2 also when the Python is older than 3.12 (the message names the Python that ran); a `--resume` that is refused (no saved plan, nothing to resume, a plan that does not match), *v0.14.0-rc10* |
 | 130 | interrupted with Ctrl+C (partial summary; the temp file is removed; a verify keeps what it had checked). Since *v0.14.0-rc5* it says so at once, ends the conversions running instead of waiting for them, writes the catalog and ends with `Stopped (Ctrl+C) ... the disk can be removed` ([safety.md](safety.md)) |
 

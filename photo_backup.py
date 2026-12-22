@@ -442,7 +442,8 @@ def _store_changed_choice(saved, choice, answer_key="changed_answer", old_key="u
 
 
 def ask_changed_choice(current):
-    """What to do from now on when a photo changed. A "yes" is what it was in v0.14.0."""
+    """What to do from now on when a photo changed. A typed "yes" is `always`; the "yes" of
+    v0.14.0 did more (`update`): only that word asks for it, or a preset that has it."""
     say("  When a photo changed on the source since the last backup: ask = show how many and ask "
         "each time;")
     say("  always = replace it, the old copy goes to versions; never = the backup keeps the old "
@@ -456,8 +457,8 @@ def ask_changed_choice(current):
         if answer in ("n", "no", "nao", "não"):
             return "ask"
         if answer in ("y", "yes", "s", "sim"):
-            say(f"  Yes = {_CHANGED_TEXT['update']}.")
-            return "update"
+            say(f"  Yes = {_CHANGED_TEXT['always']}.")
+            return "always"
         say("  Type ask, always or never.", "yellow")
 
 
@@ -490,13 +491,39 @@ def _read_report(path, *keys):
         return None
 
 
+_REPORT_KEYS = ("odd", "bytes", "noun", "days", "lines", "names", "csv", "enter_yes", "room", "small",
+                "small_shown", "small_bytes", "small_open", "small_lines", "small_names")
+
+
+def _smaller_flags(words):
+    """What a person said about the photos that are now empty or far smaller."""
+    return [part for word in words for part in ("--allow-smaller", word)]
+
+
+def _ask_until_understood(count, nbytes, odd, enter_yes, remember, hidden, names, csv_path):
+    prompt = _backend()._changed_prompt(count, nbytes, odd, enter_yes, remember, hidden)
+    while True:
+        answer = _backend()._read_changed_answer(ask(prompt), count, odd, enter_yes, remember, hidden)
+        if answer == "list":
+            for line in names:
+                say(line)
+            say(f"All of them: {csv_path}")
+        elif answer is None:
+            say(f"  Type {count} to replace them, or press Enter to leave them." if odd else
+                "  Answer y, n, list, always or never." if remember else "  Answer y, n or list.",
+                "yellow")
+        else:
+            return answer
+
+
 def _changed_step(choice, report):
     """After the dry-run, before "copy now?": the question about the changed photos, with what
     the dry-run found. Returns (the copy step's options, whether it gets --yes, the choice to
     remember or None). No report: nothing is asked here, the program asks (--changed ask).
     With VERSIONS_KEEP_DAYS = 0 a yes deletes the old copies: the program asks for their
-    number itself, so it gets no --yes. Far too many changed photos are asked about whatever
-    is remembered."""
+    number itself, so it gets no --yes. Far too many changed photos, and photos that are now
+    empty or far smaller, are asked about whatever is remembered; a yes covers of the latter
+    the ones that were on the screen."""
     if report is None:
         flags = [] if choice in ("always", "never") else list(_CHANGED_FLAGS[choice])
         no_days = _keep_days_value("versions_keep_days", "backup", "VERSIONS_KEEP_DAYS") == "0"
@@ -513,30 +540,65 @@ def _changed_step(choice, report):
         return list(_CHANGED_FLAGS[choice]), True, None
     keeps_none = report["days"] == 0
     replace = list(_CHANGED_FLAGS["update" if choice == "update" else "always"])
+    small, shown = report["small"], report["small_shown"]
+    hidden = max(0, small - len(shown))
+    covers = {"all": [f"all*{small}"]}
     if choice != "ask" and not odd:
         for line in report["room"]:
             say(line, "yellow")
-        say(f"{said} {'is' if count == 1 else 'are'} replaced (remembered: always).")
-        return replace, not keeps_none, None
+        others = count - small
+        if others:
+            say(f"{_backend()._num(others)} changed {report['noun'] if others == count else 'photos'} "
+                f"{'is' if others == 1 else 'are'} replaced (remembered: always).")
+        if not report["small_open"]:
+            return replace, not keeps_none, None
+        say()
+        for line in report["small_lines"]:
+            say(line, "yellow" if line.startswith("!!") else None)
+        answer = _ask_until_understood(small, report["small_bytes"], False, False, False, hidden,
+                                       report["small_names"], report["csv"])
+        words = ["none"] if answer == "keep" else covers.get(answer, shown)
+        return replace + _smaller_flags(words), not keeps_none, None
     say()
     for line in report["lines"]:
         say(line, "yellow" if line.startswith("!!") else None)
-    prompt = _backend()._changed_prompt(count, report["bytes"], odd, report["enter_yes"], True)
-    while True:
-        answer = _backend()._read_changed_answer(ask(prompt), count, odd, report["enter_yes"], True)
-        if answer == "list":
-            for line in report["names"]:
-                say(line)
-            say(f"All of them: {report['csv']}")
-        elif answer is None:
-            say(f"  Type {count} to replace them, or press Enter to leave them." if odd
-                else "  Answer y, n, list, always or never.", "yellow")
-        elif answer in ("keep", "never"):
-            return (list(_CHANGED_FLAGS["never"]), True,
-                    "never" if answer == "never" else None)
-        else:
-            return (replace + (["--allow-mass-change"] if odd else []), not keeps_none,
-                    "always" if answer == "always" else None)
+    answer = _ask_until_understood(count, report["bytes"], odd, report["enter_yes"], True, hidden,
+                                   report["names"], report["csv"])
+    if answer in ("keep", "never"):         # --allow-mass-change: this no is a person's, now
+        return (list(_CHANGED_FLAGS["never"]) + (["--allow-mass-change"] if odd else []), True,
+                "never" if answer == "never" else None)
+    if odd:
+        return (replace + ["--allow-mass-change"] + _smaller_flags(covers["all"] if small else []),
+                not keeps_none, None)
+    return (replace + _smaller_flags(covers.get(answer, shown)), not keeps_none,
+            "always" if answer == "always" else None)
+
+
+def _say_remembered(choice):
+    say("  Remembered: from now on changed photos are replaced without a question, also in unattended "
+        "runs. Change it in the settings of a backup ('Changed photos')." if choice == "always" else
+        "  Remembered: from now on changed photos keep their old version without a question, also in "
+        "unattended runs. Change it in the settings of a backup ('Changed photos').")
+
+
+def _note_last_run(preset, report):
+    """What the last run of a preset left without an answer, for the menu's first screen."""
+    if report is not None:
+        preset["last_run"] = {"day": f"{datetime.date.today():%Y-%m-%d}", "noun": report["noun"],
+                              "left": report["undecided"]}
+
+
+def _last_run_lines(config):
+    """One line per preset whose last run left changed photos and nobody has answered yet: an
+    unattended run says it only in its log and its exit code."""
+    lines = []
+    for name, preset in sorted(config["presets"].items()):
+        last = preset.get("last_run") if isinstance(preset, dict) else None
+        if isinstance(last, dict) and type(last.get("left")) is int and last["left"] > 0:
+            lines.append(f"'{name}', last run {last.get('day', '?')}: {_backend()._num(last['left'])} "
+                         f"changed {last.get('noun', 'photos')} wait{'s' if last['left'] == 1 else ''} for "
+                         f"your answer. Run it from [3] Presets.")
+    return lines
 
 
 def _say_end(what, rc, copy_rc, report):
@@ -819,8 +881,7 @@ def backup_flow(config, session=None, preset_name=None, backup_id=None):
     with _report_file() as path:
         rc = run_backend(_with_backup_id(build_argv(session, "dry-run"), backup_id)
                          + _report_option(path))
-        report = _read_report(path, "odd", "bytes", "noun", "days", "lines", "names", "csv",
-                              "enter_yes", "room")
+        report = _read_report(path, *_REPORT_KEYS)
     if rc == 2:
         say(f"Dry-run: {_EXIT_TEXT[2]}.", "red")
         return rc
@@ -837,7 +898,7 @@ def backup_flow(config, session=None, preset_name=None, backup_id=None):
         if preset_name in config["presets"]:        # what runs it unattended from now on
             _store_changed_choice(config["presets"][preset_name], remember)
         save_config(config)
-        say(f"  Remembered: {remember}.")
+        _say_remembered(remember)
     if not yes_no("Step 2/2 - copy now?", True):
         say("Nothing copied.")
         return 0
@@ -845,7 +906,10 @@ def backup_flow(config, session=None, preset_name=None, backup_id=None):
     with _report_file() as path:
         rc = copy_rc = run_backend(_with_backup_id(
             build_argv(session, "copy", changed, yes), backup_id) + _report_option(path))
-        report = _read_report(path, "noun", "problems")
+        report = _read_report(path, "noun", "problems", "undecided")
+    if preset_name in config["presets"]:
+        _note_last_run(config["presets"][preset_name], report)
+        save_config(config)
     if rc in (0, 1):
         rc = max(rc, 1 if captureone_step(session, "copy") else 0)
     _say_end("Backup", rc, copy_rc, report)
@@ -1167,8 +1231,7 @@ def manifest_flow(config):
     with _report_file() as path:
         rc = run_manifest(["--manifest", manifest, "--dest", dest, "--dry-run"]
                           + _CHANGED_FLAGS[choice] + _report_option(path))
-        report = _read_report(path, "odd", "bytes", "noun", "days", "lines", "names", "csv",
-                              "enter_yes", "room")
+        report = _read_report(path, *_REPORT_KEYS)
     if rc == 2:
         say(f"Dry-run: {_EXIT_TEXT[2]}.", "red")
         return rc
@@ -1184,7 +1247,7 @@ def manifest_flow(config):
     if remember:
         _store_changed_choice(config, remember, *keys)
         save_config(config)
-        say(f"  Remembered: {remember}.")
+        _say_remembered(remember)
     if not yes_no("Step 2/2 - copy now?", True):
         say("Nothing copied.")
         return 0
@@ -1610,6 +1673,8 @@ def interactive():
         if config.get("no_convert") == "yes":
             say("  Conversion to JXL is OFF on this computer ([4] Settings to turn it on)",
                 "yellow")
+        for line in _last_run_lines(config):
+            say(f"  {line}", "yellow")
         say("  [1] Back up (dry-run first, then copy)")
         say("  [2] Verify a backup")
         say("  [3] Presets")
@@ -1676,7 +1741,18 @@ def run_preset(name):
         if rc in (0, 1):
             rc = max(rc, 1 if captureone_verify_step(session) else 0)
         return rc
-    rc = run_backend(_with_backup_id(build_argv(session, "copy"), backup_id))
+    with _report_file() as path:
+        rc = run_backend(_with_backup_id(build_argv(session, "copy"), backup_id)
+                         + _report_option(path))
+        report = _read_report(path, "noun", "undecided")
+    if report is not None:
+        # hours may have passed: the settings are read again, so that nothing changed in the
+        # menu meanwhile is written back. Not load_config: it moves a file it cannot read aside
+        with contextlib.suppress(OSError, ValueError, KeyError, TypeError):
+            with open(CONFIG_PATH, encoding="utf-8") as handle:
+                config = json.load(handle)
+            _note_last_run(config["presets"][name], report)
+            save_config(config)
     if rc in (0, 1):
         rc = max(rc, 1 if captureone_step(session, "copy") else 0)
     return rc

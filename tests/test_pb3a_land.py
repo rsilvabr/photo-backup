@@ -317,6 +317,20 @@ def test_l11_ctrl_c_pressed_again_and_again(shoot, monkeypatch):
     assert len(again) == 3 and temps(shoot) == []
 
 
+def test_l11_ctrl_c_that_python_loses_behind_its_own_error(shoot, monkeypatch):
+    """Pressed while the flush pool starts a thread, it came as RuntimeError: a traceback."""
+    class Pool(sb.ThreadPoolExecutor):
+        def map(self, *_args, **_kwargs):
+            try:
+                raise KeyboardInterrupt
+            except KeyboardInterrupt:
+                raise RuntimeError("release unlocked lock")
+    with monkeypatch.context() as patch:
+        patch.setattr(sb, "ThreadPoolExecutor", Pool)
+        assert run(shoot) == 130
+    assert temps(shoot) == [] and run(shoot) == 0
+
+
 # ---- L12 to L14: a hard stop ----------------------------------------------------------------------
 def test_l12_a_hard_stop_after_the_old_copy_left(shoot):
     """The same as before: the next run copies it again, and the old one is in versions."""

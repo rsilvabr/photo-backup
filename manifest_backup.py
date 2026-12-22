@@ -409,6 +409,8 @@ def _backend_args(parsed, rows, dest):
         argv += ["--changed", parsed.changed]
     if getattr(parsed, "allow_mass_change", False):
         argv.append("--allow-mass-change")
+    for word in getattr(parsed, "allow_smaller", None) or ():
+        argv += ["--allow-smaller", word]
     if getattr(parsed, "changed_report", None):
         argv += ["--changed-report", parsed.changed_report]
     if getattr(parsed, "no_convert", False):
@@ -654,9 +656,12 @@ def build_parser():
                              "person is asked; with --yes they stay, are named, and the exit "
                              "code is 1")
     parser.add_argument("--allow-mass-change", action="store_true",
-                        help="replace the changed photos also when they are more than "
-                             "CHANGED_ODD_MIN and more than CHANGED_ODD_PERCENT of the files "
-                             "compared, without typing their number")
+                        help="replace the changed photos also when they are far more than usual, "
+                             "without typing their number")
+    parser.add_argument("--allow-smaller", action="append", default=None, metavar="WHAT",
+                        help="let a changed photo through that is now EMPTY or less than half of "
+                             "what the backup holds: a path of the backup (repeatable), all, all*N, "
+                             "or none = keep the backup's copies, exit 0")
     parser.add_argument("--changed-report", default=None, metavar="FILE",
                         help="write what this run knows about the changed photos to this file "
                              "(JSON; for the menu)")

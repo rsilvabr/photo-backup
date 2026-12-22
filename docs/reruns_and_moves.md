@@ -35,9 +35,16 @@ On every run, each planned file is compared against the destination:
     written there, `NOT ASKED` in the log, exit 1.
 - **`--update-changed`** replaces all that changed too, and more: a JXL of another
   profile is made again, and an older JXL beside a current copy is set aside.
-- **Far too many** changed photos (more than `CHANGED_ODD_MIN` and more than
-  `CHANGED_ODD_PERCENT` % of the files compared): a person types their number, and a run
-  without one leaves them, whatever was answered before (`--allow-mass-change`).
+- **Now EMPTY, or less than half of what the backup holds:** the backup's copy may be the
+  good one. No stored answer and no option above replaces it: a person is asked, and a run
+  without one leaves it, named, exit 1. To let it through: the menu, or `--allow-smaller`
+  (`all`, or its path in the backup); `--allow-smaller none` keeps the backup's copies
+  with exit 0. Not for sidecars. When the backup's copy is damaged too, it is not mended from
+  such a source: `DAMAGED IN BOTH PLACES`, exit 1 until one of the two is good.
+- **Far too many** changed photos (more than `CHANGED_ODD_MIN`, and more than
+  `CHANGED_ODD_PERCENT` % of the files compared or more than `CHANGED_ODD_MANY`): a person
+  types their number, and a run without one leaves them, exit 1, whatever was answered
+  before (`--allow-mass-change`).
 - A change that keeps the size and the date is not seen by any backup run
   ([what to do](verifying.md#an-edit-that-keeps-size-and-date)).
 - **Same bytes, new date.** Capture One rewrites every `.cos` of a folder it

@@ -207,7 +207,7 @@ def test_a09_what_v0140_reads_in_the_new_settings(monkeypatch):
 
 
 @pytest.mark.parametrize("typed, choice", [("", "ask"), ("always", "always"), ("never", "never"),
-                                           ("n", "ask"), ("y", "update")])
+                                           ("n", "ask"), ("y", "always"), ("update", "update")])
 def test_a09_the_settings_question(monkeypatch, typed, choice):
     answering(monkeypatch, "what", typed)
     assert menu.ask_changed_choice("ask") == choice
@@ -256,16 +256,24 @@ def test_a11_unattended_and_far_too_many(changed, monkeypatch, capsys, extra):
     capsys.readouterr()
     assert run(changed, *extra) == 1
     old_kept(changed)
-    assert ("LOOKS WRONG: 1 of 2 photo look changed; none was replaced"
-            in capsys.readouterr().out.replace("photos look", "photo look"))
+    out = capsys.readouterr().out
+    assert "MORE THAN USUAL: 1 of 2 photos changed. None was replaced" in out
+    assert "If you exported or re-encoded them again" in out and "WRONG" not in out
     assert run(changed, *extra, "--allow-mass-change") == (0 if extra else 1)
     if extra:
         replaced(changed)
 
 
-def test_a11_never_stays_never(changed, monkeypatch, capsys):
+def test_a11_never_and_far_too_many(changed, monkeypatch, capsys):
+    """Nothing is replaced, and it is not a 0: a library that a program rewrote is no "as you
+    chose" (changed on purpose after the second opinion). --allow-mass-change: it is."""
     odd_from(monkeypatch)
-    assert run(changed, "--changed", "keep") == 0
+    assert run(changed, "--changed", "keep") == 1
+    old_kept(changed)
+    out = capsys.readouterr().out
+    assert "MORE THAN USUAL: 1 of 2 photos changed." in out and "as you chose" not in out
+    assert "a real run asks" not in out
+    assert run(changed, "--changed", "keep", "--allow-mass-change") == 0
     old_kept(changed)
     assert "as you chose" in capsys.readouterr().out
 
@@ -285,6 +293,20 @@ def test_a11_the_limit(photos, wanted):
     same = [sb.FileStatus(item, "d", sb.ST_UP_TO_DATE) for item in planned * 4]
     facts = sb._changed_facts(statuses + same, args)
     assert not facts.odd and facts.compared == photos * 5           # 20 % is not more than 20 %
+
+
+def test_a11_the_limit_of_a_big_library(monkeypatch):
+    """More than 5,000 are odd whatever their share: 20 % of 400,000 files are 80,000."""
+    args = sb._build_parser().parse_args(["--source", "s", "--dest", "d"])
+
+    def odd(changed, same):
+        planned = [sb.PlannedFile("s", f"{index}.nef", 10, 0, "x") for index in range(changed + same)]
+        return sb._changed_facts([sb.FileStatus(item, "d", sb.ST_CHANGED if index < changed
+                                                else sb.ST_UP_TO_DATE, stored=(10, 5))
+                                  for index, item in enumerate(planned)], args).odd
+    assert not odd(5000, 45000) and odd(5001, 45000)
+    monkeypatch.setattr(sb, "CHANGED_ODD_MANY", 10 ** 9)
+    assert not odd(5001, 45000)
 
 
 # ---- A12 to A16: the command line -----------------------------------------------------------------------
@@ -385,7 +407,7 @@ def test_a16_a_resume_has_the_answer_of_its_plan(changed, monkeypatch, capsys, g
     else:
         old_kept(changed)
         assert {"no at the question": "as you chose", "nothing": "NOT UP TO DATE",
-                "far too many": "LOOKS WRONG"}[given] in said.out
+                "far too many": "MORE THAN USUAL"}[given] in said.out
 
 
 def test_a16_a_plan_with_an_answer_that_is_none(changed):
@@ -480,12 +502,12 @@ def test_a21_an_older_jxl_beside_a_current_copy(bk, monkeypatch, capsys):
         assert row_count(out, WAITS) is None
         assert (bk.dest / rel_of(TIFF + ".jxl")).exists()
     path = write_tiff(bk, TIFF, 2, hours=9)
-    path.write_bytes(b"a third version")
+    path.write_bytes(b"a third version" * 80)
     assert run_tiff(bk, "copy") == 1
     assert (bk.dest / rel_of(TIFF + ".jxl")).exists()
     assert run_tiff(bk, "copy", "--changed", "replace") == 0
     assert not (bk.dest / rel_of(TIFF + ".jxl")).exists()
-    assert (bk.dest / rel_of(TIFF)).read_bytes() == b"a third version"
+    assert (bk.dest / rel_of(TIFF)).read_bytes() == b"a third version" * 80
 
 
 # ---- A22 to A25: what is not counted, and what is ---------------------------------------------------------
@@ -544,14 +566,14 @@ def test_a26_more_changed_between_dry_run_and_copy(by_menu, answer):
     twin = str(by_menu.src / by_menu.rel / TWIN)
     hook = ("real = menu._changed_step\n"
             "def step(choice, report):\n"
-            f"    open({twin!r}, 'wb').write(b'changed meanwhile')\n"
+            f"    open({twin!r}, 'wb').write(b'changed meanwhile' * 200)\n"
             "    return real(choice, report)\n"
             "menu._changed_step = step")
     code, screen = talk(by_menu, (CHOOSE, "1"), (USE, "y"), (REPLACE_IT, answer),
                         (COPY_NOW, "y"), (SAVE, "n"), (CHOOSE, "0"), hook=hook)
     assert code == 0
     if answer == "y":
-        assert "Backup: done." in screen and at(by_menu, TWIN).read_bytes() == b"changed meanwhile"
+        assert "Backup: done." in screen and at(by_menu, TWIN).read_bytes() == b"changed meanwhile" * 200
     else:
         assert "2 changed photos keep their old version" in screen
         old_kept(by_menu)
@@ -561,7 +583,7 @@ def test_a26_a_yes_does_not_cover_what_became_far_too_many(changed, monkeypatch,
     """The copy step of the menu: --yes --changed replace, and more than the limit now."""
     odd_from(monkeypatch)
     assert run(changed, "--changed", "replace") == 1
-    assert "LOOKS WRONG" in capsys.readouterr().out
+    assert "MORE THAN USUAL" in capsys.readouterr().out
     old_kept(changed)
 
 
@@ -623,11 +645,11 @@ def test_a30_a_big_change_that_is_wanted(tmp_path):
     for name in names:
         put(env, name, b"two", 9)
     code, screen = talk(env, argv_=("--run-preset", "night"))
-    assert code == 1 and "LOOKS WRONG: 501 of 501 photos look changed; none was replaced" in screen
+    assert code == 1 and "MORE THAN USUAL: 501 of 501 photos changed." in screen
     code, screen = talk(env, (CHOOSE, "1"), (USE, "y"), ("type 501.", ""), (COPY_NOW, "y"),
                         (SAVE, "n"), (CHOOSE, "0"))
-    assert "501 of 501 photos look changed (100 %)" in screen
-    assert "501 have the same size" in screen and "Nearly all are 9 h 0 min later." in screen
+    assert "501 of 501 photos changed (100 %)" in screen
+    assert "All have the same size" in screen and "Nearly all are 9 h 0 min later." in screen
     assert "Backup: done, but 501 changed photos keep their old version." in screen
     assert at(env, names[0]).read_bytes() == b"one"
     code, screen = talk(env, (CHOOSE, "1"), (USE, "y"), ("type 501.", "yes"), ("type 501.", "501"),

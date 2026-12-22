@@ -371,7 +371,7 @@ def test_n25_a_file_copied_again_is_not_verified_yet(tmp_path):
     assert sb.main(argv_for(source, dest, tmp_path, *COPY_ALL, "--yes")) == 0
     assert sb.main(argv_for(source, dest, tmp_path, *COPY_ALL, "--verify", "full")) == 0
     assert all(row.verified_at for row in catalog_rows(dest).values())
-    (source / "trip" / "F01.NEF").write_bytes(b"edited after the verify")
+    (source / "trip" / "F01.NEF").write_bytes(b"edited after the verify" * 100)
     assert sb.main(argv_for(source, dest, tmp_path, *COPY_ALL, "--yes", "--update-changed")) == 0
     rows = catalog_rows(dest)
     assert rows["G/2024/trip/F01.NEF"].verified_at is None

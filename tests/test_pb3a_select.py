@@ -58,7 +58,15 @@ S_ROWS = {      # name: (the JXL of the photo, does its TIFF come along, how man
     "S6 empty": ([b""], True, 1),
     "S6 not a JXL": ([b"\xff\xd8\xff a JPEG with a wrong name"], True, 1),
     "S6 empty beside a master": ([b"", MASTER], False, 1),
+    "S6 the signature alone": ([SIGNATURE], True, 1),
+    "S6 a signature and an ftyp": ([SIGNATURE + box(b"ftyp", b"jxl \0\0\0\0jxl ")], True, 1),
+    "S6 no picture, with a master's XMP": ([SIGNATURE + box(b"xml ", xmp(SRC))], True, 1),
     "S7 cut": ([MASTER[:-100]], True, 1),
+    "S7 cut between two parts of the picture": (
+        [SIGNATURE + box(b"jxlp", b"\0\0\0\0" + b"p" * 90)], True, 1),
+    "S1 a picture in parts": (
+        [SIGNATURE + box(b"xml ", xmp(SRC)) + box(b"jxlp", b"\0\0\0\0" + b"p" * 90)
+         + box(b"jxlp", b"\x80\0\0\1" + b"p" * 90)], False, 0),
     "S7 cut in a box's head": ([MASTER + b"\x00\x00"], True, 1),
     "S7 a cut master and its small copy": ([MASTER[:-100], SMALL], True, 1),
     "S8 compressed before the picture": ([jxl(before=[COMPRESSED])], True, 0),
