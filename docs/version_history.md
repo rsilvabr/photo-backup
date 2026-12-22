@@ -78,7 +78,7 @@ than the one that made a TIFF's JXL. A backup made with v0.13.2 is used as it is
   `%LOCALAPPDATA%` Capture One never sees, and names what such a program left
   in its private store ([captureone.md](captureone.md)).
 - **Easier to follow**: the summary in tables, a time on every log line, both
-  paces with their ETA, `TIMING` lines; Python 3.12 or newer.
+  paces with their ETA, `TIMING` lines.
 
 **A backup made with a test version.** rc9 and rc10 kept a layered TIFF as a
 flattened JXL: one run with `--reconvert-older` makes it a TIFF again.
