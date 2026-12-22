@@ -1033,8 +1033,8 @@ def test_g8_nothing_is_read_when_the_group_is_known_to_be_broken(bk, monkeypatch
 
 @pytest.mark.parametrize("where", ["stat", "read"])
 def test_g9_a_jxl_that_cannot_be_asked_is_not_broken(bk, monkeypatch, where):
-    """Access denied, a share that does not answer: left as it is and said (a date
-    that differs and a file that cannot be read: the same as before). Never made again."""
+    """Access denied, a share that does not answer: left as it is and said; so is
+    one with another date that cannot be read. Never made again."""
     write(bk, PHOTO, 1)
     assert run(bk, "jxl") == 0
     target = PHOTO + ".jxl"
@@ -1064,11 +1064,11 @@ def test_g9_a_jxl_that_cannot_be_asked_is_not_broken(bk, monkeypatch, where):
                     raise PermissionError(13, "in use (test)")
                 return real_sha(path, *args, **kwargs)
             patch.setattr(sb, "_sha256_file", locked)
-        # v0.14.1: a place that gives no answer is said (exit 1), and is not "changed"
-        assert run(bk, "jxl") == (1 if where == "stat" else 0)
+        # v0.14.1: one that gives no answer is said (exit 1), and is not "changed"
+        assert run(bk, "jxl") == 1
         log = latest_log(bk.logs)
         assert "DAMAGED" not in log and "SKIP CHANGED" not in log
-        assert ("NOT ASKED" in log) == (where == "stat")
+        assert "NOT ASKED" in log
     assert len(calls_of(bk, PHOTO)) == before
     assert set(snapshot(bk.dest / "2019")) == set(tree)
     mended(bk, PHOTO, 1, converted_again=0)

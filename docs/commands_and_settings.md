@@ -58,6 +58,7 @@ selective_backup.py --source PATH [--source PATH ...] --dest PATH [options]
 | `--no-convert` | the conversion off for this run (a slow computer, a trip): a TIFF or JPEG that `--tiff`/`--jpeg` would convert is copied as it is, not a failure; the JXL already in the backup stay unless their file changed; no jxl-photo needed *(v0.14.0-rc5; [the conversion off](tiff_to_jxl.md#the-conversion-off-a-trip-with-a-slow-computer))* |
 | `--work-dir PATH` | where the conversions of `--tiff` and `--jpeg` run, jxl-photo's temp files too (default `JXL_WORK_DIR`; empty = the system's temp folder); never inside or above a source or the backup, exit 2 *(v0.14.0-rc5)* |
 | `--expect-backup-id ID` | abort (exit 2) unless the destination holds this backup ID; also applies to `--verify` and `--dry-run` |
+| `--check-gb N` | files whose date in the backup is not the one it recorded are read, to tell a new date from a damaged file: at most N GB a run (default `50`); the next runs go on; `0` = no limit, *v0.14.1* |
 | `--space-margin-gb N` | free space kept on the destination, in GB (default `20.0`) |
 | `--versions-keep-days N\|never` | days a run folder of `versions\` is kept, then deleted by the first real run on or after that day; `0` = not kept (deleted at once, the number of files is typed; `--yes` stops); `never` = only when space is short (default `VERSIONS_KEEP_DAYS`; [what the backup sets aside](reruns_and_moves.md#what-the-backup-sets-aside-and-for-how-long)) |
 | `--originals-keep-days N\|never` | the same for `originals\`, the TIFF copies a JXL replaced (default `ORIGINALS_KEEP_DAYS`) |
@@ -107,6 +108,7 @@ default everywhere — the menu reads them from there too.
 | `SYSTEM_SKIP_FOLDERS` | `$RECYCLE.BIN;System Volume Information` | always skipped |
 | `VERIFY_COPY` | `hash` | default `--verify-copy` |
 | `ADOPT_BY_HASH` | `False` | default `--adopt-by-hash`: adopt a backup file that has no row only when its bytes are the source's (both are read) |
+| `CHECK_MAX_GB` | `50` | default for `--check-gb` (*v0.14.1*) |
 | `SPACE_MARGIN_GB` | `20.0` | free space kept on the destination |
 | `MTIME_TOLERANCE_S` | `2.0` | mtime tolerance (FAT/exFAT stores 2 s steps) |
 | `COPY_CHUNK_MB` | `8` | read/write block size, at most: a smaller file is read with a block of its own size *(v0.13.1; 2.5 ms less per small file)* |

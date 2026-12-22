@@ -398,6 +398,7 @@ def _backend_args(parsed, rows, dest):
              "--export-formats", parsed.export_formats,
              "--verify-copy", parsed.verify_copy,
              "--space-margin-gb", str(parsed.space_margin_gb),
+             "--check-gb", str(getattr(parsed, "check_gb", sb.CHECK_MAX_GB)),
              "--versions-keep-days", sb._keep_days_text(
                  getattr(parsed, "versions_keep_days", sb.VERSIONS_KEEP_DAYS)),
              "--originals-keep-days", sb._keep_days_text(
@@ -649,6 +650,9 @@ def build_parser():
     parser.add_argument("--space-margin-gb", type=float, default=sb.SPACE_MARGIN_GB,
                         metavar="N",
                         help="free space kept on the destination (default: %(default)s)")
+    parser.add_argument("--check-gb", type=float, default=sb.CHECK_MAX_GB, metavar="N",
+                        help="read at most N GB a run of the files whose date in the backup is "
+                             "not the one it recorded; 0 = no limit (default: CHECK_MAX_GB)")
     parser.add_argument("--export-formats", default=sb.EXPORT_FORMATS, metavar="SPEC",
                         help="all, a>b>c fallback, or a+b multiple (default: %(default)s)")
     parser.add_argument("--versions-keep-days", type=sb._keep_days_arg,

@@ -294,6 +294,7 @@ def _plain_backend_args(args, extra):
              "--export-formats", args.export_formats,
              "--verify-copy", args.verify_copy,
              "--space-margin-gb", str(args.space_margin_gb),
+             "--check-gb", str(args.check_gb),
              "--update-changed"]
     if args.base:
         argv += ["--base", args.base]
@@ -842,6 +843,14 @@ class MirrorJob:
         for status in statuses:
             if status.status != sb.ST_CHANGED or status.held:
                 continue                # a held file is left as it is (review 261126, S5)
+            if status.broken and not status.planned.convert:
+                # damaged in the backup: mended, not changed on the source (never the limit)
+                state, size, _mtime_ns = _dest_stat(status.dst,
+                                                    listings.get(os.path.dirname(status.dst)))
+                self.items.append(_Item("versions", "broken", None, status.planned.rel, size or 0,
+                                        status.planned.src,
+                                        "damaged in the backup: the damaged file goes to versions\\"))
+                continue
             if status.planned.convert and not status.old_outputs and status.replaces:
                 # a copy as it is whose source changed (v0.14.0-rc6 review, S3): no JXL
                 # is there yet; its old copy is the "retire" item below
@@ -866,7 +875,7 @@ class MirrorJob:
             # a JXL group the manifest no longer wants: it leaves once the plain
             # copy is in place (the mirror always replaces what changed), like
             # a copy its JXL replaces
-            for rel in status.undoes:
+            for rel in (() if status.held else status.undoes):  # held: nothing of it leaves
                 row = self.rows_by_key.get(rel.casefold())
                 folder = os.path.dirname(os.path.join(dest, rel))
                 found = sb._listed_or_stat(os.path.join(dest, rel), listings.get(folder))
@@ -920,7 +929,7 @@ class MirrorJob:
             self.items.append(_Item("trash_foreign", "not_a_run", None, os.path.relpath(path, dest),
                                     0, "", "not made by the mirror: never touched"))
         for status in statuses:
-            if status.planned.convert and status.replaces:
+            if status.planned.convert and status.replaces and not status.held:
                 row = self.rows_by_key.get(status.replaces.casefold())
                 found = sb._listed_or_stat(os.path.join(dest, status.replaces),
                                            listings.get(os.path.dirname(status.dst)))
@@ -2038,6 +2047,9 @@ def build_parser():
                         help="verification of each copy (default: %(default)s)")
     parser.add_argument("--space-margin-gb", type=float, default=sb.SPACE_MARGIN_GB, metavar="N",
                         help="free space kept on the destination (default: %(default)s)")
+    parser.add_argument("--check-gb", type=float, default=sb.CHECK_MAX_GB, metavar="N",
+                        help="read at most N GB a run of the files whose date in the backup is "
+                             "not the one it recorded; 0 = no limit (default: CHECK_MAX_GB)")
     parser.add_argument("--jxlphoto", default=sb.JXLPHOTO, metavar="PATH",
                         help="jxl-photo's jxl_photo.py or jxl-photo.exe, for TIFFs kept as JXL "
                              "(a manifest's Tiff column, or --tiff; default: JXLPHOTO)")
