@@ -174,10 +174,10 @@ A failure counts only with proof that it is the file's, not the computer's:
   a JPEG, a TIFF for a TIFF): jxl-photo, cjxl and djxl work there. A run where
   every conversion fails (cjxl gone from PATH, the work disk full) counts
   nothing; the log says `NOT COUNTED: N JPEG conversions failed and none worked`.
-  So a file that never converts, when nothing else of its kind is left to convert,
-  is tried again by every run, and every run ends with 1 (the file is in the
-  backup, as it is). Most Motion Photos (more than about 4 MB of video) and 4:1:1
-  JPEGs are such files;
+  When only files that never convert are left, a small sample of the kind is converted
+  as the proof *(v0.14.1)*: after two runs the file stays the copy it is, and the run
+  ends with 0. Most Motion Photos (more than about 4 MB of video) and 4:1:1 JPEGs are
+  such files;
 - never a failure that says nothing of the file: a source that cannot be read
   or that changed while it was converted, a converter that could not be
   started, Ctrl+C, a work folder that cannot be made, a JXL that could not be

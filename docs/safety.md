@@ -177,7 +177,8 @@ added the newer parts. The restore has its own guarantees
   in the work folder's path is refused before anything is read, exit 2: jxl-photo
   cannot keep its temp files there (JP-22); so is a work folder so deep that
   jxl-photo's temp folders would be 240 characters or more (Windows hangs a
-  program whose temp folder has 261 or more when it starts another one).
+  program whose temp folder has 261 or more when it starts another one). With such a
+  `TMP` the menu and the Capture One backup end at once, with words *(v0.14.1)*.
 - **Ctrl+C stops at a safe point, in seconds, and says so** *(v0.14.0-rc5)*:
   at once `Ctrl+C: stopping at a safe point...`; the conversions running are
   ended (with what jxl-photo started), never waited for — their result would be

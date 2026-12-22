@@ -726,6 +726,11 @@ def _build_parser():
     return parser
 
 
+def _files_below(folder):
+    """How many files a folder of the backup holds, links not followed; 0 without it."""
+    return sum(len(files) for _root, _dirs, files in os.walk(sb._io(folder)))
+
+
 def main(argv=None):
     try:
         return _main(argv)
@@ -1401,6 +1406,11 @@ def _main(argv):
             f"{status} {sb._num(count)}" for status, count in sorted(result_counts.items())))
         for pattern in unmatched:
             log.out(f"--only {pattern}: matches nothing in the catalog (not restored)")
+        set_aside = _files_below(os.path.join(backup, sb.CATALOG_FOLDER, sb.ORPHANS_FOLDER))
+        if set_aside:                   # exit 0 said nothing of them (v0.14.1)
+            log.out(f"Not restored: {sb._num(set_aside)} file{'' if set_aside == 1 else 's'} whose source "
+                    f"was gone, set aside by --move-orphans in "
+                    f"{os.path.join(backup, sb.CATALOG_FOLDER, sb.ORPHANS_FOLDER)}")
         if unrecorded.bad:              # said again: it is what is left to do
             for line in unrecorded.lines():
                 log.out(line)

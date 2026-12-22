@@ -1796,6 +1796,10 @@ def main(argv=None):
         _backend()._start_output()
     except Exception:
         pass
+    problem = _backend()._temp_problem()        # every step is a process of its own
+    if problem:
+        print(f"Nothing was started: {problem}.", file=sys.stderr)
+        return 2
     if args.list_presets:
         presets = load_config()["presets"]
         for name in sorted(presets):

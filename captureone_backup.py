@@ -617,6 +617,16 @@ def run_backup(args, log, stamp):
             log.out(f"Could not read {path}: {message}")
         _link_lines(plan, log)
         return 1 if plan.errors else 0
+    # a style folder that is a junction to the real one said "up to date" for ever, and no
+    # style was in the backup (v0.14.1; as the main backup). Not a --dest reached through one
+    link = sb._first_dest_link(backup, [item.rel for item in plan.files])
+    if link is not None:
+        message = (f"The Capture One backup holds a link or junction: {link} (it leads to "
+                   f"{sb._real(link)}). It is never written through one. Take it out of the backup, then "
+                   f"run again. Nothing was copied.")
+        print(message, file=sys.stderr)
+        log.log(f"ERROR {message}")
+        return 2
     # one listing per folder of the backup, the same answers (O5, 261112 sweep)
     statuses = sb._file_statuses(plan.files, backup)
     new = [s for s in statuses if s.status == sb.ST_NEW]
@@ -1587,6 +1597,10 @@ def _main(argv):
         if value is not None and not value.strip():
             print(f"{flag} needs a folder: it was given empty", file=sys.stderr)
             return 2
+    problem = sb._temp_problem()        # it asks Windows' own programs
+    if problem:
+        print(f"Nothing was started: {problem}.", file=sys.stderr)
+        return 2
     if (args.also or args.to is not None) and args.restore_from is None:
         print("--also and --to only apply to --restore-from", file=sys.stderr)
         return 2

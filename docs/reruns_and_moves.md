@@ -339,6 +339,11 @@ source path a file had when it was copied: if the source moves to another
 letter or folder, what is deleted there later shows as `other_source` and is
 never moved by `--move-orphans`.
 
+More than 20 % of the backup's files (and at least 5) are another disk at the letter more
+often than a clean-up: `--move-orphans` then asks you to type their number, and with
+`--yes` moves none, exit 1 (`ORPHANS_MAX_PERCENT`, *v0.14.1*). The restore says how many
+files are in `orphans\`.
+
 Orphans are only reported by default. `--move-orphans` (real copies only)
 moves the `source_missing` ones to
 `<dest>\_photo_backup\orphans\<YYMMDD_HHMMSS>\<rel>`, removes their catalog

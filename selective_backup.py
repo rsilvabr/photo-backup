@@ -161,6 +161,9 @@ AUTO_UPDATE_EXTENSIONS = (".xmp", ".dop", ".pp3", ".cos", ".comask", ".nksc")  #
 DETECT_MOVES = True                 # default: a NEW file that is a moved/renamed catalogued file is moved inside the backup (--no-detect-moves)
 ORPHANS_FOLDER = "orphans"          # under CATALOG_FOLDER: where --move-orphans puts backup files whose source is gone
 BACKUP_ID_FILE = "volume.json"      # under CATALOG_FOLDER: the identity of this backup (F2)
+ORPHANS_MAX_PERCENT = 20            # --move-orphans: more than this % of the catalogued files, and at least
+ORPHANS_MAX_MIN = 5                 # ORPHANS_MAX_MIN, is another disk at the letter more often than a clean-up: a
+                                    # person types the number, --yes moves nothing (exit 1); 0 % = no limit
 RESUME_FILE = "resume_plan.jsonl.gz"  # under CATALOG_FOLDER: the plan of the last real backup that left work,
                                     # for --resume (one file of ours, rewritten by each such run, bound to the
                                     # catalog; never under a source: the backup never is)
@@ -6640,6 +6643,11 @@ def _find_orphans(rows, statuses, prefixes, used_keys, sources=None, states=None
     return orphans
 
 
+def _too_many_orphans(gone, rows):
+    return (ORPHANS_MAX_PERCENT > 0 and gone >= max(ORPHANS_MAX_MIN, 1)
+            and gone * 100 > ORPHANS_MAX_PERCENT * max(rows, 1))
+
+
 def _move_orphans(dest, stamp, orphans, catalog, log, info=None):
     """Move source_missing orphans into CATALOG_FOLDER/ORPHANS_FOLDER/<stamp>;
     never a not_selected one. A row whose file is not there goes only with proof that it
@@ -6825,6 +6833,19 @@ def _version_key(text):
     return numbers + (0, _TEST_KINDS[suffix.group(1).casefold()], int(suffix.group(2)))
 
 
+def _temp_problem():
+    """Why this process may not start another one, or None: with a TMP of 261 characters or
+    more (TEMP counts when there is no TMP) Windows leaves the new process suspended for
+    ever, without a word (260 passes; measured on build 26300)."""
+    name = next((name for name in ("TMP", "TEMP") if os.environ.get(name)), None)
+    length = len(os.environ[name]) if name else 0
+    if os.name != "nt" or length <= 260:
+        return None
+    return (f"the {name} variable has {length} characters, and Windows hangs every program that is "
+            f"started with more than 260. Set {name} to a shorter folder (in this window: set "
+            f"{name}=C:\\Temp), then run again")
+
+
 def _jxlphoto_problem(path, minimum=None):
     """Why `path` cannot run jxl-photo, or None: also a jxl-photo that does not
     say its version, or one older than `minimum` (JXLPHOTO_MIN_VERSION; the
@@ -6837,11 +6858,16 @@ def _jxlphoto_problem(path, minimum=None):
         return f"JXLPHOTO must be jxl-photo's jxl_photo.py or jxl-photo.exe, not {path}"
     if not os.path.isfile(_io(path)):
         return f"jxl-photo not found: {path}"
+    problem = _temp_problem()
+    if problem:
+        return problem
     version = _jxlphoto_version(path)
     key = _version_key(version)
     if key is None:
+        said = _JXLPHOTO_SAID.get(path)
         return (f"{path} did not say its version (`encode --version`, JP-1 of "
-                f"docs/jxlphoto_contract.md): is it jxl-photo {minimum} or newer?")
+                f"docs/jxlphoto_contract.md): "
+                + (f"it said: {said}" if said else f"is it jxl-photo {minimum} or newer?"))
     if key < _version_key(minimum):
         return (f"{version} is older than {minimum}, the first that keeps "
                 f"photo-backup's contract (docs/jxlphoto_contract.md): update jxl-photo")
@@ -7342,6 +7368,7 @@ def _run_jxlphoto(path, arguments, timeout_s, log_dir=None, temp_dir=None):
 
 
 _JXLPHOTO_VERSIONS = {}
+_JXLPHOTO_SAID = {}         # {path: the last line it printed instead of its version}: a missing Python package
 
 
 def _jxlphoto_version(path):
@@ -7352,8 +7379,10 @@ def _jxlphoto_version(path):
         try:
             run = _run_jxlphoto(path, ["encode", "--version"], 120)
             text = (run.stdout or run.stderr or "").strip().splitlines()
+            _JXLPHOTO_SAID[path] = _tail(run.stderr or run.stdout, 1)[:300]
             text = text[0].strip() if text else ""
-        except (OSError, subprocess.SubprocessError):
+        except (OSError, subprocess.SubprocessError) as exc:
+            _JXLPHOTO_SAID[path] = str(exc)[:300]
             text = ""
         match = re.search(r"(\d+\.\d+\.\d+\S*)", text)
         _JXLPHOTO_VERSIONS[path] = f"jxl-photo {match.group(1)}" if match else "jxl-photo ?"
@@ -8867,20 +8896,71 @@ def _jxl_copy_needed(work_root, dest):
         return not _same_drive(work_root, dest)
 
 
-def _record_not_converted(failures, info, catalog, log, tool):
+_SAMPLE_JPEG = (
+    "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDABALDA4MChAODQ4SERATGCgaGBYWGDEjJR0oOjM9PDkzODdASFxOQERXRTc4UG1RV19i"
+    "Z2hnPk1xeXBkeFxlZ2P/wAALCAAIAAgBAREA/8QAFAABAAAAAAAAAAAAAAAAAAAABP/EABgQAAIDAAAAAAAAAAAAAAAAAAAEBiEy"
+    "/9oACAEBAAA/ABx5DNH/2Q==")
+
+
+def _sample_file(folder, kind):
+    """A small sound JPEG or TIFF for _works_here."""
+    if kind == "jpeg":
+        import base64
+        data, name = base64.b64decode(_SAMPLE_JPEG), "sample.jpg"
+    else:                               # 8 x 8, RGB, 16 bits, no compression
+        pixels = b"".join(struct.pack("<3H", x * 8000, y * 8000, 30000) for y in range(8) for x in range(8))
+        tags = [(256, 3, 1, 8), (257, 3, 1, 8), (258, 3, 3, 134), (259, 3, 1, 1), (262, 3, 1, 2),
+                (273, 4, 1, 140), (277, 3, 1, 3), (278, 3, 1, 8), (279, 4, 1, len(pixels)), (284, 3, 1, 1)]
+        data = (b"II*\0" + struct.pack("<IH", 8, len(tags))
+                + b"".join(struct.pack("<HHII", *tag) for tag in tags) + struct.pack("<I", 0)
+                + struct.pack("<3H", 16, 16, 16) + pixels)
+        name = "sample.tif"
+    path = os.path.join(folder, name)
+    with open(_io(path), "wb") as handle:
+        handle.write(data)
+    return path
+
+
+def _works_here(kind, convert, jxlphoto):
+    """Whether jxl-photo, cjxl and djxl convert a small sound file of this kind here and now
+    (v0.14.1): then a run in which only files failed, every time the same, says something
+    about those files. Its own folder in the work folder, removed."""
+    folder = None
+    try:
+        os.makedirs(_io(_work_parent()), exist_ok=True)
+        folder = tempfile.mkdtemp(prefix="sample_", dir=_work_parent())
+        path = _sample_file(folder, kind)
+        info = os.stat(_io(path))
+        planned = PlannedFile(path, os.path.basename(path) + ".jxl", info.st_size, info.st_mtime_ns,
+                              "sample", convert=convert)
+        conversion = _convert_one(FileStatus(planned, path + ".jxl", ST_NEW), folder,
+                                  f"{datetime.now():%y%m%d_%H%M%S}", 0, jxlphoto, flush=False)
+        return bool(conversion.files) or bool(conversion.left_out)
+    except (_ConvertFailed, OSError, ValueError):
+        return False
+    finally:
+        if folder is not None:
+            shutil.rmtree(_io(folder), ignore_errors=True)
+
+
+def _record_not_converted(failures, info, catalog, log, tool, jxlphoto=None):
     """The failures of this run that may say something about their file
     (`failures`: [(status, why)]), towards CONVERT_GIVE_UP_AFTER -- only for a
     kind (JPEG, TIFF) of which this run converted at least one: proof that
     jxl-photo, cjxl and djxl work here, so the failure is the file's. Two runs
     with a broken tool (cjxl gone, the work disk full) gave up every file
-    (v0.14.0-rc6 review, M2)."""
+    (v0.14.0-rc6 review, M2). When none worked because only such files are left, a small
+    sample of the kind is converted as the proof (v0.14.1): else a Motion Photo is tried,
+    and ends the run with 1, for ever."""
     for kind in ("jpeg", "tiff"):
         these = [(status, why) for status, why in failures
                  if (status.planned.convert == JPEG_CONVERT) == (kind == "jpeg")]
         if not these:
             continue
         # a TIFF kept as it is by JP-25 was converted too: jxl-photo works here (rc11)
-        if not info.get(kind) and not (kind == "tiff" and info.get("kept_as_tiff")):
+        if (not info.get(kind) and not (kind == "tiff" and info.get("kept_as_tiff"))
+                and not (jxlphoto and CONVERT_GIVE_UP_AFTER > 0 and not _STOPPING.is_set()
+                         and _works_here(kind, these[0][0].planned.convert, jxlphoto))):
             log.log(f"NOT COUNTED: {_num(len(these))} {kind.upper()} conversions failed and none "
                     f"worked in this run, so they are not counted towards CONVERT_GIVE_UP_AFTER")
             continue
@@ -9225,7 +9305,7 @@ def _convert_all(args, statuses, dest, stamp, catalog, log, keep_old_file=None, 
         if servers is not None:         # open logs and ExifTools hold files in the work folder
             servers.close()
         with _ctrl_c_after():
-            _record_not_converted(failures, info, catalog, log, tool)
+            _record_not_converted(failures, info, catalog, log, tool, jxlphoto)
             catalog.commit()
         if work_root is not None:
             _remove_work_root(work_root)
@@ -9721,7 +9801,7 @@ _RESUME_FREE_SETTINGS = frozenset({
     "PROGRESS_EVERY_S", "PROGRESS_RECENT_S", "VERIFY_COPY", "VERIFY_MAX_GB", "VERIFY_PARALLEL",
     "VERIFY_COMMIT_S", "VERIFY_QUICK_USES_PLAN", "SUMMARY_FOLDER_LINES", "SUMMARY_INSIDE_NAMES",
     "JXLPHOTO", "JXLPHOTO_RESTORE_MIN_VERSION", "JXL_WORKERS", "JXL_TIFF_WORKERS", "DJXL",
-    "CHECK_MAX_GB", "CHECK_DRY_RUN_GB", "CHANGED_ODD_MIN", "CHANGED_ODD_PERCENT",
+    "ORPHANS_MAX_PERCENT", "ORPHANS_MAX_MIN", "CHECK_MAX_GB", "CHECK_DRY_RUN_GB", "CHANGED_ODD_MIN", "CHANGED_ODD_PERCENT",
     "CHANGED_ODD_MANY", "JXL_TIMEOUT_MIN", "JXLPHOTO_SERVE", "JXL_WORK_DIR", "JXL_WORK_FOLDER",
     "KEEP_TOOLS_IN_BACKUP", "KEEP_TOOLS_EXTRA", "LOG_DIR", "PLAN_CSV_UP_TO_DATE",
     "VERIFY_CSV_OK", "CONVERT_COMMIT_S", "RESUME_MAX_DAYS", "SAVE_RESUME_PLAN"})
@@ -11173,6 +11253,20 @@ def _run_backup(args, log, stamp, plan_fn=None, mirror=None, plan_extra=None):
             print("Aborted.")
             log.log("Aborted: deleting at once was not confirmed")
             return 2
+    may_move = "as ever"                # --move-orphans: "typed", "refused", "nobody" when too many
+    if args.move_orphans and _too_many_orphans(len(gone), len(rows)):
+        share = (f"{_num(len(gone))} of the {_num(len(rows))} files of the backup have no source any more "
+                 f"(--move-orphans)")
+        may_move = "nobody"
+        if args.yes:
+            log.out(f"--move-orphans: {share}: too many to move without a person who types their "
+                    f"number (ORPHANS_MAX_PERCENT). None is moved; the copy goes on. Is it the right "
+                    f"disk?")
+        elif _typed_confirmation(["", f"!! {share}.", " Is it the right disk, with everything on it? They would "
+                                  f"leave the backup's folders for {ORPHANS_FOLDER}\\."], len(gone), log):
+            may_move = "typed"
+        else:
+            may_move = "refused"
     if not args.yes:
         try:
             answer = input("Proceed? [y/N, Enter = no] " if mirror is None
@@ -11206,6 +11300,7 @@ def _run_backup(args, log, stamp, plan_fn=None, mirror=None, plan_extra=None):
     done = done_bytes = error_count = 0
     moved = moved_bytes = move_errors = 0
     interrupted = False
+    too_many_orphans = False            # --move-orphans moved nothing: exit 1 (v0.14.1)
     plan_id = None                      # the plan this run saved for --resume (rc10)
     plan_finished = False               # ... and whether this run used one up
     stop_info = {}
@@ -11516,10 +11611,18 @@ def _run_backup(args, log, stamp, plan_fn=None, mirror=None, plan_extra=None):
                     f"backup's copy is not what was recorded. Look for a good one (versions\\, another "
                     f"backup): " + "; ".join(_own_rel(status.planned) for status in both_bad[:3])
                     + (f"; and {_num(len(both_bad) - 3)} more" if len(both_bad) > 3 else ""))
+        now_gone = sum(1 for reason, _row in orphans if reason == "source_missing")
         if args.move_orphans and stop_info:
             log.out("--move-orphans: nothing moved: the destination no longer takes writes")
         elif args.move_orphans and planned.errors:
             log.out(f"--move-orphans: {orphans_blocked}")
+        elif args.move_orphans and may_move == "refused":
+            log.out("--move-orphans: nothing moved: their number was not typed")
+        elif args.move_orphans and _too_many_orphans(now_gone, len(rows)) and (
+                may_move != "typed" or now_gone > len(gone)):
+            too_many_orphans = True
+            log.out(f"--move-orphans: NOTHING MOVED: {_num(now_gone)} of the {_num(len(rows))} files of the "
+                    f"backup have no source any more; run it with a person there")
         elif args.move_orphans:
             orphan_info = {}
             try:
@@ -11560,7 +11663,8 @@ def _run_backup(args, log, stamp, plan_fn=None, mirror=None, plan_extra=None):
     problems = bool(error_count or move_errors or adopt_errors or planned.errors or stop_info
                     or mirror_problems or convert_info.get("failed")
                     or convert_info.get("errors") or purge_problems or unasked
-                    or any(status.both_bad for status in left_changed) or quiet.failed)
+                    or any(status.both_bad for status in left_changed) or quiet.failed
+                    or too_many_orphans)
     undecided = len(_undecided(left_changed, args))
     if mirror is not None:              # unattended: they wait for a person (held)
         undecided = sum(1 for status in statuses if status.quiet and status.held)

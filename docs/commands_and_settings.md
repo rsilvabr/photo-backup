@@ -135,6 +135,7 @@ default everywhere — the menu reads them from there too.
 | `AUTO_UPDATE` | `True` | changed edit settings/sidecars are updated without `--update-changed` (`--no-auto-update` turns it off) |
 | `AUTO_UPDATE_EXTENSIONS` | `.xmp`, `.dop`, `.pp3`, `.cos`, `.comask`, `.nksc` | extensions treated that way |
 | `DETECT_MOVES` | `True` | detect moved/renamed catalogued files and move their backup copy (`--no-detect-moves`) |
+| `ORPHANS_MAX_PERCENT` / `ORPHANS_MAX_MIN` | `20` / `5` | `--move-orphans`: more than this % of the backup's files, and at least that many: a person types the number, `--yes` moves nothing (exit 1); `0` % = no limit (*v0.14.1*) |
 | `ORPHANS_FOLDER` | `orphans` | under `CATALOG_FOLDER`: where `--move-orphans` puts files whose source is gone |
 | `BACKUP_ID_FILE` | `volume.json` | under `CATALOG_FOLDER`: the backup identity ([backup ID](verifying.md#which-disk-is-this-backup-id)) |
 | `RESUME_FILE` | `resume_plan.jsonl.gz` | under `CATALOG_FOLDER`: the plan of the last real run that left work, for `--resume` *(v0.14.0-rc10; [pause and resume](reruns_and_moves.md#pause-and-resume-a-long-run))* |

@@ -55,6 +55,8 @@ python captureone_backup.py --revert-last
 | `--dry-run` | plan and report, write nothing |
 | `--yes` | do not ask for confirmation |
 
+A link or junction inside `_captureone` stops the backup with exit 2 *(v0.14.1)*: nothing is written through one. A `--dest` that is reached through one is fine.
+
 An empty path for `--dest`, `--verify`, `--restore-from`, `--to` or `--install-folder` (an unset variable in a `.cmd`) is refused with exit 2 *(v0.13.1; `--to ""` used to restore into the real places)*.
 
 ## What a restore brings back
