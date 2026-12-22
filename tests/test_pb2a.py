@@ -1298,3 +1298,72 @@ def test_a_commit_that_fails_while_a_group_takes_its_place(bk, monkeypatch):
         assert run(bk, "jxl", "--update-changed") in (1, 2)
     assert "database is locked" in latest_log(bk.logs)
     mended(bk, PHOTO, 2)
+
+
+# ---- section 5: --no-convert and the missing rows ------------------------------------------------
+def copies_without_rows(bk, monkeypatch, count=6):
+    """--no-convert killed after `count` - 1 copies, none of them committed."""
+    names = [f"n{index}.{'tif' if index % 2 else 'jpg'}" for index in range(count)]
+    make_tree(bk.src, {f"{SHOOT}/{name}": f"no convert {name} " * 20 for name in names})
+    monkeypatch.setattr(sb, "CONVERT_COMMIT_S", 3600)
+    stop_run(bk, monkeypatch, "copied", names[-2], "jxl", "--no-convert")
+    lost = [name for name in names if rel_of(name) in backed(bk.dest)
+            and rel_of(name) not in rows(bk)]
+    assert len(lost) >= count - 1
+    return names
+
+
+def whole(bk, names):
+    code, said, _detail = restore(bk)
+    assert code == 0, said
+    for name in names:
+        assert (bk.out / rel_of(name)).read_bytes() == (bk.src / rel_of(name)).read_bytes()
+
+
+def test_t20_the_next_run_gives_every_copy_its_row(bk, monkeypatch):
+    names = copies_without_rows(bk, monkeypatch)
+    assert run(bk, "jxl", "--no-convert") == 0
+    assert {rel_of(name) for name in names} <= set(rows(bk))
+    whole(bk, names)
+    assert verify(bk) == 0
+
+
+def test_t21_the_next_run_converts(bk, monkeypatch):
+    names = copies_without_rows(bk, monkeypatch)
+    assert run(bk, "jxl") == 0
+    assert {rel_of(name) + ".jxl" for name in names} <= set(rows(bk))
+    whole(bk, names)
+
+
+def test_t22_the_next_run_is_a_resume(bk, monkeypatch):
+    names = copies_without_rows(bk, monkeypatch)
+    assert run(bk, "jxl", "--no-convert", "--resume") == 0
+    assert {rel_of(name) for name in names} <= set(rows(bk))
+    whole(bk, names)
+
+
+def test_t23_another_programs_copy_is_adopted(bk):
+    assert run(bk, "jxl", "--no-convert") == 0
+    path = write(bk, PHOTO, 1)
+    shutil.copy2(path, bk.dest / rel_of(PHOTO))
+    assert run(bk, "jxl", "--no-convert") == 0
+    assert rows(bk)[rel_of(PHOTO)][2] is None           # adopted: no hash, as any other file
+    whole(bk, [PHOTO])
+
+
+def test_t24_a_row_that_is_there_keeps_its_hash(bk):
+    write(bk, PHOTO, 1)
+    assert run(bk, "jxl", "--no-convert") == 0
+    before = rows(bk)
+    assert before[rel_of(PHOTO)][2]
+    assert run(bk, "jxl", "--no-convert") == 0
+    assert rows(bk) == before
+
+
+def test_t25_the_rows_go_to_the_disk_every_two_seconds(bk, monkeypatch):
+    """CONVERT_COMMIT_S = 0: every copy's row is committed at once, a kill loses none."""
+    names = [f"n{index}.tif" for index in range(4)]
+    make_tree(bk.src, {f"{SHOOT}/{name}": f"no convert {name} " * 20 for name in names})
+    monkeypatch.setattr(sb, "CONVERT_COMMIT_S", 0)
+    stop_run(bk, monkeypatch, "copied", names[-1], "jxl", "--no-convert")
+    assert {rel_of(name) for name in names[:-1]} <= set(rows(bk))

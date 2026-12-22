@@ -904,6 +904,8 @@ class FileStatus:
                                 # rc11): the TIFF as it is IS its backup, not a failure
     left_out_by_jxlphoto: bool = False  # `given_up` because jxl-photo leaves the file out on
                                 # purpose (JP-26, rc13): an original it copied beside a JXL
+    as_is_current: bool = False # --no-convert: UP_TO_DATE as its copy as it is, whose row may be
+                                # missing (a stopped run): adopted (rc14)
     broken: str = None          # a JXL group whose files are not the ones its rows recorded: why, in
                                 # words; CHANGED, made again without --update-changed (rc14)
     gone: tuple = ()            # ... the rels of its files that are not there (nothing to set aside)
@@ -2099,7 +2101,8 @@ def _without_conversion(statuses, dest):
     whole and made from this very file stays, even when the profile's settings
     changed since (UP_TO_DATE); a TIFF or JPEG whose copy in the backup is
     current, and that has no JXL, stays as that copy (UP_TO_DATE, and nothing
-    retires it); anything else -- new, changed, a JXL group not whole -- stays
+    retires it; `as_is_current`: its row may be missing, rc14); anything else --
+    new, changed, a JXL group not whole -- stays
     NEW or CHANGED and _convert_all copies it as it is (_copy_as_is: an
     outdated JXL group goes to versions only after the new copy is there). A
     later run without --no-convert converts what this one copied."""
@@ -2113,7 +2116,8 @@ def _without_conversion(statuses, dest):
             there = _listed_or_stat(os.path.join(dest, status.replaces), None)
             if (there is not None and there[0] == planned.size
                     and abs(there[1] - planned.mtime_ns) <= tolerance):
-                status = _replace_fields(status, status=ST_UP_TO_DATE, replaces=None)
+                status = _replace_fields(status, status=ST_UP_TO_DATE, replaces=None,
+                                         as_is_current=True)
         result.append(status)
     return result
 
@@ -4558,12 +4562,15 @@ def _adopt_rows(catalog, statuses):
         if (status.status == ST_UP_TO_DATE and not status.planned.convert
                 and status.adopt_sha256 is None):
             catalog.adopt(status.planned)
-        elif status.status == ST_UP_TO_DATE and status.planned.convert and status.given_up:
+        elif (status.status == ST_UP_TO_DATE and status.planned.convert
+              and (status.given_up or status.as_is_current)):
             # rc13: a TIFF or JPEG given up (_not_converted_again: a failure, JP-25, JP-26)
             # is its copy as it is, found current at its name. A run killed after that copy
             # took its name and before its files row was committed (the not_converted row
             # of JP-25/26 is committed first) left it without a row: no restore, no verify
-            # knew it. Adopted here (a row that is there already is left as it is)
+            # knew it. Adopted here (a row that is there already is left as it is).
+            # rc14: so is a copy that --no-convert keeps (`as_is_current`), whose row a
+            # kill lost with up to FLUSH_BATCH_FILES - 1 others
             planned = status.planned
             catalog.adopt(PlannedFile(planned.src, planned.rel[:-len(".jxl")], planned.size,
                                       planned.mtime_ns, planned.category))
@@ -6727,6 +6734,7 @@ def _copy_without_conversion(todo, args, dest, stamp, catalog, log, keep_old_fil
     log.out(f"Conversion off (--no-convert): {_num(total)} TIFF/JPEG copied as they are "
             f"({_gb(total_bytes)}); the JXL already in the backup stay")
     interrupted = False
+    committed = started
     try:
         for finished, status in enumerate(todo, 1):
             rel = status.planned.rel[:-len(".jxl")]
@@ -6738,11 +6746,14 @@ def _copy_without_conversion(todo, args, dest, stamp, catalog, log, keep_old_fil
                 info["errors"] += 1
                 log.log(f"ERROR {rel}: {exc}")
             # an old JXL group (or copy) set aside: on the disk at once, as in
-            # _convert_all (rc12, PB-1b item 3)
+            # _convert_all (rc12, PB-1b item 3); any other copy's row within
+            # CONVERT_COMMIT_S (rc14)
             if (finished % max(FLUSH_BATCH_FILES, 1) == 0
-                    or status.old_outputs or status.replaces):
+                    or status.old_outputs or status.replaces
+                    or time.monotonic() - committed >= CONVERT_COMMIT_S):
                 with _ctrl_c_after():
                     catalog.commit()
+                committed = time.monotonic()
             done_bytes += status.planned.size
             now = time.monotonic()
             if now - last_report >= PROGRESS_EVERY_S or finished == total:
