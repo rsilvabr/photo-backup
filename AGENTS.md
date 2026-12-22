@@ -250,9 +250,9 @@ from the command line. A future job (e.g. a full mirror) is a new
   format of the photo (`Stats.jxlphoto_error_skipped`, a "Not copied" row) -- unless nothing
   else of the photo is chosen: then it is copied and the photo stays exported
   (`Stats.jxlphoto_error_copied`; fix pass B1: else its RAW was left out); a chosen JXL with
-  any `jxlphoto-leftout:` mark (`_Planner._leaves_something_out`, cached in `role_cache`; fix
+  any `jxlphoto-leftout:` mark (`_Planner._left_out`, cached in `role_cache`; fix
   pass B2) brings the TIFF of its name in its folder, else every TIFF of the photo
-  (`_tiffs_with_jxl`, `Stats.leftout_tiffs`, planned; since rc13, PB-F item 6: every TIFF of
+  (`_originals_with_jxl`, `Stats.leftout_tiffs`, planned; since rc13, PB-F item 6: every TIFF of
   the photo whenever any chosen JXL is marked, none else -- a TIFF beside an UNMARKED JXL stays
   out, the A3b/H2 limit written in `docs/how_it_selects.md`). The fake reads a real TIFF's tags
   (37724 picture, 50740 metadata, a private tag over `FAKE_JXLPHOTO_TAG_MAX`) and
@@ -293,6 +293,9 @@ from the command line. A future job (e.g. a full mirror) is a new
   `replaces` alone (a migration keeps its cadence). (m-a) a copy current under `--no-convert`
   is adopted when it has no row (`as_is_current`), and that loop commits every
   `CONVERT_COMMIT_S`.
+  **v0.14.0 (round PB-2b, same plan, section 6; tests `tests/test_pb2b.py`).** (6.1)
+  `_originals_with_jxl`: a photo with no TIFF in `rest` whose chosen JXL has a `picture` or
+  unknown mark brings its JPEG and PNG (a `metadata` mark alone: none).
   **v0.14.0-rc13 (round PB-F, plan `_AI_tools/photo-backup/261219_PBF_plan.md`): the last
   round before v0.14.0.** (m2) `_copy_as_is` commits after the copy's row when the status has
   `old_outputs`, before the old group's pages leave. (m4) the kill sentences of
@@ -311,7 +314,7 @@ from the command line. A future job (e.g. a full mirror) is a new
   up at once (`FileStatus.left_out_by_jxlphoto`, `LEFT OUT BY JXL-PHOTO AGAIN`, its own "This
   run" row); `_finish_kept_as_tiff` takes a JP-26 row too (`LEFT OUT BY JXL-PHOTO UNFINISHED`).
   The fake: `FAKE_JXLPHOTO_LEFT_OUT`, `_LEFT_OUT_SILENT`, `_LEFT_OUT_AS`, `--summary-json`.
-  (item 6) `_tiffs_with_jxl`: every TIFF of the photo when any chosen JXL is marked. (item 4)
+  (item 6) `_originals_with_jxl` (`_tiffs_with_jxl` until rc14): every TIFF of the photo when any chosen JXL is marked. (item 4)
   `JXLPHOTO_MIN_VERSION` 2.31.2-dev5; `_adopt_rows` also adopts the copy of a given-up
   TIFF/JPEG (a kill after a JP-25/26 copy took its name, before its files row: the
   not_converted row is committed first; found by the coder's attack on item 5, rc11's B3

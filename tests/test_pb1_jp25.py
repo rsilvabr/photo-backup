@@ -549,7 +549,7 @@ def test_a_master_that_leaves_the_picture_out_brings_its_tiff(tmp_path, capsys):
     assert "_EXPORT/TIFF16/DSC_0008_v1.tif" not in have
     assert {f"_EXPORT/16B_JXL/DSC_000{n}_v1.jxl" for n in range(4, 9)} <= have
     out = capsys.readouterr().out
-    assert "+ 5 TIFF copied" in out and "a JXL that leaves part of it out" in out
+    assert "+ 5 TIFF, JPEG or PNG copied" in out and "a JXL that leaves part of it out" in out
 
 
 def test_every_listed_file_is_still_planned_or_counted(tmp_path):

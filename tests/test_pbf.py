@@ -945,7 +945,7 @@ def test_item6_the_summary_counts_every_tiff_that_comes_along(tmp_path, capsys):
     capsys.readouterr()
     assert sb.main(argv_for(root / "D" / "2026", dest, root / "D", "--yes")) == 0
     out = capsys.readouterr().out
-    assert "+ 2 TIFF copied" in out and "a JXL that leaves part of it out" in out
+    assert "+ 2 TIFF, JPEG or PNG copied" in out and "a JXL that leaves part of it out" in out
     have = backed(dest)
     for rel in want:
         assert f"2026/{HOSTILE}/_EXPORT/{rel}" in have, rel

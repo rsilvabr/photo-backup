@@ -651,8 +651,11 @@ changing the encoder.
   `_finish_kept_as_tiff` finishes a run stopped before an old JXL left). The
   export selection reads the same token: a chosen JXL with any
   `jxlphoto-leftout:` token never stands in for its TIFF, and brings every TIFF
-  of the photo (`_Planner._tiffs_with_jxl`; since v0.14.0-rc13: before, only
-  the TIFF of its name in its folder when there was one).
+  of the photo (`_Planner._originals_with_jxl`; since v0.14.0-rc13: before, only
+  the TIFF of its name in its folder when there was one). Since v0.14.0 a photo
+  with no TIFF brings its JPEG and PNG for a `picture` token or a kind it does
+  not know (the JXL of the transcoder, from a JPEG with a gain map or a Motion
+  Photo), never for a `metadata` token alone.
 - **jxl-photo (since 2.31.2-dev2; the release 2.31.2):** `LEFTOUT_PREFIX`,
   `_leftout_token` (`jxl_photo_common.py`), `_note_leftout`
   (`jxl_tiff_encoder.py`); the serve answer's `not_perfect`.

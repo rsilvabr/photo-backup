@@ -832,8 +832,9 @@ class Stats:
     jxlphoto_error_skipped_bytes: int = 0   # (`_jxlphoto-error.jxl`), never the photo's JXL (rc11)
     jxlphoto_error_copied: int = 0      # ... copied all the same: nothing else of its photo was
     jxlphoto_error_copied_bytes: int = 0    # chosen (planned, not a "Not copied" one)
-    leftout_tiffs: int = 0              # ... a TIFF export copied with a JXL that leaves part of
-    leftout_tiffs_bytes: int = 0        # it out (JP-25; planned, not a "Not copied" one)
+    leftout_tiffs: int = 0              # ... a TIFF export (a JPEG or PNG when the photo has no
+    leftout_tiffs_bytes: int = 0        # TIFF) copied with a JXL that leaves part of it out
+                                        # (JP-25; planned, not a "Not copied" one)
 
 
 @dataclass
@@ -1020,14 +1021,12 @@ class _Planner:
                     self.stats.derivatives_skipped_bytes += rec[3]
         return [rec for rec in chosen if id(rec) not in dropped]
 
-    def _leaves_something_out(self, rec):
-        """Whether a chosen .jxl says it leaves part of its source out (JP-25:
-        any `jxlphoto-leftout:` mark -- picture, metadata or a kind not known:
-        from a TIFF, the conversion keeps the TIFF for every one of them, the
-        owner's answer (b); fix pass, B2). Cached like _role. A JXL whose marks
-        cannot be read says nothing: False."""
+    def _left_out(self, rec):
+        """[(kind, what)] a chosen .jxl says it leaves out of its source (JP-25,
+        its `jxlphoto-leftout:` marks). Cached like _role. A JXL whose marks
+        cannot be read says nothing: []."""
         def read():
-            return bool(_leftout(_jxl_tokens(rec[2]).get(_LEFTOUT_TOKEN, [])))
+            return _leftout(_jxl_tokens(rec[2]).get(_LEFTOUT_TOKEN, []))
         if self.role_cache is None:
             return read()
         key = ("leftout", os.path.normcase(rec[2]), rec[3], rec[4])
@@ -1035,10 +1034,12 @@ class _Planner:
             self.role_cache[key] = read()
         return self.role_cache[key]
 
-    def _tiffs_with_jxl(self, selected, rest):
-        """rc11 (JP-25): the TIFF records of `rest` (the formats an a>b>c
-        selection leaves out for this photo) that come along with its chosen
-        JXL (`selected`). rc13 (PB-F, item 6): when any chosen JXL of the photo
+    def _originals_with_jxl(self, selected, rest):
+        """rc11 (JP-25): the records of `rest` (the formats an a>b>c selection
+        leaves out for this photo) that come along with its chosen JXL
+        (`selected`). The TIFFs, for a mark of any kind (picture, metadata or
+        one not known: the conversion keeps a TIFF for every one of them, the
+        owner's answer (b); fix pass, B2). rc13 (PB-F, item 6): when any chosen JXL of the photo
         leaves part of its source out (any `jxlphoto-leftout:` mark), EVERY TIFF
         of the photo comes along -- the one jxl-photo made it from, an original
         it copied beside the JXL (`--on-imperfect complete`), a newer version of
@@ -1047,12 +1048,19 @@ class _Planner:
         version in TIFF16 stayed out unless a marked derivative was chosen too.)
         The marks are read up to the first JXL that has one. A TIFF beside a JXL
         WITHOUT a mark is not brought (A3b/H2 of the plan: telling an original
-        jxl-photo copied from a TIFF converted in place needs its record)."""
-        tiff_extensions = FORMAT_GROUPS["tif"]
-        tiffs = [rec for rec in rest if rec[1] in tiff_extensions]
-        if tiffs and any(jxl[1] == ".jxl" and self._leaves_something_out(jxl)
-                         for jxl in selected):
-            return tiffs
+        jxl-photo copied from a TIFF converted in place needs its record).
+        A photo with NO TIFF in `rest` (v0.14.0, PB-2b, the owner's answer): its
+        JXL was made from a JPEG or a PNG, and when a chosen JXL leaves part of
+        the PICTURE out (a gain map, a Motion Photo; or a kind not known), every
+        JPEG and PNG of the photo comes along. A `metadata:` mark brings none:
+        one comment segment would double every phone export."""
+        tiffs = [rec for rec in rest if rec[1] in FORMAT_GROUPS["tif"]]
+        others = [] if tiffs else [rec for rec in rest if rec[1] in FORMAT_GROUPS["jpg"]
+                                   or rec[1] in FORMAT_GROUPS["png"]]
+        says = bool if tiffs else _leaves_picture_out
+        if (tiffs or others) and any(jxl[1] == ".jxl" and says(self._left_out(jxl))
+                                     for jxl in selected):
+            return tiffs or others
         return []
 
     def _role(self, rec):
@@ -1374,7 +1382,7 @@ class _Planner:
                     selected = [rec for rec in group_records if rec[1] in extensions]
                     if selected:
                         rest = [rec for rec in group_records if rec[1] not in extensions]
-                        along = self._tiffs_with_jxl(selected, rest) if rest else []
+                        along = self._originals_with_jxl(selected, rest) if rest else []
                         if along:
                             self.stats.leftout_tiffs += len(along)
                             self.stats.leftout_tiffs_bytes += sum(rec[3] for rec in along)
@@ -7651,8 +7659,8 @@ def _not_copied_lines(planned):
                      f"jxl-photo copied, {_gb(planned.stats.jxlphoto_error_copied_bytes)}: "
                      f"nothing else of their photo is in the export folders")
     if planned.stats.leftout_tiffs:
-        lines.append(f"    + {_num(planned.stats.leftout_tiffs)} TIFF copied, "
-                     f"{_gb(planned.stats.leftout_tiffs_bytes)}: TIFF kept with a JXL that "
+        lines.append(f"    + {_num(planned.stats.leftout_tiffs)} TIFF, JPEG or PNG "
+                     f"copied, {_gb(planned.stats.leftout_tiffs_bytes)}: kept with a JXL that "
                      f"leaves part of it out (JP-25)")
     if planned.stats.derivatives_skipped:
         lines.append(_summary_row("jxl-photo derivatives (their master is copied)",

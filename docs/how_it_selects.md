@@ -162,7 +162,7 @@ all 6. Mixing `>` and `+`, an unknown group name or an empty spec is a usage
 error (exit 2). Files dropped by the filter (or by
 `--exclude-export-subfolders`) are counted in the summary and the log.
 
-**A JXL that is not the whole photo never stands in for its TIFF** *(v0.14.0-rc11)*.
+**A JXL that is not the whole photo never stands in for what it was made from** *(v0.14.0-rc11)*.
 With `a>b>c`, two kinds of JXL do not count as "the photo's JXL":
 
 - **A JXL jxl-photo set aside**, `<name>_jxlphoto-error.jxl` (its pixels failed
@@ -185,10 +185,16 @@ With `a>b>c`, two kinds of JXL do not count as "the photo's JXL":
   too few. (Before rc13 only the TIFF of the JXL's name in its folder came when
   there was one: a newer version in another folder stayed out, unless an sRGB
   or mobile copy of the master was chosen too.) Only then are the marks read (a
-  few KB per JXL, as for the derivatives). The summary says `+ N TIFF copied
-  ...: TIFF kept with a JXL that leaves part of it out (JP-25)`. A master made
-  before jxl-photo 2.31.2 has no mark and still stands in for its TIFF (make it
-  again with `--overwrite` to get one).
+  few KB per JXL, as for the derivatives). The summary says `+ N TIFF, JPEG or
+  PNG copied ...: kept with a JXL that leaves part of it out (JP-25)`. A master
+  made before jxl-photo 2.31.2 has no mark and still stands in for its TIFF (make
+  it again with `--overwrite` to get one).
+- **A JXL made from a JPEG or a PNG that leaves part of the picture out**
+  *(v0.14.0)*: a phone photo converted lossy loses its HDR gain map or its Motion
+  Photo, and jxl-photo marks it (`jxlphoto-leftout:picture:gain-map`). When the
+  photo has no TIFF to bring, every JPEG and PNG of it comes along. A mark for
+  metadata only (`jxlphoto-leftout:metadata:...`) brings no JPEG: one comment
+  would double every phone export.
 - **A limit:** a TIFF beside a JXL **without** a mark is not selected. That is
   the right choice for a TIFF converted in place, but it also leaves out an
   original jxl-photo copied beside an older JXL when the photo was exported
@@ -204,6 +210,8 @@ _EXPORT\16B_JXL\DSC_0004_v1.jxl                  copied (marked: photoshop-layer
 _EXPORT\16B_JXL\DSC_0004_v1.tif                  copied: an original jxl-photo copied beside its JXL
 _EXPORT\TIFF16\DSC_0003_v1.tif                   copied: the photo has no JXL of its own
 _EXPORT\TIFF16\DSC_0004_v1.tif                   copied: its JXL leaves the layers out
+_EXPORT\JXL\IMG_0014.jxl                         copied (marked: gain-map)
+_EXPORT\WEB\IMG_0014.jpg                         copied: the photo has no TIFF, its JXL has no gain map
 ```
 
 `all` (and a mode that copies whole folders) never had the problem: it takes
