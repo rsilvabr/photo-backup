@@ -107,8 +107,8 @@ And in every mode:
   backup wrote it, and to `versions\` (as in a normal backup) when it did not.
   An old copy identical byte for byte to the new one is not kept. One that changed
   **without a new date** ([how it is seen](verifying.md#an-edit-that-keeps-size-and-date),
-  *v0.14.1*) is replaced when you answer the box, which counts it; `--unattended` or `--yes`
-  leaves it, named, exit 1.
+  *v0.14.1*) is replaced when you answer the box, which names it (20 names at most; all are in
+  `_actions.csv`); `--unattended` or `--yes` leaves it, named, exit 1.
 - **A JXL the manifest no longer wants** (the line's `Tiff` or `Jpeg` says copy
   now) leaves like the old copy of a changed file, to `trash_versions\` when the
   backup wrote it, only after the plain copy of the same file is in the backup
@@ -367,7 +367,8 @@ In `Logs\`, next to the backup's usual CSVs (`<stamp>_mirror_plan.csv`, ...):
 - `<stamp>_mirror_actions.csv` — one line per file the mirror looked at:
   `action` (`remove`, `drop_row` = already missing from the backup, only its
   record goes, `keep`, `replace`, `versions`, `stray` = not written by the
-  backup, `trash_purge`, `trash_foreign`), `reason`, `line`, `rel`, `size`,
+  backup, `trash_purge`, `trash_foreign`, `wait` = changed without a new date, left for a
+  person), `reason`, `line`, `rel`, `size`,
   `source_path`, `note` and `result` (written before the run as `planned`,
   rewritten at the end with what happened).
 - `<stamp>_mirror_free_space.csv` — when it does not fit: the run folders of

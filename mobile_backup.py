@@ -1245,7 +1245,9 @@ def _run_planned(args, log, sources, dest):
             f"delete {len(actions['delete'])} | unchanged {len(actions['keep'])} | "
             f"without a shot date {no_date}")
     for rel in actions["conflict"]:
-        log.out(f"SKIPPED album {rel}: a file this job did not write is in the way")
+        log.out(f"SKIPPED album {rel}: a file is in the way that this job did not write, or that was "
+                f"changed or copied since it did. Is it no longer wanted? Delete it there (on the phone "
+                f"or its card), then run again")
     for rel in actions["kept_changed"]:
         log.out(f"LEFT ALONE {rel}: changed since this job wrote it")
     if actions["elsewhere"]:

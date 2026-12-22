@@ -610,7 +610,9 @@ def _say_remembered(choice):
             "settings of a backup ('Changed photos').")
         return
     say("  Remembered: from now on changed photos are replaced without a question, also in unattended "
-        "runs. Change it in the settings of a backup ('Changed photos')." if choice == "always" else
+        "runs. Change it in the settings of a backup ('Changed photos'). You are still asked about the "
+        "ones that are now empty or far smaller, and about those that changed without a new date."
+        if choice == "always" else
         "  Remembered: from now on changed photos keep their old version without a question, also in "
         "unattended runs. Change it in the settings of a backup ('Changed photos').")
 

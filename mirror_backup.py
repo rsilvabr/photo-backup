@@ -594,9 +594,10 @@ class _Line:
 
 @dataclasses.dataclass(eq=False)
 class _Item:
-    action: str         # remove | drop_row | keep | replace | versions | stray | trash_purge | trash_foreign
+    action: str         # remove | drop_row | keep | replace | versions | stray | trash_purge | trash_foreign |
+                        # wait (changed without a new date, nobody there)
     reason: str         # source_missing | not_selected | source_unreadable | other_source | outside_run |
-                        # changed | not_catalogued | expired | not_a_run
+                        # changed | not_catalogued | expired | not_a_run | no_new_date
     line: object        # _Line or None
     rel: str
     size: int
@@ -606,6 +607,8 @@ class _Item:
     row: object = None  # sb._Row of a catalogued file
     ours: bool = True   # a copy its JXL replaces: written by the backup, as the plan saw it
 
+
+_NO_NEW_DATE = "changed without a new date (the same date and size, other bytes)"
 
 _REMOVE_REASONS = (("gone from the source", "source_missing"),
                    ("no longer selected by its line", "not_selected"),
@@ -987,6 +990,17 @@ class MirrorJob:
                     and status.status in (sb.ST_NEW, sb.ST_CHANGED)]
         self.numbers = {"new": len(new), "changed": len(changed),
                         "remove": len(self._items("remove")), "convert": len(converts)}
+        # the edits that kept their date, by name (v0.14.1-rc3)
+        names = {name.casefold(): status for status in statuses if status.quiet and not status.held
+                 for name in (status.planned.rel, status.replaces) if name}
+        for item in self._items("replace", "versions", "retire"):
+            if item.rel.casefold() in names:
+                item.note = "; ".join(filter(None, (item.note, _NO_NEW_DATE)))
+        for status in self.waits:
+            self.items.append(_Item("wait", "no_new_date", self.line_of(status.planned.src),
+                                    sb._own_rel(status.planned), status.planned.size,
+                                    status.planned.src, f"{_NO_NEW_DATE}: it waits for a person",
+                                    "left: the backup keeps its copy"))
         self._write_actions()
         return self._summary(statuses, possible), freed
 
@@ -1123,9 +1137,11 @@ class MirrorJob:
         if undated:
             lines.append(_table_line("of them WITHOUT A NEW DATE (other bytes)", len(undated),
                                      sum(s.planned.size for s in undated), indent=4))
+            lines += sb._changed_names_lines(undated, sb._CHANGED_SHOWN_ALL)
         if self.waits:
             lines.append(_table_line("left: changed without a new date",
                                      len(self.waits), sum(s.planned.size for s in self.waits)))
+            lines += sb._changed_names_lines(self.waits, sb._CHANGED_SHOWN_ALL)
         unsettled = [s for s in statuses if s.unasked or s.unread]
         if unsettled:
             lines.append(_table_line("left: not asked or not read yet (the log)",
@@ -1656,8 +1672,10 @@ class MirrorJob:
         if self.waits:
             one = len(self.waits) == 1
             ending += (f" {_n(len(self.waits))} photo{'' if one else 's'} changed WITHOUT A NEW DATE and "
-                       f"{'was' if one else 'were'} left (the backup keeps its copy): run the mirror "
-                       f"with a person there.")
+                       f"{'was' if one else 'were'} left (the backup keeps its copy): "
+                       + "; ".join(sb._own_rel(status.planned) for status in self.waits[:3])
+                       + (f"; and {_n(len(self.waits) - 3)} more" if len(self.waits) > 3 else "")
+                       + ". Run the mirror with a person there.")
         headline = "; ".join(parts) + ". " + ending
         if stopped:
             headline = (f"It stopped before copying: {stopped}. Nothing was copied. What had "
