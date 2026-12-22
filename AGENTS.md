@@ -304,7 +304,14 @@ from the command line. A future job (e.g. a full mirror) is a new
   `--to`, not `--dry-run`) refuse in a process of a Windows package (`_package_name`,
   `_refused_in_a_package`, exit 2 before any write); after one, `_warn_private_copies` looks
   for Capture One folders in `Packages\*\LocalCache\Local` (named, exit 1; only looks).
-  `conftest.py` answers "no package" for every test.
+  `conftest.py` answers "no package" for every test. (2b-4) `_clear_left_rows` (after
+  `_adopt_rows`, and again after `_copy_all`; plain, `--no-convert`, resume and mirror; never a
+  dry-run, a verify or a restore) deletes the files row of a plain copy whose JXL replaced it in
+  a run stopped before its commit: only when the copy is `_proven_absent` (not found AND its
+  own folder listed without the name) and `_group_lacks` nothing (every page there, READ, its
+  row's bytes, made from the row's SHA-256; a TIFF: by a jxl-photo that writes the JP-25 mark;
+  never a JP-25/26 file). A row without a SHA-256 stays. Nothing else clears a row without a
+  file; the state table (S1-S22) is in the round's coder report, one test per row.
   **v0.14.0-rc13 (round PB-F, plan `_AI_tools/photo-backup/261219_PBF_plan.md`): the last
   round before v0.14.0.** (m2) `_copy_as_is` commits after the copy's row when the status has
   `old_outputs`, before the old group's pages leave. (m4) the kill sentences of

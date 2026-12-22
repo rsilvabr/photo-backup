@@ -552,6 +552,7 @@ def _jxl_tokens(path):
 
 
 _LEFTOUT_TOKEN = "jxlphoto-leftout"     # JP-25: what a JXL does not hold of its source
+_JXLPHOTO_LEFTOUT_SINCE = "2.31.2-dev2"     # ... the first jxl-photo that writes it
 _LEFTOUT_CLASSES = {"picture_left_out": "picture"}     # ... and the class of a serve answer's
                                         # not_perfect that says it without a mark; a metadata
                                         # finding with no mark is for the report only (plan,
@@ -4592,6 +4593,124 @@ def _adopt_rows(catalog, statuses):
         for key, mtime_ns in status.redate:
             catalog.set_mtime(key, mtime_ns)    # a copied backup: read once, not every run
     catalog.commit()
+
+
+def _proven_absent(path, listings):
+    """Whether a backup file is not there, with proof: the system says "not found" AND
+    its own folder was listed and does not hold the name. Denied, locked, a folder that
+    is missing or cannot be listed, a disk that does not answer: False -- not known is
+    never absent. `listings` ({folder: its names, casefolded, or None}) keeps the
+    listings of one look."""
+    try:
+        os.lstat(_io(path))
+        return False
+    except FileNotFoundError:
+        pass
+    except OSError:
+        return False
+    folder, name = os.path.split(path)
+    if folder not in listings:
+        try:
+            with os.scandir(_io(folder)) as entries:
+                listings[folder] = {entry.name.casefold() for entry in entries}
+        except OSError:
+            listings[folder] = None
+    return listings[folder] is not None and name.casefold() not in listings[folder]
+
+
+def _group_lacks(group, rows, sha256, dest):
+    """Why the JXL `group` ([_Converted] of one file) does not prove that it holds the
+    bytes of `sha256`, or None = it does: made from those very bytes and whole in the
+    backup now -- every page with both its rows, every file there and READ, its SHA-256
+    its row's. A TIFF: also made by a jxl-photo that marks what a JXL leaves out (JP-25:
+    an older one could have dropped its layers in silence)."""
+    if not sha256:
+        return "the catalog has no SHA-256 of it"
+    if not group:
+        return "the catalog has no JXL of it"
+    if (sorted(item.page for item in group) != list(range(len(group)))
+            or any(item.pages != len(group) for item in group)):
+        return "its JXL has not all its pages"
+    if any(item.source_sha256 != sha256 for item in group):
+        return "its JXL was made from other bytes"
+    if group[0].kind != JPEG_CONVERT:
+        keys = [_version_key(item.tool) for item in group]
+        if any(key is None or key < _version_key(_JXLPHOTO_LEFTOUT_SINCE) for key in keys):
+            return (f"its JXL is of {group[0].tool}, which does not say what a JXL leaves out "
+                    f"(--reconvert-older makes it again)")
+    for item in group:
+        row = rows.get(item.key)
+        if row is None or not row.sha256:
+            return f"{item.key} has no row, or no SHA-256, of its own in the catalog"
+        path = os.path.join(dest, row.rel)
+        try:
+            info = os.lstat(_io(path))
+            if (not stat_module.S_ISREG(info.st_mode) or info.st_size != row.size
+                    or _sha256_file(path) != row.sha256):
+                return f"{row.rel} does not hold the bytes the catalog recorded"
+        except OSError as exc:
+            return f"{row.rel} cannot be read ({exc.strerror or exc})"
+    return None
+
+
+def _left_rows(statuses, rows_by_key):
+    """The statuses of the files kept as JXL whose plain copy has a row in the catalog
+    and was not seen in the backup while planning: what _clear_left_rows asks about.
+    None in a backup that no hard stop touched."""
+    return [status for status in statuses
+            if status.planned.convert and status.replaces is None and not status.given_up
+            and not status.as_is_current
+            and status.planned.rel[:-len(".jxl")].casefold() in rows_by_key]
+
+
+def _clear_left_rows(left, planned_keys, dest, catalog, log, last=False):
+    """v0.14.0 (PB-2b): the row of a copy that its JXL replaced, whose file left in a run
+    that was stopped (a window closed in the middle of a migration) before the catalog
+    was written. The photo is right -- the JXL gives the row's very bytes back -- but
+    that row made every restore and --verify end with exit 1, for ever. It is deleted
+    only when nothing can be lost by it: the file is absent with proof (_proven_absent)
+    and the catalog's JXL group of this name holds the bytes the row recorded
+    (_group_lacks: the SHA-256 of both). A row without a SHA-256 recorded no bytes: it
+    stays. So does every other one, named as before. Never a file, only the row.
+    `left` = _left_rows; the ones that stay are returned (asked again after the copy:
+    this run may make their JXL; `last`: that second time, which logs why)."""
+    listings, absent, stay = {}, [], []
+    for status in left:
+        path = os.path.join(dest, status.planned.rel[:-len(".jxl")])
+        (absent if _proven_absent(path, listings) else stay).append(status)
+    if not absent:
+        return stay
+    rows = {row.key: row for row in catalog.all_rows()}     # as they are now, not when planned
+    groups = _converted_groups(catalog.converted_rows())
+    not_converted = catalog.not_converted_rows()
+    cleared, last_report = 0, time.monotonic()
+    for number, status in enumerate(absent, 1):
+        key = status.planned.rel[:-len(".jxl")].casefold()
+        row = rows.get(key)
+        if row is None or key in planned_keys:
+            continue
+        if time.monotonic() - last_report >= PROGRESS_EVERY_S:
+            print(f"Checking rows a stopped run left [{number}/{len(absent)}] {row.rel}")
+            last_report = time.monotonic()
+        kept = not_converted.get(key)           # JP-25, JP-26: the file itself is its backup
+        why = ("it is a file kept as it is, not as its JXL"
+               if kept is not None and (_kept_as_tiff_row(kept) or _left_out_row(kept))
+               else _group_lacks(groups.get(key), rows, row.sha256, dest))
+        if why is not None:
+            stay.append(status)
+            if last:
+                log.log(f"ROW KEPT {row.rel}: its file is not in the backup, and {why}")
+            continue
+        catalog.delete(key)
+        cleared += 1
+        log.log(f"ROW CLEARED {row.rel}: its file left in a run that was stopped; its JXL "
+                f"holds the same bytes ({status.planned.rel}, SHA-256 checked)")
+    if cleared:
+        catalog.commit()
+        log.out(f"Catalog: {_num(cleared)} row{'' if cleared == 1 else 's'} of copies that left "
+                f"in a stopped run cleared: their JXL hold the same bytes (ROW CLEARED in the "
+                f"log)")
+    return stay
 
 
 def _find_move_candidates(statuses, rows, dest, sources=None):
@@ -9131,6 +9250,19 @@ def _run_backup(args, log, stamp, plan_fn=None, mirror=None, plan_extra=None):
                     + (f"; {_num(adopt_errors)} could not be (ADOPT FAILED / ADOPT SKIPPED in "
                        f"the log)" if adopt_errors else ""))
         _adopt_rows(catalog, statuses)
+        # the rows a stopped run left without a file: here for a JXL that is there
+        # already, after the copy for one this run makes (PB-2b)
+        left_rows = _left_rows(statuses, rows_by_key)
+        if left_rows:
+            planned_keys = (resume.all_keys if resume is not None
+                            else {status.planned.rel.casefold() for status in statuses})
+            try:
+                left_rows = _clear_left_rows(left_rows, planned_keys, dest, catalog, log)
+            except KeyboardInterrupt:       # nothing was copied; what was not written stays
+                _say_stopping(log)
+                log.log("INTERRUPTED while checking the rows a stopped run left")
+                interrupted = True
+                return 130
         if candidates:
             moved, moved_bytes, move_errors, interrupted = _apply_moves(
                 candidates, dest, catalog, log)
@@ -9199,6 +9331,13 @@ def _run_backup(args, log, stamp, plan_fn=None, mirror=None, plan_extra=None):
             # rc9 (N7 of the rc6 review): the conversion failures of a file that is
             # not planned and whose source is proven gone are forgotten
             _forget_gone_not_converted(not_converted, statuses, rows_by_key, catalog, log)
+        if left_rows and not interrupted and not stop_info:
+            try:
+                _clear_left_rows(left_rows, planned_keys, dest, catalog, log, last=True)
+            except KeyboardInterrupt:       # the next run does it
+                _say_stopping(log)
+                log.log("INTERRUPTED while checking the rows a stopped run left")
+                interrupted = True
         own_plan = resume.header["plan_id"] if resume is not None else plan_id
         if not interrupted and not stop_info and own_plan:
             # the copy finished: the plan this run saved or went on with is

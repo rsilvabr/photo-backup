@@ -6,6 +6,7 @@ import ctypes
 import itertools
 import os
 import shutil
+import sqlite3
 from pathlib import Path
 
 import pytest
@@ -16,9 +17,11 @@ import selective_backup as sb
 from conftest import argv_for, latest_log, snapshot
 from test_captureone import ICC, backup as c1_backup, machine, rels  # noqa: F401
 from test_captureone import restore as c1_restore
-from test_pb2a import (GROUP2, HOUR, JPEG, KINDS, PHOTO, bk, damage, execute, got,  # noqa: F401
-                       jxl_newer, key_of, plain_newer, rel_of, restore, run, write)
-from test_tiff_jxl import FAKE, backed, converted
+from test_pb1_jp25 import Killed
+from test_pb2a import (GROUP2, JPEG, KINDS, PHOTO, SHOOT, bk, damage, execute, got,  # noqa: F401
+                       group_rels, jxl_newer, key_of, mirror, plain_newer, rel_of, restore, rows,
+                       run, verify, write)
+from test_tiff_jxl import FAKE, backed
 from test_v05 import DERIVED, MASTER, jxl as jxl_bytes
 
 REAL_PACKAGE_NAME = c1._package_name        # conftest answers "no package" for every test
@@ -193,12 +196,12 @@ def program(folder, number):
     return str(path)
 
 
-def kept(bk, number):
+def kept(bk, number):  # noqa: F811
     """The same, kept in the backup's tools folder."""
     return program(bk.dest / sb.CATALOG_FOLDER / sb.TOOLS_FOLDER / f"jxl-photo {number}", number)
 
 
-def made_with(bk, name, number):
+def made_with(bk, name, number):  # noqa: F811
     """The catalog says that jxl-photo made this file's JXL."""
     execute(bk, ("UPDATE converted SET tool=? WHERE source_key=?",
                  (f"jxl-photo {number}" if number else "jxl-photo ?", key_of(name))))
@@ -495,3 +498,439 @@ def test_63_what_windows_answers(monkeypatch):
     assert REAL_PACKAGE_NAME() is None          # a Windows without packages
     monkeypatch.undo()
     assert REAL_PACKAGE_NAME() is None or isinstance(REAL_PACKAGE_NAME(), str)
+
+
+# ---- 2b-4: a row whose file left for good (the state table of the coder's report, S1-S22) ----------
+def left(bk, monkeypatch, name=JPEG, where="after", version=1):  # noqa: F811
+    """A plain copy becoming JXL, stopped hard once the copy has left (`before`: when it is
+    about to) and before the catalog is written: its row has no file, the JXL no rows."""
+    write(bk, name, version)
+    assert run(bk, "copy") == 0
+    assert rows(bk)[rel_of(name)][2]
+    real = sb._retire_replaced
+    done = []
+
+    def retire(status, *args, **kwargs):
+        if os.path.basename(status.planned.src) != name:
+            return real(status, *args, **kwargs)
+        if where == "after":
+            real(status, *args, **kwargs)
+        done.append(True)
+        patch.setattr(sb._Catalog, "commit", lambda self: None)
+        raise Killed()
+    with monkeypatch.context() as patch:
+        patch.setattr(sb, "_retire_replaced", retire)
+        with pytest.raises(Killed):
+            run(bk, "jxl")
+    assert done
+    sb._STOPPING.clear()
+    assert (rel_of(name) in backed(bk.dest)) == (where == "before")
+    assert rel_of(name) in rows(bk) and not group_rels(bk, name)
+
+
+def rc14_run(bk, monkeypatch, how="jxl", *extra):  # noqa: F811
+    """A run that clears no row, as rc13 and rc14: the JXL is there and the row stays."""
+    with monkeypatch.context() as patch:
+        patch.setattr(sb, "_clear_left_rows", lambda *_args, **_kwargs: [])
+        code = run(bk, how, *extra)
+    assert rel_of(JPEG) in rows(bk) or rel_of(PHOTO) in rows(bk) or rel_of(GROUP2) in rows(bk)
+    return code
+
+
+def clean(bk, name, version=1):  # noqa: F811
+    """No row of the copy, and a restore and both verifies end with exit 0."""
+    assert rel_of(name) not in rows(bk)
+    code, said, _detail = restore(bk)
+    assert code == 0 and got(bk, name) == version, said
+    assert name + ".jxl" not in said and "MISSING" not in str(said)
+    assert verify(bk) == 0 and verify(bk, kind="quick") == 0
+
+
+def named(bk, name):  # noqa: F811
+    """The row stays, and the restore names it as before (exit 1)."""
+    assert rel_of(name) in rows(bk) and rel_of(name) not in backed(bk.dest)
+    assert "ROW CLEARED" not in latest_log(bk.logs)
+    code, said, _detail = restore(bk)
+    assert code == 1 and {"MISSING_IN_BACKUP", "OTHER_VERSION"} & set(sum(said.values(), [])), said
+    assert verify(bk) == 1
+
+
+@pytest.mark.parametrize("name", KINDS)
+def test_s1_one_plain_run_after_the_stop(bk, monkeypatch, capsys, name):  # noqa: F811
+    left(bk, monkeypatch, name)
+    capsys.readouterr()
+    assert run(bk, "jxl") == 0
+    assert "Catalog: 1 row of copies that left in a stopped run cleared" in capsys.readouterr().out
+    assert "ROW CLEARED" in latest_log(bk.logs)
+    clean(bk, name)
+    before, tree = rows(bk), snapshot(bk.dest / "2019")
+    assert run(bk, "jxl") == 0                          # nothing more to do or to say
+    assert "ROW CLEARED" not in latest_log(bk.logs) and rows(bk) == before
+    assert snapshot(bk.dest / "2019") == tree
+
+
+def test_s1_many_at_once(bk, monkeypatch):  # noqa: F811
+    names = [f"m{index:02} [1] 50%.jpg" for index in range(12)]
+    for index, name in enumerate(names):
+        (bk.src / SHOOT / name).write_bytes(b"\xff\xd8 jpeg %d" % index * 9)
+    monkeypatch.setattr(sb, "CONVERT_COMMIT_S", 3600)
+    left(bk, monkeypatch)
+    assert run(bk, "jxl") == 0
+    assert not {rel_of(name) for name in names} & set(rows(bk))
+    clean(bk, JPEG)
+
+
+@pytest.mark.parametrize("name", KINDS)
+def test_s2_a_row_an_older_version_left(bk, monkeypatch, name):  # noqa: F811
+    left(bk, monkeypatch, name)
+    assert rc14_run(bk, monkeypatch) == 0
+    named(bk, name)
+    assert run(bk, "jxl") == 0
+    assert "ROW CLEARED" in latest_log(bk.logs)
+    clean(bk, name)
+
+
+@pytest.mark.parametrize("name", KINDS)
+def test_s3_the_source_changed_and_waits(bk, monkeypatch, name):  # noqa: F811
+    left(bk, monkeypatch, name)
+    assert rc14_run(bk, monkeypatch) == 0
+    write(bk, name, 2)
+    assert run(bk, "jxl") == 0
+    assert "SKIP CHANGED" in latest_log(bk.logs)
+    assert rel_of(name) not in rows(bk)
+    code, _said, _detail = restore(bk)
+    assert code == 0 and got(bk, name) == 1             # the version the backup holds
+
+
+@pytest.mark.parametrize("name", KINDS)
+def test_s4_the_source_changed_and_the_run_updates_it(bk, monkeypatch, name):  # noqa: F811
+    left(bk, monkeypatch, name)
+    assert rc14_run(bk, monkeypatch) == 0
+    write(bk, name, 2)
+    assert run(bk, "jxl", "--update-changed") == 0
+    clean(bk, name, 2)
+
+
+@pytest.mark.parametrize("name", KINDS)
+def test_s5_the_source_changed_before_the_next_run(bk, monkeypatch, name):  # noqa: F811
+    """No recorded JXL holds the row's bytes: it stays, and the restore names it."""
+    left(bk, monkeypatch, name)
+    write(bk, name, 2)
+    for _again in range(2):
+        assert run(bk, "jxl") == 0
+        assert "its JXL was made from other bytes" in latest_log(bk.logs)       # ROW KEPT: why
+        named(bk, name)
+        assert got(bk, name) == 2
+
+
+def test_s6_the_source_is_gone(bk, monkeypatch):  # noqa: F811
+    left(bk, monkeypatch)
+    assert rc14_run(bk, monkeypatch) == 0
+    (bk.src / rel_of(JPEG)).unlink()
+    assert run(bk, "jxl") == 0
+    assert rel_of(JPEG) in rows(bk) and "ROW CLEARED" not in latest_log(bk.logs)
+
+
+def test_s6_the_file_is_not_planned(bk, monkeypatch):  # noqa: F811
+    left(bk, monkeypatch)
+    assert rc14_run(bk, monkeypatch) == 0
+    before = rows(bk)
+    assert sb.main(argv_for(bk.src / "2019", bk.dest, bk.src, "--yes", "--jpeg", "jxl",
+                            "--unexported", "skip")) == 0
+    assert rows(bk) == before
+
+
+@pytest.mark.parametrize("held", ["the row's bytes", "other bytes"])
+def test_s7_the_file_is_there(bk, monkeypatch, held):  # noqa: F811
+    left(bk, monkeypatch)
+    assert rc14_run(bk, monkeypatch) == 0
+    path = bk.dest / rel_of(JPEG)
+    path.write_bytes((bk.src / rel_of(JPEG)).read_bytes() if held != "other bytes" else b"other")
+    assert run(bk, "jxl") == 0
+    assert "ROW CLEARED" not in latest_log(bk.logs)
+    assert (rel_of(JPEG) in rows(bk)) and path.exists()
+
+
+@pytest.mark.parametrize("where", ["the file is denied", "the folder is denied",
+                                   "the folder still lists it", "the folder does not answer"])
+@pytest.mark.parametrize("first", [True, False], ids=["before the copy", "after the copy"])
+def test_s8_not_known_is_never_absent(bk, monkeypatch, where, first):  # noqa: F811
+    left(bk, monkeypatch)
+    if first:
+        assert rc14_run(bk, monkeypatch) == 0
+    path = str(bk.dest / rel_of(JPEG))
+    real_absent, real_lstat, real_scandir = sb._proven_absent, os.lstat, os.scandir
+
+    def same(asked, wanted):
+        return os.path.normcase(str(asked).replace("\\\\?\\", "")) == os.path.normcase(wanted)
+
+    def lstat(asked, *args, **kwargs):
+        if same(asked, path) and where == "the file is denied":
+            raise PermissionError(13, "access is denied (test)")
+        return real_lstat(asked, *args, **kwargs)
+
+    class Listing(list):
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+    def scandir(asked="."):
+        if same(asked, os.path.dirname(path)):
+            if where == "the folder is denied":
+                raise PermissionError(5, "access is denied (test)")
+            if where == "the folder does not answer":
+                raise FileNotFoundError(2, "the network path was not found (test)")
+            if where == "the folder still lists it":        # a delete another program holds back
+                with real_scandir(asked) as entries:
+                    fake = type("Entry", (), {"name": JPEG.upper()})()
+                    return Listing([*entries, fake])
+        return real_scandir(asked)
+    asked = []
+
+    def absent(target, listings):
+        asked.append(target)
+        with monkeypatch.context() as patch:
+            patch.setattr(os, "lstat", lstat)
+            patch.setattr(os, "scandir", scandir)
+            return real_absent(target, listings)
+    with monkeypatch.context() as patch:
+        patch.setattr(sb, "_proven_absent", absent)
+        assert run(bk, "jxl") == 0
+    assert len(asked) == 2                                  # both looks
+    named(bk, JPEG)
+    assert run(bk, "jxl") == 0                              # it answers again
+    clean(bk, JPEG)
+
+
+@pytest.mark.parametrize("how", ["missing", "corrupt", "no answer", "locked", "no row"])
+@pytest.mark.parametrize("page", [0, 1])
+def test_s9_the_group_is_not_whole(bk, monkeypatch, how, page):  # noqa: F811
+    """What proves nothing at the moment it is asked. (A page that is gone or damaged is made
+    again by the run itself; here the look comes right after it went.)"""
+    left(bk, monkeypatch, GROUP2)
+    assert rc14_run(bk, monkeypatch) == 0
+    rel = group_rels(bk, GROUP2)[page]
+    real, real_sha = sb._clear_left_rows, sb._sha256_file
+
+    def sha(path, *args, **kwargs):
+        if os.path.basename(str(path)) == os.path.basename(rel):
+            raise PermissionError(13, "in use (test)")
+        return real_sha(path, *args, **kwargs)
+
+    looks = []
+
+    def clear(*args, **kwargs):
+        looks.append(True)
+        with monkeypatch.context() as patch:
+            if how in ("missing", "corrupt", "no row") and len(looks) == 2:
+                pass                                    # done before the first look
+            elif how == "locked":
+                patch.setattr(sb, "_sha256_file", sha)
+            elif how == "no answer":
+                away = bk.dest / (rel + ".away")
+                (bk.dest / rel).rename(away)
+                try:
+                    return real(*args, **kwargs)
+                finally:
+                    away.rename(bk.dest / rel)
+            elif how == "no row":
+                catalog = args[3]
+                catalog.conn.execute("DELETE FROM files WHERE key=?",
+                                     (rel.replace("/", "\\").casefold(),))
+            else:
+                damage(bk, rel, how)
+            return real(*args, **kwargs)
+    with monkeypatch.context() as patch:
+        patch.setattr(sb, "_clear_left_rows", clear)
+        run(bk, "jxl")
+    assert len(looks) == 2 and rel_of(GROUP2) in rows(bk)
+    assert "ROW CLEARED" not in latest_log(bk.logs) and "ROW KEPT" in latest_log(bk.logs)
+    for _again in range(3):         # damage with its size and date kept: only its bytes tell
+        assert run(bk, "jxl") == 0
+    if how == "corrupt":
+        named(bk, GROUP2)           # until a full verify finds it and it is made again (G7)
+        (bk.dest / rel).unlink()
+        assert run(bk, "jxl") == 0
+    clean(bk, GROUP2)
+
+
+@pytest.mark.parametrize("name", KINDS)
+def test_s10_other_bytes(bk, monkeypatch, name):  # noqa: F811
+    left(bk, monkeypatch, name)
+    execute(bk, ("UPDATE files SET sha256=? WHERE key=?", ("0" * 64, key_of(name))))
+    assert run(bk, "jxl") == 0
+    named(bk, name)
+
+
+def test_s11_a_row_without_a_hash_stays(bk, monkeypatch):  # noqa: F811
+    left(bk, monkeypatch)
+    execute(bk, ("UPDATE files SET sha256=NULL WHERE key=?", (key_of(JPEG),)))
+    assert run(bk, "jxl") == 0
+    named(bk, JPEG)
+    # the way out: its plain copy once more, then JXL again
+    assert run(bk, "copy") == 0
+    assert run(bk, "jxl") == 0
+    clean(bk, JPEG)
+
+
+@pytest.mark.parametrize("tool, name, cleared", [
+    ("2.31.1", PHOTO, False), (None, PHOTO, False), ("2.31.2-dev1", GROUP2, False),
+    ("2.31.2-dev2", PHOTO, True), ("2.31.1", JPEG, True)])
+def test_s12_a_jxl_that_could_not_say_what_it_leaves_out(bk, monkeypatch, tool, name,  # noqa: F811
+                                                         cleared):
+    left(bk, monkeypatch, name)
+    assert rc14_run(bk, monkeypatch) == 0
+    made_with(bk, name, tool)
+    assert run(bk, "jxl") == 0
+    assert (rel_of(name) not in rows(bk)) == cleared
+    if not cleared:
+        named(bk, name)
+        assert run(bk, "jxl", "--reconvert-older") == 0
+    clean(bk, name)
+
+
+@pytest.mark.parametrize("reason", [sb._KEPT_AS_TIFF_REASON, sb._LEFT_OUT_REASON])
+def test_s13_a_file_kept_as_it_is(bk, monkeypatch, reason):  # noqa: F811
+    """JP-25, JP-26: the TIFF itself is the backup, an old JXL of it is not the whole photo."""
+    left(bk, monkeypatch, PHOTO)
+    assert rc14_run(bk, monkeypatch) == 0
+    stat = os.stat(bk.src / rel_of(PHOTO))
+    rel = rel_of(PHOTO).replace("/", "\\")
+    execute(bk, ("INSERT INTO not_converted(key, rel, size, mtime_ns, tool, settings, reason, "
+                 "failures, last_at) VALUES(?, ?, ?, ?, 'jxl-photo 9.9.9', ?, ?, 1, 'x')",
+                 (rel.casefold(), rel, stat.st_size, stat.st_mtime_ns,
+                  sb._profile_settings("jxl"), reason + "photoshop-layers")))
+    assert run(bk, "jxl", "--no-convert") == 0
+    named(bk, PHOTO)
+
+
+@pytest.mark.parametrize("how", ["no convert", "it fails", "copy now"])
+@pytest.mark.parametrize("rc14", [False, True])
+def test_s14_s15_the_file_itself_is_copied_again(bk, monkeypatch, how, rc14):  # noqa: F811
+    left(bk, monkeypatch)
+    if rc14 and how != "copy now":
+        pytest.skip("its JXL is there: nothing is copied")
+    if rc14:
+        assert rc14_run(bk, monkeypatch) == 0
+    if how == "it fails":
+        monkeypatch.setenv("FAKE_JXLPHOTO_FAIL", "exit")
+    code = run(bk, "copy" if how == "copy now" else "jxl",
+               *(["--no-convert"] if how == "no convert" else []))
+    assert code == (1 if how == "it fails" else 0)
+    assert "ROW CLEARED" not in latest_log(bk.logs)
+    assert rows(bk)[rel_of(JPEG)][2] and rel_of(JPEG) in backed(bk.dest)
+    code, said, _detail = restore(bk)
+    assert code == 0 and got(bk, JPEG) == 1, said
+
+
+@pytest.mark.parametrize("name", KINDS)
+def test_s16_stopped_before_the_copy_leaves(bk, monkeypatch, name):  # noqa: F811
+    left(bk, monkeypatch, name, where="before")
+    assert run(bk, "jxl") == 0
+    assert "ROW CLEARED" not in latest_log(bk.logs)
+    clean(bk, name)
+
+
+@pytest.mark.parametrize("name", KINDS)
+def test_s18_a_resume(bk, monkeypatch, name):  # noqa: F811
+    left(bk, monkeypatch, name)
+    assert run(bk, "jxl", "--resume") == 0
+    assert "ROW CLEARED" in latest_log(bk.logs)
+    clean(bk, name)
+
+
+@pytest.mark.parametrize("rc14", [False, True])
+@pytest.mark.parametrize("name", KINDS)
+def test_s19_the_mirror(bk, monkeypatch, capsys, name, rc14):  # noqa: F811
+    left(bk, monkeypatch, name)
+    if rc14:
+        assert rc14_run(bk, monkeypatch) == 0
+    assert mirror(bk) == 0, capsys.readouterr().out
+    clean(bk, name)
+
+
+@pytest.mark.parametrize("rc14", [False, True])
+def test_s20_what_only_reads_writes_nothing(bk, monkeypatch, rc14):  # noqa: F811
+    left(bk, monkeypatch)
+    if rc14:
+        assert rc14_run(bk, monkeypatch) == 0
+    held = rows(bk)
+    tree = {rel: what for rel, what in snapshot(bk.dest).items() if "catalog" not in rel}
+    assert run(bk, "jxl", "--dry-run") == 0
+    assert verify(bk) == 1
+    assert restore(bk)[0] == 1
+    assert restore(bk, "--dry-run")[0] == 1
+    assert rows(bk) == held
+    assert {rel: what for rel, what in snapshot(bk.dest).items() if "catalog" not in rel} == tree
+
+
+@pytest.mark.parametrize("look", [0, 1])
+def test_s21_ctrl_c_while_it_looks(bk, monkeypatch, look):  # noqa: F811
+    left(bk, monkeypatch)
+    real, asked = sb._clear_left_rows, []
+
+    def clear(*args, **kwargs):
+        asked.append(True)
+        if len(asked) == look + 1:
+            raise KeyboardInterrupt
+        return real(*args, **kwargs)
+    with monkeypatch.context() as patch:
+        patch.setattr(sb, "_clear_left_rows", clear)
+        assert run(bk, "jxl") == 130
+    assert rel_of(JPEG) in rows(bk)
+    assert run(bk, "jxl") == 0
+    clean(bk, JPEG)
+
+
+def test_s21_a_catalog_that_cannot_be_written(bk, monkeypatch):  # noqa: F811
+    left(bk, monkeypatch)
+    assert rc14_run(bk, monkeypatch) == 0
+    held = rows(bk)
+
+    def locked(self, key):
+        raise sqlite3.OperationalError("database is locked (test)")
+    with monkeypatch.context() as patch:
+        patch.setattr(sb._Catalog, "delete", locked)
+        assert run(bk, "jxl") == 2
+    assert rows(bk) == held
+    assert run(bk, "jxl") == 0
+    clean(bk, JPEG)
+
+
+def test_s22_the_library_moved_to_another_drive_letter(bk, monkeypatch):  # noqa: F811
+    left(bk, monkeypatch)
+    execute(bk, ("UPDATE files SET source_path=? WHERE key=?",
+                 ("Q:\\" + rel_of(JPEG).replace("/", "\\"), key_of(JPEG))))
+    assert run(bk, "jxl") == 0
+    clean(bk, JPEG)
+
+
+def test_s_a_name_that_is_another_planned_file(bk, monkeypatch):  # noqa: F811
+    left(bk, monkeypatch)
+    assert rc14_run(bk, monkeypatch) == 0
+    catalog = sb._Catalog(str(bk.dest), create=True)
+    try:
+        item = sb.PlannedFile(str(bk.src / rel_of(JPEG)), rel_of(JPEG).replace("/", "\\") + ".jxl",
+                              1, 1, "unexported", sb.JPEG_CONVERT)
+        status = sb.FileStatus(item, "", sb.ST_UP_TO_DATE)
+        log = type("Log", (), {"log": lambda *_a: None, "out": lambda *_a: None})()
+        sb._clear_left_rows([status], {key_of(JPEG)}, str(bk.dest), catalog, log)
+        assert catalog.has_file(key_of(JPEG))
+        assert sb._clear_left_rows([status], set(), str(bk.dest), catalog, log) == []
+        assert not catalog.has_file(key_of(JPEG))
+    finally:
+        catalog.close()
+
+
+def test_s_a_healthy_backup_is_never_asked(bk, monkeypatch):  # noqa: F811
+    """No row without its file: no listing, no JXL read, no commit more."""
+    for name in KINDS:
+        write(bk, name, 1)
+    assert run(bk, "copy") == 0
+    monkeypatch.setattr(sb, "_proven_absent", lambda *_args: pytest.fail("asked"))
+    assert run(bk, "jxl") == 0                          # a migration
+    assert run(bk, "jxl") == 0
+    assert run(bk, "jxl", "--no-convert") == 0
+    assert run(bk, "copy") == 0

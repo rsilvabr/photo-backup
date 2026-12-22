@@ -117,6 +117,20 @@ The next backup run mends both. With `--no-convert` the catalog is written every
 `CONVERT_COMMIT_S` seconds too, and the next run records any copy left without
 its row *(rc14)*.
 
+*(v0.14.0)* The other way round, a hard stop while plain copies become JXL (a window
+closed in the middle of a long migration) leaves up to `CONVERT_COMMIT_S` seconds
+of copies that have left with their rows still in the catalog. The next run makes
+their JXL again and takes those rows out (`ROW CLEARED` in the log, a `Catalog:`
+line on the screen); until v0.14.0 they stayed, and every restore and `--verify`
+ended with exit 1 although the photos were right. Only the row goes, never a file,
+and only with proof: the copy is not there (its folder was listed), and its JXL
+was read, is whole and was made from the very bytes the row recorded. Any other row
+without a file stays, is named as before, and the log says why (`ROW KEPT`): the
+source changed before the next run, the row never had a SHA-256 (a copy adopted
+and never verified: run `--verify full` once before a big migration), a JXL that is
+damaged or cannot be read, a file no longer planned. Ctrl+C leaves none of this:
+stop a migration with it, not by closing the window.
+
 ## What the backup sets aside, and for how long
 
 What leaves the backup's tree is one of three kinds. Each has a folder per run
