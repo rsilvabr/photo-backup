@@ -2665,6 +2665,7 @@ class _Quiet:
     noted: int = 0              # nothing wrote to them since their copy: not read
     waiting: list = field(default_factory=list)     # (planned, change time): touched, not read yet
     stale: list = field(default_factory=list)       # planned: the row is of another version, not read yet
+    beside: list = field(default_factory=list)      # planned: a plain copy and a JXL of two versions, both stay
     no_hash: int = 0            # the catalog has nothing to compare them with
     no_time: int = 0            # the disk of the source has no change times
     touched: int = 0            # read, and their bytes are the recorded ones
@@ -2776,8 +2777,10 @@ def _quiet_edits(statuses, groups, rows_by_key, notes, times, dest, log, args, a
     if chosen:
         total = sum(item[3] for item in chosen)
         left = len(candidates) - len(chosen)
-        log.out(f"Reading {_num(len(chosen))} files of the source ({_gb(total)}) that something wrote "
-                f"to or touched since their backup, with the same size: only other bytes are a change"
+        both = sum(item[3] > statuses[item[0]].planned.size for item in chosen)     # its copy is read too
+        log.out(f"Reading {_num(len(chosen))} files of the source ({_gb(total)}"
+                + (f", with the backup's copies of {_num(both)} of them" if both else "") + ") that something wrote "
+                "to or touched since their backup, with the same size: only other bytes are a change"
                 + (f"; {_num(left)} more in the next runs (CHECK_MAX_GB, --check-gb)" if left else ""))
         speed, last_report, started = _Speed(), time.monotonic(), time.monotonic()
         for number, (index, what, now, size) in enumerate(chosen, 1):
@@ -2819,6 +2822,7 @@ def _quiet_edits(statuses, groups, rows_by_key, notes, times, dest, log, args, a
                 and (times.get(base.key), base.sha256) not in notes.get(base.key, ())):
             # nobody knows yet which of the two is the source's: the JXL retires no copy
             result[index] = _replace_fields(result[index], replaces=None)
+            found.beside.append(result[index].planned)
             log.log(f"COPY KEPT BESIDE ITS JXL {_own_rel(result[index].planned)}: they are of two versions "
                     f"with the same size and date, and the source was not read")
     if found.waiting:
@@ -9546,7 +9550,7 @@ def _convert_all(args, statuses, dest, stamp, catalog, log, keep_old_file=None, 
             serve_said.append(True)
             log.out(f"JXL-PHOTO SERVE NOT USED: {servers.unavailable}; one jxl-photo per file "
                     f"from now on")
-        recordable = False
+        recordable = short = False
         kept = None                     # JP-25: a JXL that would leave part of its TIFF out
         left = None                     # JP-26: a file jxl-photo leaves out on purpose (rc13)
         if future is not None:
@@ -9555,7 +9559,8 @@ def _convert_all(args, statuses, dest, stamp, catalog, log, keep_old_file=None, 
             except _ConvertFailed as exc:
                 why = str(exc)
                 recordable = exc.counts and not _STOPPING.is_set()
-                if exc.no_room and not _STOPPING.is_set():
+                short = exc.no_room and not _STOPPING.is_set()
+                if short:
                     info.setdefault("no_room", []).append(status.planned.rel[:-len(".jxl")])
             except Exception as exc:
                 why = f"{type(exc).__name__}: {exc}"
@@ -9647,6 +9652,7 @@ def _convert_all(args, statuses, dest, stamp, catalog, log, keep_old_file=None, 
                         f"JXL had already left: the TIFF is copied as it is")
             else:
                 info["failed"] += 1
+                info["failed_short"] = info.get("failed_short", 0) + short
                 log.log(f"CONVERT FAILED {status.planned.rel[:-len('.jxl')]}: {why}")
             if recordable:              # written at the end, with proof (M2)
                 failures.append((status, why))
@@ -11234,7 +11240,11 @@ def _run_backup(args, log, stamp, plan_fn=None, mirror=None, plan_extra=None):
              "nothing wrote to them since their backup"),
             (len(quiet.stale), sum(item.size for item in quiet.stale),
              "like the source, their record of another date, not read yet",
-             "a real run reads more" if args.dry_run else "the next runs read them"),
+             "a real run reads more" if args.dry_run
+             else "the next runs read them; a restore can refuse them until then"),
+            (len(quiet.beside), sum(item.size for item in quiet.beside),
+             "kept twice, as JXL and as it is: two versions",
+             "the source was not read; if this line stays, give the photo a new date"),
             (quiet.no_hash, None, "recorded without a SHA-256",
              "an edit that keeps size and date is not seen; --verify full fills it"),
             (0 if times else quiet.no_time, None, "from a disk without change times",
@@ -11959,10 +11969,12 @@ def _run_backup(args, log, stamp, plan_fn=None, mirror=None, plan_extra=None):
                 log.out(f"  {_num(convert_info['retired'])} copies in the backup replaced by "
                         f"their JXL ({'; '.join(parts)})")
             if convert_info["failed"]:
+                short = convert_info.get("failed_short", 0)
                 log.out(f"  {_num(convert_info['failed'])} copied as they are: the conversion "
                         f"failed (CONVERT FAILED in the log)"
                         + (f"; one that fails in {CONVERT_GIVE_UP_AFTER} runs in a row is not "
-                           f"tried again" if CONVERT_GIVE_UP_AFTER > 0 else ""))
+                           f"tried again" + (", unless the work disk was short of room" if short else "")
+                           if CONVERT_GIVE_UP_AFTER > 0 and convert_info["failed"] > short else ""))
         no_room = convert_info.get("no_room") or []
         if no_room:
             log.out(f"WORK DISK SHORT OF ROOM: {_num(len(no_room))} file"

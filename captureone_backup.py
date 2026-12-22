@@ -693,7 +693,8 @@ def run_backup(args, log, stamp):
         print(f"Cannot use {backup} as the backup folder: {exc}", file=sys.stderr)
         log.log(f"Cannot use {backup} as the backup folder: {exc}; nothing copied")
         return 2
-    failed = []
+    failed = []         # also a copy that could not be read again: not one of to_copy
+    copied = 0
     versions = 0
     started = False
     try:
@@ -739,6 +740,7 @@ def run_backup(args, log, stamp):
                 sb._copy_file(status.planned, status.dst, sb.VERIFY_COPY,
                               before_final=before_final, no_clobber=status.status == sb.ST_NEW,
                               landed=record)
+                copied += 1
             except KeyboardInterrupt:
                 raise
             except Exception as exc:
@@ -786,7 +788,7 @@ def run_backup(args, log, stamp):
             log.log(f"ERROR {name} not written: {exc}")
     log.csv("_gone.csv", ["rel", "size", "source_path"],
             [(row.rel, row.size, row.source_path) for row in gone])
-    log.out(f"Result:    copied {sb._num(len(to_copy) - len(failed))}, "
+    log.out(f"Result:    copied {sb._num(copied)}, "
             f"old copies kept in versions {sb._num(versions)}, failed {sb._num(len(failed))}, "
             f"kept although gone from Capture One {sb._num(len(gone))}")
     if not_read:

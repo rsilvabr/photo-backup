@@ -60,12 +60,25 @@ time is not the one the backup noted is read and compared with its recorded SHA-
 - **The same bytes** (rights, attributes or a name changed): noted, nothing copied.
 - **Other bytes**: a changed photo *without a new date*. It is what an edit of yours looks like,
   and damage too, so only you replace the old copy: the menu asks, `always` does not cover
-  it, and a run without a person leaves it, named, exit 1. If the change was yours, say yes
+  it (one exception, below), and a run without a person leaves it, named, exit 1. If the change was yours, say yes
   (or `--changed replace`). If it was not, say no: the copy in the backup still holds the
   bytes of the day it was made.
 - At most `CHECK_MAX_GB` (50) are read a run, the newest change first; the rest is counted on
-  the screen (*not read yet*, exit 0) and read by the next runs. New rights on the whole
+  the screen (*not read yet*, exit 0) and read by the next runs. After an old catalog was put
+  back, or when the dates of the source and of the backup moved together (summer time on FAT32),
+  those files are read before all others: an edit of today can then wait some nights, and a
+  restore can refuse a photo whose turn has not come (`CORRUPT_IN_BACKUP`). `--check-gb 0` reads all at once. New rights on the whole
   library touch every file: the run says so, with the hours it takes.
+
+**The one exception to `always`**: a TIFF or JPEG kept as JXL, edited while its line was plain
+(`copy`), so that its older JXL waits beside the plain copy; edited again without a new date; and
+its line is JXL again. With `always` that last edit becomes the new JXL without a question of its
+own. The two older versions are kept (`originals\` or `versions\`).
+
+**A photo kept twice** *(v0.14.1)*: with such a line and a source on a disk without change times,
+the backup can hold a plain copy and a JXL of two versions and not know which one is yours. Both
+stay, the screen counts them (*kept twice, as JXL and as it is*), a restore gives the one recorded
+last and exits 1. Give the photo a new date and back up again.
 
 **Not seen**, and then `--verify full` names it `SOURCE_CORRUPT_SUSPECT` (or `DEST_DIFFERS`):
 
@@ -86,6 +99,14 @@ program that saves it, or in PowerShell `(Get-Item -LiteralPath "D:\2025\DSC_1.N
 back up again. It is a changed photo then, and a yes replaces the copy. If the change was not yours,
 do not: with `SOURCE_CORRUPT_SUSPECT` the copy in the backup still holds the bytes of the day it was
 made.
+
+### Known limitation: the library under another letter
+
+When the library moves to another drive letter or folder, and the photos are the same, the next
+backup copies nothing and exits 0, but the catalog keeps the old place of each file until it is
+copied again: `--verify` then says `SOURCE_MISSING` for them, exit 1. The backup is right:
+with `--verify full` each of these lines says that the backup copy's hash was verified, and
+damage still has its own status (`DEST_CORRUPT`).
 
 ### What is checked
 

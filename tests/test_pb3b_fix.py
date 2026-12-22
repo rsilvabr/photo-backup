@@ -29,6 +29,7 @@ from test_pb3b_quiet import (BESIDE, EDITED, OLD, OTHER, TOUCHED, catalog_bytes,
 from test_pb3b_small import capture  # noqa: F401
 
 THIRD = b"Photo One " * 300
+TWICE = "kept twice, as JXL and as it is: two versions"
 STALE = "like the source, their record of another date, not read yet"
 WHOLE = "rel, size, mtime_ns, sha256, copied_at, verified_at"
 
@@ -368,7 +369,10 @@ def test_r3_past_the_limit(shoot, read, capsys):
     assert row_count(capsys.readouterr().out, STALE) == "1"
     read.clear()
     assert run(shoot, "--check-gb", "1e-9") == 0 and len(read) == 1
-    assert row_count(capsys.readouterr().out, STALE) == "1" and "NOT READ YET" in log(shoot)
+    out = capsys.readouterr().out
+    assert row_count(out, STALE) == "1" and "NOT READ YET" in log(shoot)
+    assert "Reading 1 files of the source (0.0 GB, with the backup's copies of 1 of them) that" in out
+    assert "a restore can refuse them until then" in out
     left = next(name for name in (PHOTO, TWIN) if name not in read)
     assert row_of(shoot, left) == before[left] and restore(shoot)[0] == 0
     assert run(shoot, "--check-gb", "1e-9") == 0 and len(read) == 2
@@ -428,7 +432,7 @@ def test_r7_the_rows_that_are_of_another_version_come_first():
 
 
 @pytest.mark.parametrize("held", [False, True])
-def test_r8_the_capture_one_backup(capture, held):
+def test_r8_the_capture_one_backup(capture, held, capsys):
     """Its databases keep their size: cut before the row, the new file must come back."""
     styles, dest, argv_ = capture
     path = styles / "a [1] 50%.costyle"
@@ -448,7 +452,9 @@ def test_r8_the_capture_one_backup(capture, held):
     before = row()
     if held:
         with Held(copy, share=0):
+            capsys.readouterr()
             assert c1.main(argv_) == 1 and row() == before
+        assert "copied 0, old copies kept in versions 0, failed 1," in capsys.readouterr().out     # rc3: -1
     assert c1.main(argv_) == 0
     assert (row().sha256, row().mtime_ns) == (sha(copy), stamp)
     assert c1.main(["--verify", str(dest)]) == 0
@@ -577,6 +583,40 @@ def test_c4_a_jxl_retires_no_copy_of_another_version_unread(newer_twin, monkeypa
     assert (bk.dest / rel_of(TIFF)).exists() and back(bk) == bk.path.read_bytes()
 
 
+def test_c4_kept_twice_is_on_the_screen_until_a_new_date(newer_twin, monkeypatch, capsys):
+    """A disk without change times: the two stay for ever, and only the log said so."""
+    bk = newer_twin
+    monkeypatch.setattr(sb, "_folder_times", lambda folder: {})
+    for _night in range(2):
+        capsys.readouterr()
+        assert run_tiff(bk, "jxl") == 0
+        out = capsys.readouterr().out
+        assert row_count(out, TWICE) == "1" and "give the photo a new date" in out
+    stamp = bk.path.stat().st_mtime_ns + 9 * HOUR
+    os.utime(bk.path, ns=(stamp, stamp))
+    assert run_tiff(bk, "jxl", "--changed", "always") == 0
+    assert not (bk.dest / rel_of(TIFF)).exists() and back(bk) == bk.path.read_bytes()
+    capsys.readouterr()
+    assert run_tiff(bk, "jxl") == 0 and TWICE not in capsys.readouterr().out
+
+
+def test_c4_the_one_edit_that_always_covers(bk):
+    """docs/verifying.md: an older JXL waits beside the plain copy, the line is JXL again. Without an
+    answer it is left; `always` makes the JXL of it, and both older versions are kept."""
+    path = write_tiff(bk, TIFF, 1)
+    assert run_tiff(bk, "jxl") == 0
+    path.write_bytes(path.read_bytes() + b"second")
+    stamp = path.stat().st_mtime_ns
+    assert run_tiff(bk, "copy", "--changed", "always") == 0
+    second = path.read_bytes()
+    edit(path, second[:-6] + b"third!")
+    assert path.stat().st_mtime_ns != stamp and group_rels(bk, TIFF)
+    assert run_tiff(bk, "jxl") == 1 and (bk.dest / rel_of(TIFF)).read_bytes() == second
+    assert run_tiff(bk, "jxl", "--changed", "always") == 0
+    assert back(bk) == path.read_bytes() and second in [
+        data for datas in set_aside(bk, "originals").values() for data in datas]
+
+
 def test_c4_the_source_went_back_to_the_jxl(newer_twin):
     """Read, and it is the JXL's version: the copy leaves as before."""
     bk = newer_twin
@@ -614,10 +654,26 @@ def test_w7_short_of_room_is_no_night(bk, monkeypatch, capsys, little_room):
         out = capsys.readouterr().out
         assert "WORK DISK SHORT OF ROOM: 1 file could not be converted: " in out and TIFF in out
         assert "short of room" in log(bk) and (bk.dest / rel_of(TIFF)).exists()
+        assert "tried again in every run" in out and "runs in a row is not tried again" not in out
     little_room["free"] = None                      # room again: now it is the file's own failure
-    assert [run_tiff(bk, "jxl") for _night in range(3)] == [1, 1, 0]
+    assert run_tiff(bk, "jxl") == 1
+    assert "runs in a row is not tried again\n" in capsys.readouterr().out
+    assert [run_tiff(bk, "jxl") for _night in range(2)] == [1, 0]
     monkeypatch.delenv("FAKE_JXLPHOTO_FAIL")
     assert run_tiff(bk, "jxl", "--retry-conversions") == 0 and (bk.dest / rel_of(TIFF + ".jxl")).exists()
+
+
+def test_w7_two_failures_of_two_kinds(bk, monkeypatch, capsys):
+    """One for want of room, one the file's own: the two lines say who is tried again."""
+    write_tiff(bk, TIFF, 1)
+    write_tiff(bk, GROUP2, 1)
+    monkeypatch.setenv("FAKE_JXLPHOTO_FAIL", "exit")
+    left = ["short of room"]
+    monkeypatch.setattr(sb, "_short_of_room", lambda *_args: left.pop() if left else None)
+    assert run_tiff(bk, "jxl") == 1
+    out = capsys.readouterr().out
+    assert "2 copied as they are" in out and "SHORT OF ROOM: 1 file " in out
+    assert "is not tried again, unless the work disk was short of room\n" in out
 
 
 def test_w7_what_counts_as_short(monkeypatch, little_room, tmp_path):

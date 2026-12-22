@@ -49,10 +49,11 @@ On every run, each planned file is compared against the destination:
   asked, and its copy too. The same bytes (a time zone, a restored library): the catalog and the
   copy take the date, nothing is copied, no question. A copy that holds other bytes than were
   recorded is damaged: copied again, as above. More than `CHECK_MAX_GB` (50) a run waits for the
-  next ones, counted, exit 0.
+  next ones, counted, exit 0; the source and the copy both count, so many new dates take twice
+  the nights their photos alone would.
 - **An edit that keeps the size and the date** is seen on an NTFS disk, and asked about by
-  itself: `always` and `--update-changed` do not cover it (`--allow-undated`)
-  ([how](verifying.md#an-edit-that-keeps-size-and-date)).
+  itself, also after `always` and with `--update-changed` (`--allow-undated` lets it through)
+  ([how, and the one exception](verifying.md#an-edit-that-keeps-size-and-date)).
 - **Same bytes, new date.** Capture One rewrites every `.cos` of a folder it
   opens, without changing them. Such a file is still copied, but when the bytes
   copied are identical to the old copy, the old copy is not kept in the versions

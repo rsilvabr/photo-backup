@@ -73,7 +73,7 @@ Replace them? [y/N, Enter = no; list = all names; always / never = remember it]
   damage. A group of its own; Enter is no. Asked about after `always` too, and left, named, with
   result 1 when nobody is there. The copy step reads more files than the dry-run: one it finds
   itself waits for the next run's question
-  ([more](verifying.md#an-edit-that-keeps-size-and-date)).
+  ([more, and the one exception](verifying.md#an-edit-that-keeps-size-and-date)).
 - **Far too many** (more than `CHANGED_ODD_MIN`, and more than `CHANGED_ODD_PERCENT` % of the files
   compared or more than `CHANGED_ODD_MANY`) is no normal day, unless you exported or re-encoded them
   again: you type their number to replace them, also after `always`. Enter leaves them.
