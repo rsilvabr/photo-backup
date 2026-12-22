@@ -500,7 +500,8 @@ changing the encoder.
   decodes every page it writes and compares it with that page of the TIFF
   before the page takes its final name: a lossless page must decode to the
   same pixels, a lossy one must hold the same image (mean brightness within
-  0.7× to 1/0.7× of the TIFF's, PSNR at least 20 dB). A page that fails, or
+  0.7× to 1/0.7× of the TIFF's, PSNR at least 32 dB up to distance 0.1, 25 dB
+  up to 0.25, 22 dB up to 0.5 and 20 dB above). A page that fails, or
   that cannot be checked (djxl failed or timed out, a 12-bit or float page
   without imagecodecs), is an error: no JXL for it, and a non-zero exit (JP-9).
   The check needs djxl on PATH: without it the run stops before any file, with

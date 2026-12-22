@@ -112,7 +112,10 @@ The restore gives one of them and names the other:
 - With `--convert-back none` (or `lossless` for a lossy JXL) the two have
   different names, and both come back.
 
-The next backup run puts the backup in order: run it once more when you can.
+After a stop, the next backup run puts this in order: run it once more when you
+can. An older JXL that **waits** (a file that changed, its line now `copy`) is
+another matter: it stays, and every restore ends with exit 1, until a run with
+`--update-changed` (the mirror: any run) sets it aside.
 
 A restored file gets the date its copy has in the backup. When that date is
 the catalog's within `MTIME_TOLERANCE_S` (a backup disk in FAT/exFAT keeps

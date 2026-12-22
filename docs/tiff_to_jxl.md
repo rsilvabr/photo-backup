@@ -120,9 +120,9 @@ copies it into the backup, each file read back and checked against its SHA-256
   before the page took its name** (`--verify-roundtrip`, jxl-photo 2.31.0-rc1
   or newer: [JP-20](jxlphoto_contract.md#jp-20--every-page-is-checked-before-it-takes-its-name)):
   a lossless page decodes to the same pixels; a lossy one holds the same image
-  — its brightness and a PSNR of at least 20 dB catch a black or scrambled
-  encode, not a small loss (real NX Studio TIFFs at distance 0.05 measured 45
-  to 68 dB). A page that fails, or cannot be checked, fails the whole TIFF;
+  — its brightness and a PSNR of at least 32 dB up to distance 0.1 (25 dB up
+  to 0.25, 22 dB up to 0.5, 20 dB above) catch a black or scrambled encode, not a
+  small loss (real NX Studio TIFFs at distance 0.05 measured 45 to 68 dB). A page that fails, or cannot be checked, fails the whole TIFF;
 - every JXL says it was made from the very bytes this run read: its
   `jxlphoto-srcsum` mark is the SHA-256 of the TIFF, taken by photo-backup
   before the conversion;
@@ -254,13 +254,22 @@ itself: `--reconvert-older` does it (every TIFF of an older jxl-photo, once).
 
 ### Known limitation: a restore right after a stop inside one TIFF
 
-*(v0.14.0-rc14)* One state is left: a hard stop (`taskkill /F`, a power cut) in
-the instant when the old JXL of a file has left and the new one is not recorded
-yet. A restore made **before the next backup run** then says `MISSING_IN_BACKUP`
-or `CORRUPT_IN_BACKUP` for that one file, exit 1; it never hides it, and the old
-JXL is in `versions\` (the mirror: its trash). The next backup run makes the JXL
-again ([below](#a-jxl-missing-or-damaged-in-the-backup)): run the backup once
-more, then restore. Ctrl+C does not stop there: it waits for the file.
+*(v0.14.0-rc14)* Two states are left after a hard stop (`taskkill /F`, a window
+closed, a power cut), until the next backup run:
+
+- **While a new JXL takes the place of an old one**: the old one has left and the
+  new one is not recorded yet. A restore made **before the next backup run** says
+  `MISSING_IN_BACKUP` or `CORRUPT_IN_BACKUP` for that one file, exit 1; it never
+  hides it, and the old JXL is in `versions\` (the mirror: its trash). The next run
+  makes the JXL again ([below](#a-jxl-missing-or-damaged-in-the-backup)).
+- **While plain copies become JXL**: the copies of the last seconds have left (a
+  JPEG copy is deleted, a TIFF copy is in `originals\`) and their JXL are there
+  without a row. Before the next run a restore says `MISSING_IN_BACKUP` for each,
+  exit 1. The next run makes those JXL again, and *(v0.14.0)* takes the old rows
+  out ([how](reruns_and_moves.md#pause-and-resume-a-long-run)).
+
+So: run the backup once more, then restore. Ctrl+C does not stop there: it waits
+for the file and writes the catalog.
 
 What rc13 listed here is mended: a file that is in the backup as itself and as
 JXL comes back right ([restoring](restoring.md#one-file-in-the-backup-twice)).
@@ -360,8 +369,10 @@ and other bytes, the next run makes them all again from the source, **without
 in the middle of a replacement leaves, and a JXL deleted by hand.
 
 - The log says `JXL DAMAGED OR MISSING <file>: <why>; made again`, the summary
-  counts it in its own row. What is still there goes to `versions\` (the mirror:
-  its trash; it does not count in `MIRROR_MAX_DELETE_PERCENT`).
+  counts it in its own row. What is still there goes to `versions\` (the mirror: a
+  sound page to its trash, where it does not count in `MIRROR_MAX_DELETE_PERCENT`;
+  a JXL with other bytes than its row's to `versions\`, as any file it did not
+  write).
 - If the conversion fails, or with `--no-convert`, the TIFF or JPEG is copied as
   it is.
 - A JXL whose bytes are right and only its date is another (a backup copied to a
