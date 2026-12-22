@@ -4,7 +4,7 @@ Backs up the photos you kept, found through the exports you already make: each e
 
 Also keeps **Capture One itself**: the ICC profiles, film curves and styles your edits name, with your presets and workspaces, and a double-click restore for a new computer. [Details](docs/captureone.md).
 
-**Current version: v0.14.0** (2026-12-22) · [What's new](#whats-new-in-v0140) · [All releases](docs/version_history.md)
+**Current version: v0.14.0** (2026-12-22) · [What's new](#whats-new-in-v0140) · [All releases](docs/version_history.md) · Test version: [v0.14.1-rc1](docs/whats_new.md#v0141-rc1-test-version-not-released-yet)
 
 **Windows program, no Python needed:** [photo-backup-exe](https://github.com/rsilvabr/photo-backup-exe/releases/latest) — unzip and double-click.
 
@@ -75,7 +75,7 @@ A `--dry-run` on one of your folders shows what it would take before anything is
 - **Careful with every file**: the source is read-only, the backup deletes only what [a short list](#safety-guarantees) allows, and each copy goes to a temp file, is verified, then renamed ([safety](docs/safety.md)).
 - **A mirror when you want one**: `mirror_backup.py` makes the backup follow a manifest — what is gone from the source leaves the backup too, kept 30 days in a trash first ([mirror](docs/mirror.md)).
 - **TIFF and JPEG on the computer, JPEG XL in the backup**: a developed TIFF, a film scan or any JPEG can be kept as JXL, made by [jxl-photo](https://github.com/rsilvabr/jxl-photo) and proven before it counts; the restore gives the original format back — a JPEG byte for byte ([smaller with jxl-photo](#smaller-with-jxl-photo)).
-- **Checks the space before the first byte**: a run that does not fit stops before copying anything.
+- **Checks the space before the first byte.**
 - **Verify any day later**: the SHA-256 recorded at copy time tells a damaged backup copy from an original that changed without changing its date (bit rot); `--max-gb` checks a big backup over several nights ([verify](docs/verifying.md)).
 - **Renamed folders are moved, not copied again**, once SHA-256 confirms the content; files whose original is gone are listed as orphans ([moves](docs/reruns_and_moves.md#moved-and-renamed-folders)).
 - **Restore** under a new folder or to the original places, never overwriting anything and never writing to the backup ([restore](docs/restoring.md)).
@@ -223,9 +223,7 @@ One line each; every rule in full: [docs/safety.md](docs/safety.md).
 
 ## Good to know
 
-One line each; the detail is behind each link.
-
-- **A changed photo is copied again only with `--update-changed`** (menu: "Replace originals/exports that changed since the last backup?", default no). Without it the backup **keeps the old version**, although the summary counts the photo under `replace` and the run ends with 0. Sidecars and edit settings (`.xmp`, `.cos`, ...) are updated on their own. A change that keeps size and date is seen only by [`--verify full`](docs/verifying.md#an-edit-that-keeps-size-and-date). [More](docs/reruns_and_moves.md#re-runs-changed-files-and-the-versions-folder)
+- **A photo that changed is asked about** (its old copy goes to `versions\`). Without a person it stays, named, exit 1, until you answer `always` or `never` in the menu (`--changed`). Sidecars and edit settings are updated on their own. A change that keeps size and date is seen only by [`--verify full`](docs/verifying.md#an-edit-that-keeps-size-and-date). [More](docs/reruns_and_moves.md#re-runs-changed-files-and-the-versions-folder)
 - **Orphans are only reported** (`_orphans.csv`); `--move-orphans` parks those whose original is proven gone in `_photo_backup\orphans\`, which only grows. Old versions (`versions\`) and TIFF originals (`originals\`) are kept until `VERSIONS_KEEP_DAYS` / `ORIGINALS_KEEP_DAYS` (default never; only when space is short); `[9] Backup space` shows them. [More](docs/reruns_and_moves.md#what-the-backup-sets-aside-and-for-how-long)
 - **The check right after each copy reads from Windows' cache**, not from the disk: the real check of the media is a `--verify full` after the backup disk was reconnected or the computer restarted. [More](docs/verifying.md#the-check-right-after-each-copy)
 - **A damaged catalog** stops every run (exit 2): move `_photo_backup\catalog.sqlite` aside and run the backup again. Plain copies are not copied again; files kept as JXL are made again, the old JXL go to `versions\`. [More](docs/verifying.md#a-damaged-catalog)
@@ -271,7 +269,7 @@ One line each; the detail is behind each link.
 - **TIFF and JPEG as JPEG XL in the backup** (`Tiff`, `Jpeg` columns): a JPEG comes back byte for byte, every TIFF page is checked, a layered TIFF stays a TIFF. [tiff_to_jxl.md](docs/tiff_to_jxl.md)
 - **Pause and resume**: Ctrl+C stops in seconds, `--resume` goes on without reading the sources again; after a power cut the next run puts the backup in order.
 - **The backup follows the manifest**: a line set back to `copy` gets its plain copies back; what is set aside is kept as long as you say, and when space is short you choose what to delete.
-- **The export selection reads what jxl-photo says**: a JXL it marks as not the whole photo brings the photo's TIFF along (or its JPEG and PNG); one without a readable mark still stands for the TIFF ([more](docs/how_it_selects.md#export-formats)).
+- **The export selection reads what jxl-photo says**: a JXL it marks as not the whole photo brings the photo's TIFF along (or its JPEG and PNG) ([more](docs/how_it_selects.md#export-formats)).
 - **The Capture One restore checks where it writes**: it refuses to run where Windows would hide its files from Capture One. [captureone.md](docs/captureone.md)
 - A backup made with v0.14.0-rc9 or rc10: one run with `--reconvert-older` makes its layered TIFFs TIFF again.
 

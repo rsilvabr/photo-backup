@@ -8,8 +8,8 @@ would not and whether it fits, and only then decide to copy.
 The menu never copies anything itself: it builds the command line and runs
 selective_backup.py (or manifest_backup.py, mirror_backup.py, restore_backup.py,
 captureone_backup.py) as a child process, so the backends' safety rules
-(read-only source, space check; nothing deleted but by the mirror, through its
-trash) apply unchanged. The defaults it shows are read from the scripts
+(read-only source, space check, the short list of what may be deleted in a
+backup: docs/safety.md) apply unchanged. The defaults it shows are read from the scripts
 themselves, never repeated here.
 
     python photo_backup.py                    # interactive menu
@@ -39,7 +39,7 @@ import string
 import subprocess
 import tempfile
 
-__version__ = "0.14.0"
+__version__ = "0.14.1-rc1"
 
 # ---- Settings ------------------------------------------------------------------
 CONFIG_PATH = os.environ.get("PHOTOBACKUP_CONFIG") or os.path.join(

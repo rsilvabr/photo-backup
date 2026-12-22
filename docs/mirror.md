@@ -1,7 +1,7 @@
 # The mirror (`mirror_backup.py`)
 
-A normal backup does not follow the source: a photo that changed there is not
-copied again (only with `--update-changed`, the old copy to `versions\`), and a
+A normal backup does not follow the source: it asks about a photo that changed
+there (a yes: copied again, the old copy to `versions\`), and a
 file that is gone from the source stays in the backup as an orphan. The mirror
 makes the backup **follow** the source: what changed is replaced, and what is
 gone **leaves the backup** — first into a trash inside the backup, where it

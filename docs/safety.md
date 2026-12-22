@@ -27,15 +27,17 @@ added the newer parts. The restore has its own guarantees
   never deletes in them. Every run shows what is set aside and when it goes
   ([what the backup sets aside](reruns_and_moves.md#what-the-backup-sets-aside-and-for-how-long)).
 - **Otherwise nothing on the destination is deleted.** A file whose source
-  changed is NOT copied without `--update-changed`: the backup keeps the old
-  version
-  ([how the run says it](reruns_and_moves.md#re-runs-changed-files-and-the-versions-folder)).
-  With the option, the old copy is MOVED to the versions folder first, never
+  changed is replaced only with an answer *(v0.14.1; before, only with
+  `--update-changed`)*: a person's, now or stored. Without one the backup keeps the
+  old version, says so and exits 1
+  ([how](reruns_and_moves.md#re-runs-changed-files-and-the-versions-folder)). A
+  copy that is damaged in the backup is copied again without a question. Either
+  way the old copy is MOVED to the versions folder first, never
   overwritten in place. The one exception is a new file identical byte for byte
   to the old one, which takes its place: nothing is lost, and the versions
-  folder only holds real old versions. Do not let another program write into the
-  backup while a run works: a file it puts at the place of a NEW copy after the
-  plan is replaced by that copy. The only file the
+  folder only holds real old versions (with `VERSIONS_KEEP_DAYS = 0` the new file
+  replaces the old one in one step). A file that appears at an empty place while a
+  run works is never replaced *(v0.14.1)*: it stays, and that copy is an error. The only file the
   tool removes is its own temp file (`*` + `.pbtmp`): after a failed copy or a
   crash, and the one it writes to test that the destination still takes
   writes (`DEST_CHECK_AFTER_ERRORS`). Nothing already in the versions or the
@@ -53,8 +55,9 @@ added the newer parts. The restore has its own guarantees
   it *(v0.14.0)*. A JXL group proven to be of ANOTHER version of the file (the
   file's size differs from the one it was made from, or the bytes of the source
   -- copied by this run, adopted by their hash, or our row -- differ) is the old
-  copy of a changed file: with `--update-changed` (the mirror: always) it goes
-  to the versions folder as an old version, without it it waits (`UNDO WAITS`);
+  copy of a changed file: with `--update-changed` (the mirror: always), or when
+  its photo is replaced, it goes
+  to the versions folder as an old version, else it waits (`UNDO WAITS`);
   a backup file of another program with other bytes proves nothing and keeps
   it (`UNDO SKIPPED`) *(final review 261126, SF1)*. When that plain copy is a
   TIFF whose own copy is kept in `originals\`, it is renamed back instead of
@@ -143,16 +146,15 @@ added the newer parts. The restore has its own guarantees
   converted ([tiff_to_jxl.md](tiff_to_jxl.md)). *(rc6)* A copy as it is that a
   new copy as it is replaces keeps its name until the new one is written, on
   the disk and checked, as every changed file; a source edited since its copy as
-  it is was made is a changed file (only `--update-changed`, or the mirror,
-  replaces it). A page of a multipage TIFF never takes the name of another file
+  it is was made is a changed file (replaced with an answer, or by the mirror). A page of a multipage TIFF never takes the name of another file
   of the backup (`x_page1.tif.jxl` of `x.tif` beside an `x_page1.tif`): that
   TIFF is copied as it is instead (exit 1), and both files have a copy.
   *(rc11)* A TIFF whose JXL would leave part of it out (jxl-photo's
   `jxlphoto-leftout:` mark or its answer:
   [JP-25](jxlphoto_contract.md#jp-25--a-jxl-says-what-it-leaves-out)) is kept as
   the TIFF only, never as that JXL (exit 0); in an `a>b>c` export selection a
-  JXL with that mark, or one jxl-photo set aside (`_jxlphoto-error.jxl`), never
-  takes its TIFF's place; one without a readable mark does
+  JXL with that mark, one jxl-photo set aside (`_jxlphoto-error.jxl`), or one that is
+  not known to stand for the whole photo *(v0.14.1)* never takes its TIFF's place
   ([how_it_selects.md](how_it_selects.md#export-formats)).
 - **The conversions never run inside the backup or a source** *(v0.14.0-rc4)*:
   each one has a folder of its own in `JXL_WORK_DIR` (or `--work-dir`,

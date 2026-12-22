@@ -45,7 +45,7 @@ selective_backup.py --source PATH [--source PATH ...] --dest PATH [options]
 | `--no-derivatives` | skip those JXLs, whatever `COPY_JXLPHOTO_DERIVATIVES` says *(v0.12.1; the menu always passes one of the two)* |
 | `--exclude-folders NAMES` | `;`-separated folder names skipped anywhere |
 | `--verify-copy {none,size,hash}` | verification of each copy (default `hash`; [what it catches](verifying.md#the-check-right-after-each-copy)) |
-| `--update-changed` | copy again what changed on the source, the old copy moved to the versions folder first. Without it a changed RAW, JPEG, TIFF or export is not copied ([re-runs](reruns_and_moves.md)) |
+| `--update-changed` | replace every changed file, the old copy moved to the versions folder first; also makes again a JXL of another profile and sets older JXL aside: more than `--changed replace` ([re-runs](reruns_and_moves.md)). Far too many changed photos still need their number typed, or `--allow-mass-change` (*v0.14.1*) |
 | `--no-auto-update` | do not update changed edit settings/sidecars (`AUTO_UPDATE_EXTENSIONS`) unless `--update-changed` is given |
 | `--no-detect-moves` | copy a moved/renamed file again instead of moving its backup copy |
 | `--move-orphans` | move backup files whose source is proven gone into `_photo_backup\orphans\<stamp>` (real copies only; nothing in a run with an error in its plan, or one the destination stopped; see [Orphans](reruns_and_moves.md#orphans)) |
@@ -198,6 +198,9 @@ Every run writes `<LOG_DIR>\<YYMMDD_HHMMSS>_backup` (or `_verify`) plus:
 - `_resume_left.csv` — `why,size,mtime,src,rel`: a `--resume` that left files
   for the next full run (changed or gone since the plan) *(v0.14.0-rc10)*;
 - `_plan.csv` — `action,category,size,mtime,src,rel` (written on every run).
+- `_changed.csv` — `what,rel,size_now,date_now,size_backup,date_backup,recorded,src`:
+  the photos that changed on the source, `what` = `replaced` or `waits` (written when
+  there are any; *v0.14.1*).
   A `--dry-run` lists every planned file. A run that copies lists what it
   changes (`NEW`, `CHANGED`), and the log says how many `UP_TO_DATE` files
   were left out of the list *(v0.13.1: on a 425 000-file backup the full
@@ -285,8 +288,8 @@ manifest still writes its 83 MB every time.
 
 | Code | Meaning |
 |---|---|
-| 0 | everything fine (also a dry-run without read errors). Also when changed files were not copied because `--update-changed` was not given (`SKIP CHANGED` in the log) |
-| 1 | finished with file errors or unreadable folders (a dry-run too; a `--resume` of a plan whose run had unreadable folders too, *v0.14.0-rc10*), the destination stopped taking writes, or verify found a problem |
+| 0 | everything fine (also a dry-run without read errors). Changed photos that keep their old version because you said so (`--changed keep`, `never` in the menu) are named, and it is still 0 |
+| 1 | changed photos were not copied and nobody said so (`NOT UP TO DATE`, or `LOOKS WRONG` when they are far too many), or a file's place in the backup could not be asked (`NOT ASKED`), *v0.14.1*; finished with file errors or unreadable folders (a dry-run too; a `--resume` of a plan whose run had unreadable folders too, *v0.14.0-rc10*), the destination stopped taking writes, or verify found a problem |
 | 2 | aborted before copying: usage error (a `--space-margin-gb` or `--max-gb` that is not a number, *v0.13.2*), not enough space, destination not available, a destination that is really inside a source (a junction or a `subst` letter, *v0.13.2*), no confirmation, bad or damaged catalog (a row leading outside the backup too, *v0.13.2*), a plan that would write into `_photo_backup`; 2 also when the Python is older than 3.12 (the message names the Python that ran); a `--resume` that is refused (no saved plan, nothing to resume, a plan that does not match), *v0.14.0-rc10* |
 | 130 | interrupted with Ctrl+C (partial summary; the temp file is removed; a verify keeps what it had checked). Since *v0.14.0-rc5* it says so at once, ends the conversions running instead of waiting for them, writes the catalog and ends with `Stopped (Ctrl+C) ... the disk can be removed` ([safety.md](safety.md)) |
 

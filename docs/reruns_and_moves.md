@@ -14,14 +14,30 @@ On every run, each planned file is compared against the destination:
   FreeFileSync or Explorer), a row with
   `sha256 = NULL` is added; `--verify full` fills the hash later. A row whose
   size/mtime no longer match is refreshed the same way.
-- otherwise → `CHANGED`: **NOT copied, unless `--update-changed` is given** (menu:
-  "Replace originals/exports that changed since the last backup?", default no).
-  The backup then keeps the old version, run after run. The summary counts the
-  file under `replace (changed; ...)` all the same, and the run ends with 0;
-  `SKIP CHANGED <file>` in the log says that it was not copied. With
-  `--update-changed`, the old copy is moved to
-  `<dest>\_photo_backup\versions\<YYMMDD_HHMMSS>\<rel>` and the new file is
-  copied. An old copy is never overwritten in place.
+- otherwise → `CHANGED`, and the catalog says who changed *(v0.14.1)*:
+  - **the source**: you are asked ([the menu's question](menu.md#when-photos-changed);
+    the command line asks the same). Yes (`--changed replace`): the old copy is moved to
+    `<dest>\_photo_backup\versions\<YYMMDD_HHMMSS>\<rel>` and the new file is copied. No
+    (`--changed keep`): the backup keeps the old version. In a run without a person
+    (`--yes`) and without an answer it stays, the summary counts it under *changed on
+    the source, NOT copied*, `SKIP CHANGED <file>` and `_changed.csv` name it, and the
+    exit code is 1.
+  - **the backup's file**, which is not the one that was copied (cut, other bytes):
+    *damaged in the backup*. It is copied again without a question, and the damaged file goes
+    to `versions\`.
+  - **only the date of the backup's file** (a backup disk cloned by a program that does not
+    keep dates): it is read, and with the recorded bytes it gets its date back. At most
+    `CHECK_MAX_GB` (50) a run; the rest is left as it is, counted, and read by the next
+    runs.
+  - **no record** (another program's copy, unlike the source): asked about, with a line of
+    its own.
+  - **it cannot be asked or read** (access denied, a share that does not answer): nothing is
+    written there, `NOT ASKED` in the log, exit 1.
+- **`--update-changed`** replaces all that changed too, and more: a JXL of another
+  profile is made again, and an older JXL beside a current copy is set aside.
+- **Far too many** changed photos (more than `CHANGED_ODD_MIN` and more than
+  `CHANGED_ODD_PERCENT` % of the files compared): a person types their number, and a run
+  without one leaves them, whatever was answered before (`--allow-mass-change`).
 - A change that keeps the size and the date is not seen by any backup run
   ([what to do](verifying.md#an-edit-that-keeps-size-and-date)).
 - **Same bytes, new date.** Capture One rewrites every `.cos` of a folder it
@@ -31,9 +47,8 @@ On every run, each planned file is compared against the destination:
 - **Edit settings and sidecars are updated automatically.** Every edit in
   NX Studio or Capture One rewrites the `.xmp`, `.cos`, `.comask`, `.nksc`
   (`AUTO_UPDATE_EXTENSIONS`). A changed file with one of those extensions is
-  treated as if `--update-changed` were given: the old copy goes to the
-  versions folder, the new one is copied. RAWs, JPEGs, TIFFs and exports
-  still need `--update-changed`. `--no-auto-update` (or `AUTO_UPDATE = False`)
+  updated without a question: the old copy goes to the
+  versions folder, the new one is copied. `--no-auto-update` (or `AUTO_UPDATE = False`)
   turns this off.
 
 The catalog `<dest>\_photo_backup\catalog.sqlite` is created on the first real
@@ -95,7 +110,7 @@ plan).
 | too old | older than `RESUME_MAX_DAYS` days (default 7; `0` = no resume at all) |
 | made by the other script | resume a manifest run with `manifest_backup.py`, a plain one with `selective_backup.py` |
 | another manifest or modes table | their bytes changed since the plan |
-| other options | each one named. The options that change the plan must be the same; `--jxlphoto`, `--work-dir`, `--verify-copy`, `--space-margin-gb`, the keep-days and `--yes` may differ |
+| other options | each one named. The options that change the plan must be the same; `--jxlphoto`, `--work-dir`, `--verify-copy`, `--space-margin-gb`, the keep-days and `--yes` may differ. The answer about changed photos is the plan's: it need not be given again, and another one is refused *(v0.14.1)* |
 | other settings | each one named. How fast and where (`JXL_WORKERS`, `JXL_TIFF_WORKERS`, `JXL_WORK_DIR`, ...) may differ: pause, give the computer back with fewer workers, go on |
 | made with `--adopt-by-hash` | such a run is not resumed |
 | with `--move-orphans`, `--verify` or `--analyze` | a resume does none of them |
@@ -140,8 +155,8 @@ too, without a `ROW KEPT` line. Ctrl+C leaves none of this:
 stop a migration with it, not by closing the window.
 
 **Plain copies.** Their rows are written every `FLUSH_BATCH_FILES` (50) files: a
-hard stop leaves the last ones without a row, Ctrl+C sometimes the last one. The
-next run records them; before it, a restore leaves them out
+hard stop leaves the last ones without a row (Ctrl+C none, *v0.14.1*). The
+next run records them; before it, a restore names them and leaves them out
 ([after a stopped run](restoring.md#after-a-stopped-run)).
 
 ## What the backup sets aside, and for how long

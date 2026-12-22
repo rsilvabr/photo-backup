@@ -192,10 +192,9 @@ say; in the menu: `[4] Settings` → "Try them again in the next backup"),
 `CONVERT_GIVE_UP_AFTER = 0`. When a conversion works, its row goes and the copy
 as it is leaves as above.
 
-Its source edited later is a **changed file**, as any other original: the
-summary counts it under "replace (changed)", but only `--update-changed` (the
-mirror always) converts the new version or copies it as it is; without it the
-backup keeps the old version and the run ends with 0. The old copy
+Its source edited later is a **changed file**, as any other original: you are asked
+([how](reruns_and_moves.md#re-runs-changed-files-and-the-versions-folder); the mirror
+replaces it always). The old copy
 keeps its name until the new one is on the disk, then goes to `originals\` (a
 TIFF, converted or not; a JPEG: `versions\`; the mirror: its trash).
 
@@ -356,11 +355,12 @@ says `serve mode`, and its end `jxl-photo serve: N processes for M files`.
   rc12 a TIFF that set something aside (its old JXL, the TIFF copy its JXL
   replaced, a TIFF kept as it is) is written at once, and nothing finished
   waits longer than `CONVERT_COMMIT_S` while a big TIFF is still converted.
-- **The file was edited**: CHANGED. With `--update-changed` (always in the
-  mirror) it is converted again; the old JXL goes to `versions\` (the
-  mirror: to its trash).
-- **Another profile** (or other distances, or another `TIFF_JXL_EFFORT`):
-  CHANGED, converted again the same way. The catalog keeps the settings each
+- **The file was edited**: CHANGED, asked about as any changed photo, under its own
+  name. With a yes (always in the mirror) it is converted again; the old JXL goes
+  to `versions\` (the mirror: to its trash).
+- **Another profile** (or other distances, or another `TIFF_JXL_EFFORT`): the photo is
+  the same, so it is not asked about: the JXL stays, counted in a row of its own
+  *(v0.14.1)*, and `--update-changed` (the mirror: always) makes it again. The catalog keeps the settings each
   JXL was made with. Another `JPEG_JXL_EFFORT` is not a change: every effort
   gives the same JPEG back, so a JPEG already kept as JXL stays as it is.
 - **A JXL missing or damaged in the backup**: made again (below).
@@ -383,8 +383,8 @@ in the middle of a replacement leaves, and a JXL deleted by hand.
 - A JXL whose bytes are right and only its date is another (a backup copied to a
   new disk by a program that does not keep dates) is read once, its date goes to
   the catalog, and nothing is made again.
-- A file that cannot be asked (access denied, a share that does not answer) is
-  not damaged: it is left as it is.
+- A file that cannot be asked or read (access denied, a share that does not answer) is
+  not damaged: it is left as it is, `NOT ASKED` in the log, exit 1 *(v0.14.1)*.
 - **The limit**: a JXL with other bytes and the same size and date is not seen by
   a normal run, which reads no JXL. `--verify full` finds it; delete that JXL and
   run the backup: it is made again.
@@ -437,10 +437,10 @@ run copied, its row's, or the backup file read) must be the one the JXL was made
 (`UNDONE` in the log). A JXL proven to be of an older version of the file (its
 source had another size, or the bytes of the source -- copied by this run, adopted,
 or our row -- differ) is the old copy of a changed file: with `--update-changed` (the
-mirror: always) it goes to `versions\` as an old version (`UNDONE (older version)`),
-without it it waits (`UNDO WAITS`; the summary: *JXL of an older version: waits for
+mirror: always), or when its photo is replaced, it goes to `versions\` as an old version
+(`UNDONE (older version)`), else it waits (`UNDO WAITS`; the summary: *JXL of an older version: waits for
 --update-changed*). A copy that failed, a changed copy that waits for
-`--update-changed`, or a plain copy of another program with other bytes (no proof of
+an answer, or a plain copy of another program with other bytes (no proof of
 which one is current) keeps the JXL (`UNDO SKIPPED` in the log; its JXL is never an
 orphan). While both are there, the restore gives the version recorded last and says
 `OTHER_VERSION` for the other one ([how](restoring.md#one-file-in-the-backup-twice)).

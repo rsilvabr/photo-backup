@@ -18,8 +18,10 @@ line no longer selects (a lower mode, Skip, Only, Exclude). Without a manifest,
 It removes only what it wrote itself: a file with a row in the catalog that
 still has that row's size and date. A file this tool did not write is never
 removed, and a changed file it did not write goes to the versions folder, as in
-a normal backup. Removed and replaced files go to a trash inside the backup
-(<dest>\\_photo_backup\\trash\\<run>) and stay there MIRROR_KEEP_DAYS days.
+a normal backup. What leaves goes to one of three trash folders inside the backup
+(<dest>\\_photo_backup\\...\\<run>): trash (gone from the source, MIRROR_KEEP_DAYS days),
+trash_versions (the old copy of a changed file, MIRROR_VERSIONS_KEEP_DAYS) and
+trash_originals (a TIFF its JXL replaced, MIRROR_ORIGINALS_KEEP_DAYS).
 
 Locks: a line with read errors removes nothing; a line that would remove or
 replace more than MIRROR_MAX_DELETE_PERCENT of its files stops the run unless a person types
@@ -56,7 +58,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import selective_backup as sb
 import manifest_backup as mb
 
-__version__ = "0.14.0"
+__version__ = "0.14.1-rc1"
 
 # ---- Settings -------------------------------------------------------------------
 MIRROR_KEEP_DAYS = 30               # days a file the mirror removed (gone from the source, no longer

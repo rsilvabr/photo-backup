@@ -3,6 +3,28 @@
 The short notes of each recent release, newest first; the README keeps the
 current one. Every release in detail: [version_history.md](version_history.md).
 
+## v0.14.1-rc1 (test version, not released yet)
+
+2026-12-22. What the backup says is what it did. Compared with [v0.14.0](#v0140); needs jxl-photo 2.31.2 (unchanged). The catalog does not change: v0.14.0 and v0.14.1 open each other's backups.
+
+- **A photo that changed on the source is asked about.** The menu shows how many changed since they were backed up and asks whether to replace them (Enter = yes; the old copies go to `versions\`; `list` shows the names; `always` and `never` are remembered). Before, they were counted under `replace`, were not copied, and the run ended with "done". [How](menu.md#when-photos-changed)
+- **A run without a person copies the new photos, leaves the changed ones, names them and exits 1.** Answer `always` or `never` once in the menu, and the nightly run is 0 again. On the command line: `--changed replace` or `--changed keep`.
+- **Far too many changed photos are no normal day** (more than 500 and more than 20 %: a cloned disk, a clock, a program that damaged or encrypted them): you type their number, and a run without a person leaves them, whatever was answered before. This also holds for `--update-changed --yes`, which replaced them all until now; a script that wants it adds `--allow-mass-change`.
+- **A copy that is damaged in the backup is copied again by itself**, the damaged file kept in `versions\`. A copy whose date alone was changed (a cloned backup disk) is read once and gets its date back (at most 50 GB a run: `--check-gb`). [How](reruns_and_moves.md#re-runs-changed-files-and-the-versions-folder)
+- **The restore names every file of the backup that has no record** (`UNRECORDED`, exit 1), such as those of a run stopped by a power cut. [How](restoring.md#files-without-a-record)
+- **The last step of a copy**: the old copy, the new name and the record go together. Ctrl+C leaves no file without its record and no `.pbtmp` file; a file another program holds is met while the old copy is still there; a file that appears at an empty place stays.
+- **A JXL pushes its TIFF out of the backup only when it stands for the whole photo** (`jxl>tif>jpg`): a small copy whose master is gone, an empty or cut JXL, or one whose marks cannot be read brings the TIFF along. [How](how_it_selects.md#export-formats)
+- **More kinds of originals**: `.rwl .rwz .fff .mos .gpr .arq .mef .cap .eip` are RAW, `.psb .webp .avif .bmp` are photos, and the only original of an exported photo is copied whatever its kind. What is left out is named by kind.
+- **`--verify full` records a file without a record only when it has proven it** to be the source's.
+
+### The first run after the update
+
+- **It can show a big number of changed photos**: all that waited in silence until now. Do a dry-run first.
+- The backup may grow: more TIFFs and more originals come along (the dry-run says how many).
+- A nightly task whose preset never answered the question: its result is `0x1` as soon as one changed photo waits. The same files are copied as before.
+- A JPEG beside a Leica `.rwl` (or another of the new RAW kinds) is now the JPEG of a RAW and stays out with `Originals=raw`; in a mirror's `selection` line it goes to the trash.
+- A plan saved by v0.14.0 for `--resume` is refused: run the backup in full.
+
 ## v0.14.0
 
 2026-12-22. The stable release after [v0.13.2](#v0132): the mirror, TIFF and JPEG kept as JPEG XL in the backup, and a long backup that can pause. Needs jxl-photo 2.31.2 for TIFF and JPEG kept as JXL. Everything of v0.13.2 holds, and a backup made with it is used as it is.

@@ -137,11 +137,12 @@ right before a separator (`_`, `-`, `.`, space, `(`) and equals an anchor:
 
 The keys of an export file that has no matching original are recorded as
 `?<stem>` and listed in `_unmatched.csv`; such files are still copied (film
-scans renamed on export end up there). So is the export of a photo whose only
-original is of a kind not in `ANCHOR_EXTENSIONS` (Leica's `.rwl`, a `.psb`): the
-export is copied, **the original is not**, only counted under *unselected
-originals*. Add the extension to `RAW_EXTENSIONS` at the top of
-`selective_backup.py` and it is found.
+scans renamed on export end up there). *(v0.14.1)* Before an export is called
+unmatched, it is looked for among the **other files** beside the export folder: a
+video, a kind of RAW this program does not know. That file is then its original and is
+copied with everything of its name. Only a sidecar or a text (`NOT_ORIGINALS`) is never
+an original. Such a file does not make the folder a session: its subfolders are judged as
+before.
 
 A direct file of the session is copied as category `source` when any prefix
 of its stem matches a selected key. This also covers `DSC_9360.NEF.xmp`
@@ -190,7 +191,8 @@ With `a>b>c`, two kinds of JXL do not count as "the photo's JXL":
   there was one: a newer version in another folder stayed out, unless an sRGB
   or mobile copy of the master was chosen too.) Only then are the marks read (a
   few KB per JXL, as for the derivatives). The summary says `+ N TIFF, JPEG or
-  PNG copied ...: kept with a JXL that leaves part of it out (JP-25)`. A master
+  PNG copied ...: kept with a JXL that leaves part of it out (JP-25) or does not
+  stand for the whole photo`. A master
   made before jxl-photo 2.31.2 has no mark and still stands in for its TIFF (make
   it again with `--overwrite` to get one).
 - **A JXL made from a JPEG or a PNG that leaves part of the picture out**
@@ -199,10 +201,13 @@ With `a>b>c`, two kinds of JXL do not count as "the photo's JXL":
   photo has no TIFF to bring, every JPEG and PNG of it comes along. A mark for
   metadata only (`jxlphoto-leftout:metadata:...`) brings no JPEG: one comment
   would double every phone export.
-- **A JXL without a readable mark stands in for the TIFF**, whatever it is: an
-  empty or damaged JXL, one whose mark is in a compressed (`brob`) box (`cjxl` run
-  on a JXL, or ExifTool with `-api Compress=1`), or a small copy (sRGB, mobile)
-  whose master is gone. The TIFF is then counted under *export files filtered*.
+- **A JXL stands in for the TIFF only when it is known to stand for the photo**
+  *(v0.14.1)*: a whole master, a JXL without marks (of another program), or a JPEG
+  kept byte for byte. A small copy (sRGB, mobile) whose master is gone, an empty or cut
+  JXL (`JXL DAMAGED` in the log), or one whose marks sit in a compressed (`brob`) box
+  (`cjxl` run on a JXL, or ExifTool with `-api Compress=1`) brings every TIFF of the photo
+  along, or its JPEG and PNG when it has no TIFF: one file too many, never one too few.
+  A cut master does not push its small copy out either.
 - **A limit:** a TIFF beside a JXL **without** a mark is not selected. That is
   the right choice for a TIFF converted in place, but it also leaves out an
   original jxl-photo copied beside an older JXL when the photo was exported
@@ -269,8 +274,10 @@ left out: `jxl-photo derivatives (their master is copied ...)`.
 - `raw_or_jpeg`: `raw`, plus every JPEG (`.jpg`, `.jpeg`), TIFF, PNG, HEIC
   (`.heic`, `.heif`, `.hif`) or PSD that has no RAW of the same photo beside
   it, and the sidecars of those photos *(v0.12.1: the TIFF, PNG, HEIC and PSD
-  too)*. No photo of these kinds is left without a copy; a kind not in
-  `ANCHOR_EXTENSIONS` (`.psb`, `.rwl`, `.fff`, videos) is not copied, only counted. "The same photo" is the rule of
+  too; v0.14.1: `.psb`, `.webp`, `.avif`, `.bmp`)*. No photo of these kinds is left without
+  a copy; another kind (videos, ...) is not copied, and the summary names it: *of kinds this
+  program does not know: 31 .mov, 2 .on1*. Add it to `RAW_EXTENSIONS` or `ANCHOR_EXTENSIONS`
+  and it is a photo. "The same photo" is the rule of
   the photo key: `DSC_4321_NXstudio.TIF` beside `DSC_4321.NEF`, or
   `P1010099.tif` beside `P1010099.ORF`, is that RAW's photo and stays out;
   `X (2).tif` is another file, not a variant of `X.NEF`, and is kept.

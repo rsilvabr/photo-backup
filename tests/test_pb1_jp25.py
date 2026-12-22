@@ -440,7 +440,7 @@ def test_the_minimum_refuses_dev4(pb, monkeypatch, capsys):
     """rc13: the minimum is 2.31.2-dev5, the first that passes JP-26 (dev4 says nothing of
     a file it leaves out on purpose); the release v0.14.0 says 2.31.2 (the guard test in
     tests/test_pbf.py)."""
-    if "-rc" not in sb.__version__:
+    if sb.JXLPHOTO_MIN_VERSION == "2.31.2":     # since v0.14.0, in its later test versions too
         pytest.skip("the release's minimum is 2.31.2: test_pbf's guard test checks it")
     assert sb.JXLPHOTO_MIN_VERSION == "2.31.2-dev5"
     version(monkeypatch, "2.31.2-dev4")                         # says no JP-26 entry

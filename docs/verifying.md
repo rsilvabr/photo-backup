@@ -19,7 +19,8 @@ menu, `[2] Verify` ([menu.md](menu.md)).
 
 ## Statuses
 
-`OK`, `HASH_FILLED` (an adopted file's hash was recorded),
+`OK`, `HASH_FILLED` (an adopted file's hash was recorded; a file without a record gets
+one only now, when both files were read and are the same, *v0.14.1*),
 `NOT_BACKED_UP`, `DEST_MISSING`, `DEST_SIZE`, `DEST_UNREADABLE` *(v0.13.1: the
 backup copy is there and gave an error when it was read — what a failing disk
 shows first)*, `SOURCE_MISSING` (the original is proven gone, as for the
@@ -42,14 +43,21 @@ the original was deleted or changed, the copy may be the only one left. A corrup
 intact one is `SOURCE_MISSING` / `SOURCE_CHANGED` with the detail "backup
 copy hash verified".
 
+### A copy that is damaged in the backup
+
+A normal run copies again what is not the file it recorded: another size, or another
+date and other bytes *(v0.14.1)*. One with **other bytes, but the recorded size and
+date**, only `--verify full` sees (`DEST_CORRUPT`): a normal run reads no copy that looks
+right. Delete that copy in the backup and run the backup again.
+
 ### An edit that keeps size and date
 
 Some metadata tools keep a file's date (`exiftool -P`), and the size can stay the
 same too: a scan's date corrected, for example. No backup run and no mirror sees
 such a change, and the backup keeps the old file. `--verify full` names it
 `SOURCE_CORRUPT_SUSPECT` (or `DEST_DIFFERS`, when the catalog has no hash of it).
-If the change was yours, give the file a new date and back up again with
-`--update-changed`. If it was not, do not: with `SOURCE_CORRUPT_SUSPECT` the copy
+If the change was yours, give the file a new date and back up again (a yes to the
+question about changed photos). If it was not, do not: with `SOURCE_CORRUPT_SUSPECT` the copy
 in the backup still holds the bytes of the day it was made.
 
 ### What is checked

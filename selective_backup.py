@@ -7,9 +7,11 @@ the exported photos (RAW, camera JPEG, NX Studio TIFF, sidecars), the
 Capture One settings and the NX Studio NKSC_PARAM, mirroring the folder tree
 on the destination. A later run can verify that the backup still matches.
 
-The source is strictly READ-ONLY. Nothing on the destination is ever deleted;
-a changed file is reported, and with --update-changed the old copy is MOVED to
-the versions folder first, never overwritten in place. Edit settings and
+The source is strictly READ-ONLY. On the destination only a short list is ever
+deleted, each with proof or after a person typed the number of files (docs/safety.md):
+old versions and TIFF originals past their days or chosen to make room, and a JPEG copy
+whose JXL gives its very bytes back. A photo that changed on the source is asked about
+(--changed); its old copy is MOVED to the versions folder first. Edit settings and
 sidecars (AUTO_UPDATE_EXTENSIONS) are updated that way on every run.
 """
 
@@ -53,7 +55,7 @@ from concurrent.futures import (FIRST_COMPLETED, ThreadPoolExecutor, TimeoutErro
 from dataclasses import dataclass, field, replace as _replace_fields
 from datetime import datetime, timedelta, timezone
 
-__version__ = "0.14.0"
+__version__ = "0.14.1-rc1"
 
 # ---- Export folders -------------------------------------------------------
 EXPORT_NAME_CONTAINS = "export"     # a folder whose name contains this (any case) is an export folder
@@ -3451,10 +3453,15 @@ def _ensure_backup_id(dest, log):
     return backup_id
 
 
+# The texts earlier versions wrote (SHA-256 of the file): one of those, byte for byte, is
+# replaced by the text below; any other file of that name is somebody's own, and stays
+_OLD_RESTORE_NOTES = frozenset({
+    "602d53cb56432448e789935f54b746566294b1c973960a11bac37a8b699ce342",     # v0.14.0-rc2
+    "44640d06e1f43bec3de909a21d821502652341af652de274892fe6b651797ea0"})    # -rc3 to v0.14.0
 _RESTORE_NOTE = """\
 photo-backup keeps here what is needed to restore this backup on another computer.
-Nothing in this folder is ever replaced or deleted: each folder is the version that
-wrote to this backup.
+No folder here is ever replaced or deleted: each one is the version that wrote to this
+backup.
 
 - photo-backup <version>\\  the scripts (Python 3.12 or newer, standard library only):
     python photo_backup.py           ->  [5] Restore from a backup
@@ -3463,8 +3470,9 @@ wrote to this backup.
 
 - TIFF and JPEG files kept as JXL in this backup are named like photo.tif.jxl and
   photo.jpg.jxl. The restore turns them back into photo.tif / photo.jpg (a JPEG byte for
-  byte) through jxl-photo: the jxl-photo <version>\\ folder here (Python 3.12, libjxl's
-  cjxl/djxl and ExifTool), or jxl-photo-exe when it is kept here.
+  byte) through jxl-photo: the jxl-photo <version>\\ folder here (Python 3.12 with
+  pip install numpy tifffile imagecodecs pillow
+  and libjxl's cjxl/djxl and ExifTool), or jxl-photo-exe when it is kept here.
   restore_backup.py ... --convert-back lossless brings back only what is lossless;
   --convert-back none (no jxl-photo needed) gives the JXL files as they are.
 """
@@ -3579,10 +3587,16 @@ def _keep_tools(dest, log, jxlphoto=""):
             if extra and _keep_tool_extra(root, extra, log):
                 kept.append(os.path.basename(str(extra).rstrip("\\/")))
         note = os.path.join(root, "HOW TO RESTORE.txt")
-        if not os.path.lexists(_io(note)):
+        there = os.path.lexists(_io(note))
+        old = (there and _group_file_state(note) == "file"
+               and _sha256_file(note) in _OLD_RESTORE_NOTES)
+        if old or not there:
             with open(_io(note + TEMP_SUFFIX), "w", encoding="utf-8", newline="\r\n") as handle:
                 handle.write(_RESTORE_NOTE)
-            _rename_no_clobber(note + TEMP_SUFFIX, note)
+            if old:
+                os.replace(_io(note + TEMP_SUFFIX), _io(note))
+            else:
+                _rename_no_clobber(note + TEMP_SUFFIX, note)
     except OSError as exc:
         log.log(f"WARNING the tools were not all kept in {root}: {exc}")
         return [f"WARNING the tools were not all kept in the backup ({exc}): see the log"]
@@ -5568,9 +5582,9 @@ def _first_dest_link(dest, rels):
 
 def _prune_empty_parents(path, stop, log):
     """Remove the folders left empty by one of our own moves, from `path` up to
-    (not including) `stop`. This is the only place a folder is removed on the
-    destination — never a file, and never anything inside CATALOG_FOLDER. It
-    stops at the first folder that is not empty."""
+    (not including) `stop`. This is the only place a folder is removed outside
+    CATALOG_FOLDER — never a file (the run folders past their days, inside it, are
+    _purge_store_run's). It stops at the first folder that is not empty."""
     stop = os.path.abspath(stop)
     catalog_dir = os.path.join(stop, CATALOG_FOLDER)
     current = os.path.abspath(path)
@@ -6099,8 +6113,8 @@ def _work_folder_name_problem():
     return None
 
 
-# Windows hangs a program whose TEMP/TMP is a path of 260 characters or more
-# when it starts a program of its own (measured on build 26300: jxl-photo's
+# Windows hangs a program whose TMP is a path of 261 characters or more (TEMP counts only
+# when there is no TMP) when it starts a program of its own (measured on build 26300: jxl-photo's
 # first djxl stays suspended until the timeout; v0.14.0-rc6 review, M1).
 # jxl-photo's temp folder is kept under this many characters.
 _JXL_TEMP_MAX_CHARS = 240

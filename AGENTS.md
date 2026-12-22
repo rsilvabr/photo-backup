@@ -336,6 +336,17 @@ from the command line. A future job (e.g. a full mirror) is a new
   not_converted row is committed first; found by the coder's attack on item 5, rc11's B3
   already had it). Tests: `tests/test_pbf.py`, the contract's
   `test_jp26_a_file_left_out_on_purpose_says_so`.
+  **v0.14.1 (round PB-3a, plan `_AI_tools/photo-backup/261222_PB3_plan.md`, its tables are the
+  spec; tests `tests/test_pb3a_*.py`, one per row, helpers in `tests/pb3a_kit.py`).** (5) the last
+  step of a copy, `_land_temp`. (6) `_plain_state` / `_settle_groups`: a plain copy that is not its
+  row's is `broken` (copied again without a question), one with another date is read
+  (`CHECK_MAX_GB` a run; what is not read is `unread` and trusted by nothing; a dry run counts plain
+  copies and still reads JXL) and gets its date back (`dated`, `_put_dates_back`). `verify` and
+  `captureone_backup.py` call `_file_statuses` without rows: the source only, as before. (4) the
+  question: `_changed_facts`, `_ask_changed`, `_write_changed_report` (the menu asks with the
+  lines the backend wrote). (7) `restore_backup._find_unrecorded`; `--verify full` adopts nothing
+  before it has proven it. (8) `_jxl_state`: a JXL pushes its TIFF out only when known whole;
+  `_LATER_KINDS` and `_may_be_original` are looked at second and never make a session.
 - `manifest_backup.py` — per-folder modes, read from `backup_manifest.csv`
   (gitignored; `backup_manifest.example.csv` is versioned) and
   `backup_modes.csv` (versioned, UTF-8; `--modes` reads another). The code
@@ -568,8 +579,8 @@ from the command line. A future job (e.g. a full mirror) is a new
   neither changed since (`_apply_hash_adoptions`). Its bytes are never written;
   a read-only one whose date would have to change is left as it is in that run
   (`held`: not adopted, not replaced, never made writable). A file whose source changed
-  is not copied without `--update-changed` (`SKIP CHANGED` in the log; the summary
-  counts it under `replace` all the same, exit 0); with it the old copy is MOVED to the versions
+  is replaced only with an answer (`_answered_yes`, v0.14.1; `SKIP CHANGED` in the log, its
+  own summary row, exit 1 without one); then the old copy is MOVED to the versions
   folder first, never overwritten in place. A new file identical byte for byte
   to the old copy takes its place instead: `_handle_old_copy` compares the old
   copy with the hash of the bytes really copied (`before_final`, the last step
@@ -725,6 +736,23 @@ from the command line. A future job (e.g. a full mirror) is a new
   `os.replace`d — a crash never leaves a half file under the final name.
   The restore uses `no_clobber=True` (`os.rename` on Windows): a target that
   appears during the restore is never replaced.
+- **The last step of a copy is one step (v0.14.1).** `_land_temp`: the temp file renamed onto
+  itself first (a holder is met while the old copy is there), then under `_ctrl_c_after`
+  the old copy leaves (`before_final` returns an `_OldCopy`: `left` + `undo`), the name, the row
+  (`landed`). An empty name is taken with `_rename_no_clobber` (`_PlaceTaken`), a file that is
+  still there with one `os.replace`; with 0 days that replace IS the deletion: never an instant
+  without either version. A new keeper of old copies returns its `_OldCopy`, and one that
+  deletes honours `replacing`.
+- **"Cannot be asked" is an answer of its own (v0.14.1).** `FileStatus.unasked` (+ `held`): not
+  new, not changed, not damaged; nothing is written there, `NOT ASKED`, exit 1. Never catch
+  `OSError` as "not there": `FileNotFoundError` alone, with proof where it deletes a row.
+- **No sound old copy is replaced without an answer, and exit 0 means that a person said so
+  (v0.14.1, plan `_AI_tools/photo-backup/261222_PB3_plan.md`).** "Sound" = the bytes its row
+  recorded. `_changed_photos` is the ONE list of photos the question, the rows, the log, the
+  CSV, the menu's report and the exit code are about; `args.changed` is the answer (None,
+  `replace`, `keep`, internal `odd` = far too many and nobody there), and it never reaches a JXL of
+  another profile (`settings_only`). An unattended run never asks; `--changed ask` is the
+  menu's own "a person is there".
 - **The order of a copy is write → on the disk → final name → catalog.** The
   backup reads ahead on a thread (`_ReadAhead`) and flushes small files in
   batches (`finish_pending` in `_copy_all`), but a file gets its final name

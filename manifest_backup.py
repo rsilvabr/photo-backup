@@ -12,9 +12,9 @@ The selection itself is made by selective_backup.py's _Planner, where the
 safety rules live: this script reads the two tables, builds one planner per
 manifest line and hands the result to selective_backup._run_backup, so the
 copy, the catalog, the space check, the orphans and the confirmation are the
-ones of a normal selective backup. Nothing on the destination is ever deleted;
-a file that a lower mode no longer selects only appears as a `not_selected`
-orphan. The source is READ-ONLY. The optional Mirror column is read by
+ones of a normal selective backup, and so is the short list of what it may delete
+there (docs/safety.md). A file that a lower mode no longer selects only appears as a
+`not_selected` orphan. The source is READ-ONLY. The optional Mirror column is read by
 mirror_backup.py only; this script ignores it.
 
 --analyze copies nothing: it prints how many bytes each mode would take in each
@@ -37,7 +37,7 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import selective_backup as sb
 
-__version__ = "0.14.0"
+__version__ = "0.14.1-rc1"
 
 # ---- Settings -------------------------------------------------------------------
 MODES_FILE = "backup_modes.csv"     # next to this script; --modes reads another

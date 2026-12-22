@@ -54,8 +54,8 @@ mode, counted under "inside sessions" and listed in `_inside.csv`. Without it,
 | `raw+jpeg` | `raw` + every JPEG |
 | `all` | everything |
 
-With `raw` and `raw+jpeg`, a kind not in `ANCHOR_EXTENSIONS` (`.psb`, `.rwl`, `.fff`,
-videos, ...) is not copied, only counted under *unselected originals*
+With `raw` and `raw+jpeg`, a kind not in `ANCHOR_EXTENSIONS` (videos, ...) is not copied;
+the summary names it by kind under *unselected originals*
 ([more](how_it_selects.md#originals-that-were-not-exported---unselected)).
 
 ## Lines inside other lines
@@ -157,7 +157,9 @@ From the menu: `[7] Manifest` ([menu.md](menu.md)).
 | `--dry-run` | plan, print the summary and write the logs/CSVs; copy nothing |
 | `--yes` | do not ask for confirmation |
 | `--resume` | go on with the plan the last real manifest run saved in the backup, without reading the folders again: only the copies and conversions it left, each file checked first. The manifest and the modes table must be the plan's, byte for byte, and so must the other options that change the plan; no orphans, moves or deletions; refused, exit 2, when the plan does not match. Not with `--analyze` *(v0.14.0-rc10; [pause and resume](reruns_and_moves.md#pause-and-resume-a-long-run))* |
-| `--update-changed` | copy again what changed on the source, the old copy moved to the versions folder first. Without it a changed RAW, JPEG, TIFF or export is not copied |
+| `--changed ANSWER` | the photos that changed on the source: `replace`, `keep` or `ask` ([what each does](commands_and_settings.md#every-option)). Not given: a person is asked; with `--yes` they stay, are named, exit 1 (*v0.14.1*) |
+| `--allow-mass-change`, `--changed-report FILE`, `--check-gb N` | as in [`selective_backup.py`](commands_and_settings.md#every-option) (*v0.14.1*) |
+| `--update-changed` | replace every changed file, make again a JXL of another profile, set older JXL aside: more than `--changed replace` |
 | `--no-auto-update` | do not update changed edit settings/sidecars (`AUTO_UPDATE_EXTENSIONS`) unless `--update-changed` is given |
 | `--verify-copy {none,size,hash}` | verification of each copy (default: `hash`, from `selective_backup.py`) |
 | `--space-margin-gb N` | free space kept on the destination, in GB (default: `20.0`, from `selective_backup.py`) |
