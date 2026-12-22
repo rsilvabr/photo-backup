@@ -29,7 +29,6 @@ import hashlib
 import math
 import os
 import queue
-import re
 import shutil
 import sqlite3
 import stat as stat_module
@@ -68,7 +67,8 @@ class _JxlGroup:
         # backup's originals\ with proof that it holds these very bytes:
         # (stored_rel, size, mtime_ns) of the one restored instead of decoding
         self.original = None
-        self.fallback = None        # the status it has when that copy cannot be used
+        self.fallback = None        # the status it has when that copy cannot be used (whether
+                                    # a jxl-photo can decode it is asked then)
 
     def names(self):
         return [self.rel] + [row.rel for row, _conv in self.members]
@@ -227,15 +227,35 @@ def _target_for(row, args, kept_jxl=False):
     return os.path.join(os.path.abspath(args.to), row.rel)
 
 
-def _find_jxlphoto(given, backup):
+def _made_by(group):
+    """_version_key of the jxl-photo that made a TIFF's JXL (its newest page's): the
+    oldest that decodes it (v0.14.0, PB-2b). None = any: a tool that says no version,
+    or a JPEG (its bytes are proven after the rebuild, whoever makes it)."""
+    if group.kind != "tiff":
+        return None
+    keys = [sb._version_key(conv.tool) for _row, conv in group.members]
+    return max((key for key in keys if key is not None), default=None)
+
+
+def _new_enough(path, needed):
+    """Whether the jxl-photo at `path` is at least `needed` (a _version_key or None)."""
+    return needed is None or sb._version_key(sb._jxlphoto_version(path)) >= needed
+
+
+def _find_jxlphoto(given, backup, needed=None):
     """(path, where) of the jxl-photo that turns a JXL back into its TIFF:
     --jxlphoto / JXLPHOTO when it is there, else the newest one the backup
     keeps in its tools folder (KEEP_TOOLS_IN_BACKUP); (None, why) when none.
     The restore's own minimum (JXLPHOTO_RESTORE_MIN_VERSION, v0.14.0-rc4): a
-    backup made with an older jxl-photo comes back with the copy it keeps."""
+    backup made with an older jxl-photo comes back with the copy it keeps.
+    `needed` (v0.14.0, _made_by): the newest jxl-photo that made one of the JXL to
+    decode; a --jxlphoto older than that gives way to a newer one kept in the
+    backup (which may still be older than `needed`: the caller asks per group)."""
     minimum = sb.JXLPHOTO_RESTORE_MIN_VERSION
-    if given and sb._jxlphoto_problem(given, minimum) is None:
-        return given, "JXLPHOTO" if given == sb.JXLPHOTO else "--jxlphoto"
+    own = "JXLPHOTO" if given == sb.JXLPHOTO else "--jxlphoto"
+    usable = bool(given) and sb._jxlphoto_problem(given, minimum) is None
+    if usable and _new_enough(given, needed):
+        return given, own
     tools = os.path.join(backup, sb.CATALOG_FOLDER, sb.TOOLS_FOLDER)
     found = []
     try:
@@ -247,17 +267,22 @@ def _find_jxlphoto(given, backup):
                 for name in ("jxl_photo.py", "jxl-photo.exe"):
                     candidate = os.path.join(tools, entry.name, name)
                     if os.path.isfile(sb._io(candidate)):
-                        numbers = tuple(int(part) for part in re.findall(r"\d+", entry.name))
-                        found.append((numbers, name == "jxl_photo.py", candidate))
+                        found.append((sb._version_key(entry.name) or (0,) * 6,
+                                      name == "jxl_photo.py", candidate))
     except OSError:
         pass
     why = sb._jxlphoto_problem(given, minimum) or "jxl-photo not found"
-    for _numbers, _is_py, candidate in sorted(found, reverse=True):
+    for _version, _is_py, candidate in sorted(found, reverse=True):
         problem = sb._jxlphoto_problem(candidate, minimum)  # the contract holds for it too (JP-1)
         if problem is None:
-            return candidate, "kept in the backup"
+            if not usable:
+                return candidate, "kept in the backup"
+            if not _new_enough(given, sb._version_key(sb._jxlphoto_version(candidate))):
+                return candidate, (f"kept in the backup, newer than {own}'s "
+                                   f"{sb._jxlphoto_version(given)}")
+            break
         why = f"{why}; the one kept in the backup: {problem}"
-    return None, why
+    return (given, own) if usable else (None, why)
 
 
 def _kept_original(group, candidates, backup):
@@ -663,10 +688,6 @@ def _main(argv):
                     if isinstance(entry, _JxlGroup) and entry.conv.source_key in kept_as_jxl
                     else [entry])]
         groups = {key: group for key, group in groups.items() if key not in kept_as_jxl}
-    jxlphoto = jxlphoto_where = djxl = None
-    if groups:
-        jxlphoto, jxlphoto_where = _find_jxlphoto(args.jxlphoto, backup)
-        djxl = sb._djxl_path()          # a JPEG needs only djxl (JP-18), a TIFF jxl-photo
     matched = set()
     items = []
     for row in entries:
@@ -696,22 +717,59 @@ def _main(argv):
             status = "MISSING_IN_BACKUP"
         elif sb._exists(target):
             status = "EXISTS"
-        elif is_group and jxlphoto is None and not (row.kind == "jpeg" and djxl):
-            status = "NEEDS_JXLPHOTO"
-        else:
+        else:                           # a group: NEEDS_JXLPHOTO is decided below
             status = "RESTORE"
         if is_group and row.original is not None:
             # what it is when that copy cannot be used after all: decoded as before
             if not row.whole() or not all(sb._exists(os.path.join(backup, member.rel))
                                           for member, _conv in row.members):
                 row.fallback = "MISSING_IN_BACKUP"
-            elif jxlphoto is None:
-                row.fallback = "NEEDS_JXLPHOTO"
             else:
                 row.fallback = "RESTORE"
         items.append((status, row, src, target))
     # a file recorded twice is one file to restore: before the space and the counts
     items, pairs = _pair_versions(items, backup)
+    # the jxl-photo that decodes them (v0.14.0, PB-2b): at least the newest one that made
+    # a TIFF's JXL to decode now (not a second choice, not one whose original is kept)
+    jxlphoto = jxlphoto_where = djxl = None
+    if groups:
+        needed = max((key for key in (
+            _made_by(row) for status, row, _src, _target in items
+            if status == "RESTORE" and isinstance(row, _JxlGroup) and row.original is None)
+            if key is not None), default=None)
+        jxlphoto, jxlphoto_where = _find_jxlphoto(args.jxlphoto, backup, needed)
+        djxl = sb._djxl_path()          # a JPEG needs only djxl (JP-18), a TIFF jxl-photo
+
+    newer = {}                          # a _version_key -> the jxl-photo found for it
+
+    def program_for(group):
+        """(jxl-photo, None) that gives this group back -- the one of this restore, else
+        one that is new enough for it alone (a second choice, or a kept original that
+        turned out other bytes) --, or (None, why not)."""
+        if group.kind == "jpeg" and djxl:
+            return jxlphoto, None
+        if jxlphoto is None:
+            return None, f"kept as JXL; jxl-photo not found ({jxlphoto_where})"
+        made = _made_by(group)
+        if _new_enough(jxlphoto, made):
+            return jxlphoto, None
+        if made not in newer:           # one look per version, however many files need it
+            newer[made] = _find_jxlphoto(args.jxlphoto, backup, made)[0]
+        if _new_enough(newer[made], made):
+            return newer[made], None
+        tool = max((conv.tool for _row, conv in group.members),
+                   key=lambda text: sb._version_key(text) or ())
+        return None, (f"kept as JXL by {tool}; the newest jxl-photo found is older "
+                      f"({sb._jxlphoto_version(jxlphoto)}, {jxlphoto_where}) and may not give "
+                      f"back all of it")
+
+    needs = {}                          # the group's key -> why no jxl-photo here decodes it
+    for index, (status, row, src, target) in enumerate(items):
+        if status == "RESTORE" and isinstance(row, _JxlGroup) and row.original is None:
+            why = program_for(row)[1]
+            if why:
+                needs[row.conv.source_key] = why
+                items[index] = ("NEEDS_JXLPHOTO", row, src, target)
     restores = [item for item in items if item[0] == "RESTORE"]
     by_drive = {}
     for _status, row, _src, target in restores:
@@ -785,10 +843,21 @@ def _main(argv):
                      f"or JPEG ({sb._num(len(as_jxl))} JXL files; --convert-back all gives their "
                      f"TIFF or JPEG)")
     if counts.get("NEEDS_JXLPHOTO"):
-        lines.append(f"NEEDS_JXLPHOTO: {sb._num(counts['NEEDS_JXLPHOTO'])} TIFF or JPEG kept as "
-                     f"JXL cannot be made without jxl-photo ({jxlphoto_where}; a JPEG needs only "
-                     f"libjxl's djxl). Set JXLPHOTO or --jxlphoto, or restore them as JXL with "
-                     f"--convert-back none.")
+        count = sb._num(counts["NEEDS_JXLPHOTO"])
+        if jxlphoto is None:
+            lines.append(f"NEEDS_JXLPHOTO: {count} TIFF or JPEG kept as "
+                         f"JXL cannot be made without jxl-photo ({jxlphoto_where}; a JPEG needs "
+                         f"only libjxl's djxl). Set JXLPHOTO or --jxlphoto, or restore them as JXL "
+                         f"with --convert-back none, which needs no jxl-photo.")
+        else:
+            newest = max((conv.tool for status, row, _src, _target in items
+                          if status == "NEEDS_JXLPHOTO" for _row, conv in row.members),
+                         key=lambda text: sb._version_key(text) or ())
+            lines.append(f"NEEDS_JXLPHOTO: {count} TIFF kept as JXL were made by a newer jxl-photo "
+                         f"(up to {newest}) than the newest one found "
+                         f"({sb._jxlphoto_version(jxlphoto)}, {jxlphoto_where}). Set JXLPHOTO or "
+                         f"--jxlphoto to {newest} or newer, or restore them as JXL with "
+                         f"--convert-back none, which needs no jxl-photo.")
     # B21: an --only that matches nothing is named, and the run ends with exit 1
     unmatched = [pattern for pattern in (patterns or []) if pattern not in matched]
     for pattern in unmatched:
@@ -1044,10 +1113,9 @@ def _main(argv):
                     continue
                 is_group = isinstance(row, _JxlGroup)
                 if status == "NEEDS_JXLPHOTO":
-                    results[index] = (status, row.rel, target,
-                                      f"kept as JXL; jxl-photo not found ({jxlphoto_where})")
+                    results[index] = (status, row.rel, target, needs[row.conv.source_key])
                     bad = True
-                    log.log(f"NEEDS_JXLPHOTO {row.rel}")
+                    log.log(f"NEEDS_JXLPHOTO {row.rel}: {needs[row.conv.source_key]}")
                     continue
                 if sb._exists(target):
                     try:
@@ -1090,18 +1158,24 @@ def _main(argv):
                     # no proof after all: the JXL is decoded, as without that copy
                     log.log(f"ORIGINAL NOT USED {row.rel}: {detail}; its JXL is decoded")
                     if row.fallback != "RESTORE":
-                        why = ("backup file missing" if row.fallback == "MISSING_IN_BACKUP"
-                               else f"kept as JXL; jxl-photo not found ({jxlphoto_where})")
-                        results[index] = (row.fallback, row.rel, target, why)
+                        results[index] = (row.fallback, row.rel, target, "backup file missing")
                         bad = True
                         log.log(f"{row.fallback} {row.rel}")
                         continue
                 if is_group:
+                    # asked again: a second choice, or a kept original that was no proof
+                    program, why = program_for(row)
+                    if why:
+                        results[index] = ("NEEDS_JXLPHOTO", row.rel, target, why)
+                        bad = True
+                        log.log(f"NEEDS_JXLPHOTO {row.rel}: {why}")
+                        continue
                     work = os.path.join(os.path.dirname(os.path.abspath(target)),
                                         f"{os.path.basename(target)}.restoring_{stamp}_{index}"
                                         f"{sb.TEMP_SUFFIX}")
                     pool = jpeg_pool if row.kind == "jpeg" else tiff_pool
-                    future = pool.submit(_run_group, row, backup, target, jxlphoto, work, servers)
+                    future = pool.submit(_run_group, row, backup, target, program, work,
+                                         servers if program == jxlphoto else None)
                     pending[future] = (index, row, target)
                     future.add_done_callback(finished_queue.put)
                     continue

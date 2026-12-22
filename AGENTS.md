@@ -295,7 +295,11 @@ from the command line. A future job (e.g. a full mirror) is a new
   `CONVERT_COMMIT_S`.
   **v0.14.0 (round PB-2b, same plan, section 6; tests `tests/test_pb2b.py`).** (6.1)
   `_originals_with_jxl`: a photo with no TIFF in `rest` whose chosen JXL has a `picture` or
-  unknown mark brings its JPEG and PNG (a `metadata` mark alone: none).
+  unknown mark brings its JPEG and PNG (a `metadata` mark alone: none). (6.2) the restore
+  never decodes a TIFF's JXL with a jxl-photo older than its `tool` (`_made_by`; a tool with no
+  version and a JPEG ask for nothing): `_find_jxlphoto(..., needed)` takes the newest `tool`
+  of the TIFF groups to decode now (after `_pair_versions`; no second choice, no kept
+  original), `program_for` answers per group, again right before a decode.
   **v0.14.0-rc13 (round PB-F, plan `_AI_tools/photo-backup/261219_PBF_plan.md`): the last
   round before v0.14.0.** (m2) `_copy_as_is` commits after the copy's row when the status has
   `old_outputs`, before the old group's pages leave. (m4) the kill sentences of

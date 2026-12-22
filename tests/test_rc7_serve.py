@@ -265,9 +265,12 @@ def test_serve_restore_tiff(env, monkeypatch, tmp_path, photobackup_log_dir):
 
 
 def test_serve_restore_old_jxlphoto_one_call_per_file(env, monkeypatch, photobackup_log_dir):
-    assert backup(env, "--tiff", "jxl") == 0
+    # a backup made with 2.30.2 (v0.14.0, PB-2b: an older jxl-photo than the one that made the
+    # JXL is not used to decode it)
+    monkeypatch.setattr(sb, "JXLPHOTO_MIN_VERSION", "2.30.0")
     monkeypatch.setenv("FAKE_JXLPHOTO_VERSION", "2.30.2")   # the restore's minimum is 2.30.0
     sb._JXLPHOTO_VERSIONS.clear()
+    assert backup(env, "--tiff", "jxl") == 0
     watch_serve(env, monkeypatch)
     assert restore(env, "--to", env.out) == 0
     assert {restore_statuses(photobackup_log_dir)[rel] for rel in TIFFS} == {"RESTORED_FROM_JXL"}

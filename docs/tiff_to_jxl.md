@@ -591,6 +591,10 @@ file that is there.
   so. The restore runs a jxl-photo from 2.30.0 on
   (`JXLPHOTO_RESTORE_MIN_VERSION`): the one an older backup keeps still
   brings its files back.
+- Never one older than the jxl-photo that made a TIFF's JXL *(v0.14.0)*: when
+  `JXLPHOTO` is older, the restore uses the newest one kept in the backup, and
+  says so; when that one is older too, those TIFFs are `NEEDS_JXLPHOTO`, with the
+  version they need. A JPEG asks for no version: its bytes are proven.
 - No jxl-photo at all: `NEEDS_JXLPHOTO` for those files (the others are
   restored), exit 1. `--convert-back none` restores the JXL files as they are.
 - `--only` takes the file's own name (`2025\shoot\photo.tif`) or a JXL's.

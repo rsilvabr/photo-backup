@@ -5,12 +5,16 @@ from a packaged program, and a row whose file left for good."""
 import itertools
 import os
 import shutil
+from pathlib import Path
 
 import pytest
 
 import selective_backup as sb
 
-from conftest import argv_for
+from conftest import argv_for, latest_log, snapshot
+from test_pb2a import (GROUP2, HOUR, JPEG, KINDS, PHOTO, bk, damage, execute, got,  # noqa: F401
+                       jxl_newer, key_of, plain_newer, rel_of, restore, run, write)
+from test_tiff_jxl import FAKE, backed, converted
 from test_v05 import DERIVED, MASTER, jxl as jxl_bytes
 
 HOSTILE = "250118_吾妻山公園_菜の花 [FINAL] 5% off"
@@ -169,3 +173,203 @@ def test_61_a_real_run_copies_it_and_says_so(tmp_path, capsys):
     assert (dest / "2026" / HOSTILE / "_EXPORT" / "WEB" / f"{N}.jpg").read_bytes() == b"x" * 900
     out = capsys.readouterr().out
     assert "+ 1 TIFF, JPEG or PNG copied" in out and "a JXL that leaves part of it out" in out
+
+
+# ---- 2b-2: a restore never decodes with a jxl-photo older than the one that made the JXL (6.2) -----
+def program(folder, number):
+    """A fake jxl-photo that says it is `number`, whatever the environment says."""
+    folder.mkdir(parents=True, exist_ok=True)
+    text = Path(FAKE).read_text(encoding="utf-8")
+    line = 'VERSION = os.environ.get("FAKE_JXLPHOTO_VERSION", "9.9.9")'
+    assert line in text
+    path = folder / "jxl_photo.py"
+    path.write_text(text.replace(line, f'VERSION = "{number}"'), encoding="utf-8")
+    sb._JXLPHOTO_VERSIONS.clear()
+    return str(path)
+
+
+def kept(bk, number):
+    """The same, kept in the backup's tools folder."""
+    return program(bk.dest / sb.CATALOG_FOLDER / sb.TOOLS_FOLDER / f"jxl-photo {number}", number)
+
+
+def made_with(bk, name, number):
+    """The catalog says that jxl-photo made this file's JXL."""
+    execute(bk, ("UPDATE converted SET tool=? WHERE source_key=?",
+                 (f"jxl-photo {number}" if number else "jxl-photo ?", key_of(name))))
+
+
+@pytest.fixture
+def two_tiffs(bk):  # noqa: F811
+    for name in KINDS:
+        write(bk, name, 1)
+    assert run(bk, "jxl") == 0
+    made_with(bk, PHOTO, "2.31.2")
+    made_with(bk, GROUP2, "2.31.1")
+    made_with(bk, JPEG, "2.31.5")           # never asks for its version: its bytes are proven
+    return bk
+
+
+@pytest.mark.parametrize("own, in_backup, back, line", [
+    ("2.31.2", None, {PHOTO, GROUP2, JPEG}, "by jxl-photo 2.31.2, JXLPHOTO:"),
+    ("2.32.0", "2.31.2", {PHOTO, GROUP2, JPEG}, "by jxl-photo 2.32.0, JXLPHOTO:"),
+    ("2.31.1", "2.31.2", {PHOTO, GROUP2, JPEG},
+     "by jxl-photo 2.31.2, kept in the backup, newer than JXLPHOTO's jxl-photo 2.31.1:"),
+    ("2.31.2-dev5", "2.31.2", {PHOTO, GROUP2, JPEG}, "by jxl-photo 2.31.2, kept in the backup,"),
+    (None, "2.31.2", {PHOTO, GROUP2, JPEG}, "by jxl-photo 2.31.2, kept in the backup:"),
+    ("2.31.1", None, {GROUP2, JPEG}, "by jxl-photo 2.31.1, JXLPHOTO:"),
+    ("2.31.1", "2.31.0", {GROUP2, JPEG}, "by jxl-photo 2.31.1, JXLPHOTO:"),
+    ("2.31.0", "2.31.1", {GROUP2, JPEG}, "by jxl-photo 2.31.1, kept in the backup,"),
+    ("2.30.0", None, {JPEG}, "by jxl-photo 2.30.0, JXLPHOTO:"),
+    ("2.29.0", "2.31.2", {PHOTO, GROUP2, JPEG}, "by jxl-photo 2.31.2, kept in the backup:"),
+    (None, "2.31.1", {GROUP2, JPEG}, "by jxl-photo 2.31.1, kept in the backup:"),
+    (None, None, set(), "jxl-photo is needed"),
+])
+def test_62_which_jxlphoto_decodes(two_tiffs, tmp_path, monkeypatch, capsys, own, in_backup, back,
+                                   line):
+    bk = two_tiffs  # noqa: F811
+    monkeypatch.setattr(sb, "JXLPHOTO", program(tmp_path / "own", own) if own else "")
+    if in_backup:
+        kept(bk, in_backup)
+    sb._JXLPHOTO_VERSIONS.clear()
+    before = snapshot(bk.dest)
+    capsys.readouterr()
+    code, said, detail = restore(bk)
+    out = capsys.readouterr().out
+    assert snapshot(bk.dest) == before
+    assert code == (0 if len(back) == 3 else 1)
+    assert line in out
+    for name in KINDS:
+        if name in back:
+            assert got(bk, name) == 1 and said[name][0].startswith("RESTORED"), (name, said)
+            continue
+        assert got(bk, name) is None and said[name] == ["NEEDS_JXLPHOTO"], (name, said)
+        if own or in_backup:                # too old: the version is named
+            assert "2.31.2" in detail[name, "NEEDS_JXLPHOTO"] or name == GROUP2
+    if back != set(KINDS):
+        assert f"NEEDS_JXLPHOTO: {3 - len(back)} TIFF" in out
+        assert "--convert-back none, which needs no jxl-photo" in out
+        if own or in_backup:
+            assert "jxl-photo 2.31.2 or newer" in out
+
+
+def test_62_the_newest_kept_one_is_the_release_not_its_test_version(two_tiffs, monkeypatch, capsys):
+    bk = two_tiffs  # noqa: F811
+    monkeypatch.setattr(sb, "JXLPHOTO", "")
+    for number in ("2.31.2-dev5", "2.31.2", "2.31.2-rc1", "2.9.9"):
+        kept(bk, number)
+    assert restore(bk)[0] == 0
+    assert "by jxl-photo 2.31.2, kept in the backup:" in capsys.readouterr().out
+
+
+def test_62_a_tool_without_a_version_asks_for_nothing(two_tiffs, tmp_path, monkeypatch):
+    bk = two_tiffs  # noqa: F811
+    for name in (PHOTO, GROUP2):
+        made_with(bk, name, None)
+    monkeypatch.setattr(sb, "JXLPHOTO", program(tmp_path / "own", "2.30.0"))
+    kept(bk, "2.31.2")
+    code, said, _detail = restore(bk)
+    assert code == 0 and got(bk, PHOTO) == got(bk, GROUP2) == 1
+    assert "by jxl-photo 2.30.0, JXLPHOTO" in latest_log(bk.logs)
+
+
+def test_62_only_what_is_decoded_now_counts(two_tiffs, tmp_path, monkeypatch):
+    """--only another file, or a target that is there: no newer jxl-photo is asked for."""
+    bk = two_tiffs  # noqa: F811
+    monkeypatch.setattr(sb, "JXLPHOTO", program(tmp_path / "own", "2.31.1"))
+    kept(bk, "2.31.2")
+    assert restore(bk, "--only", rel_of(GROUP2))[0] == 0
+    assert "by jxl-photo 2.31.1, JXLPHOTO" in latest_log(bk.logs)
+    assert restore(bk, "--only", rel_of(PHOTO))[0] == 0
+    assert "by jxl-photo 2.31.2, kept in the backup" in latest_log(bk.logs)
+    code, said, _detail = restore(bk, keep=True)        # PHOTO is there already
+    assert code == 0 and said[PHOTO] == ["ALREADY_THERE"]
+    assert "by jxl-photo 2.31.1, JXLPHOTO" in latest_log(bk.logs)
+
+
+def test_62_convert_back_none_needs_none(two_tiffs, monkeypatch, tmp_path):
+    bk = two_tiffs  # noqa: F811
+    monkeypatch.setattr(sb, "JXLPHOTO", program(tmp_path / "own", "2.30.0"))
+    code, said, _detail = restore(bk, "--convert-back", "none")
+    assert code == 0 and "NEEDS_JXLPHOTO" not in str(said)
+    assert said[PHOTO + ".jxl"] == ["RESTORED_AS_JXL"]
+
+
+def test_62_a_dry_run_says_it(two_tiffs, monkeypatch, tmp_path, capsys):
+    bk = two_tiffs  # noqa: F811
+    monkeypatch.setattr(sb, "JXLPHOTO", program(tmp_path / "own", "2.31.1"))
+    code, said, _detail = restore(bk, "--dry-run")
+    assert code == 1 and said[PHOTO] == ["NEEDS_JXLPHOTO"] and said[GROUP2] == ["RESTORE"]
+    kept(bk, "2.31.2")
+    assert restore(bk, "--dry-run")[0] == 0
+
+
+def test_62_the_jxl_that_is_not_needed_asks_for_nothing(bk, monkeypatch, tmp_path):  # noqa: F811
+    """A second choice (its plain copy comes back) does not decide which jxl-photo runs."""
+    write(bk, GROUP2, 1)
+    plain_newer(bk)
+    made_with(bk, PHOTO, "2.31.2")
+    write(bk, PHOTO, 2)
+    execute(bk, ("UPDATE converted SET tool='jxl-photo 2.31.1' WHERE source_key=?",
+                 (key_of(GROUP2),)))
+    monkeypatch.setattr(sb, "JXLPHOTO", program(tmp_path / "own", "2.31.1"))
+    kept(bk, "2.31.2")
+    code, said, _detail = restore(bk)
+    assert code == 1 and got(bk, PHOTO) == 2 and said[PHOTO + ".jxl"] == ["OTHER_VERSION"]
+    assert "kept in the backup, newer" not in latest_log(bk.logs)
+    # ... but when that copy is damaged, the JXL is decoded by one that is new enough
+    damage(bk, rel_of(PHOTO), "corrupt")
+    code, said, _detail = restore(bk)
+    assert code == 1 and got(bk, PHOTO) == 1
+    assert sorted(said[PHOTO]) == ["CORRUPT_IN_BACKUP", "RESTORED_FROM_JXL"]
+    shutil.rmtree(bk.dest / sb.CATALOG_FOLDER / sb.TOOLS_FOLDER)
+    code, said, detail = restore(bk)
+    assert code == 1 and got(bk, PHOTO) is None
+    assert sorted(said[PHOTO]) == ["CORRUPT_IN_BACKUP", "NEEDS_JXLPHOTO"]
+    assert "2.31.2" in detail[PHOTO, "NEEDS_JXLPHOTO"]
+
+
+def test_62_a_kept_original_that_is_no_proof(bk, monkeypatch, tmp_path):  # noqa: F811
+    """Its JXL is decoded after all: by a jxl-photo that is new enough, or not at all."""
+    write(bk, PHOTO, 1)
+    assert run(bk, "copy") == 0
+    assert run(bk, "jxl") == 0
+    made_with(bk, PHOTO, "2.31.2")
+    monkeypatch.setattr(sb, "JXLPHOTO", program(tmp_path / "own", "2.31.1"))
+    assert restore(bk)[1][PHOTO] == ["RESTORED_ORIGINAL"]           # nothing is decoded
+    stored = next(path for path in (bk.dest / sb.CATALOG_FOLDER / sb.ORIGINALS_FOLDER).rglob("*")
+                  if path.name == PHOTO)
+    data = stored.read_bytes()
+    stamp = stored.stat().st_mtime_ns
+    stored.write_bytes(b"x" + data[1:])
+    os.utime(stored, ns=(stamp, stamp))
+    code, said, detail = restore(bk)
+    assert code == 1 and got(bk, PHOTO) is None and said[PHOTO] == ["NEEDS_JXLPHOTO"]
+    assert "2.31.2" in detail[PHOTO, "NEEDS_JXLPHOTO"]
+    kept(bk, "2.31.2")
+    code, said, _detail = restore(bk)
+    assert code == 0 and got(bk, PHOTO) == 1 and said[PHOTO] == ["RESTORED_FROM_JXL"]
+
+
+def test_62_the_newer_version_needs_a_newer_jxlphoto(bk, monkeypatch, tmp_path):  # noqa: F811
+    """Two versions, the newer one a JXL no jxl-photo here decodes: as in table 3.1, R6, the
+    older one comes back, both are named, exit 1."""
+    jxl_newer(bk, monkeypatch)
+    made_with(bk, PHOTO, "2.31.2")
+    monkeypatch.setattr(sb, "JXLPHOTO", program(tmp_path / "own", "2.31.1"))
+    code, said, detail = restore(bk)
+    assert code == 1 and got(bk, PHOTO) == 1
+    assert sorted(said[PHOTO]) == ["NEEDS_JXLPHOTO", "RESTORED"]
+    assert "AN OLDER VERSION of the file" in detail[PHOTO, "RESTORED"]
+    kept(bk, "2.31.2")
+    code, said, _detail = restore(bk)
+    assert code == 1 and got(bk, PHOTO) == 2 and said[PHOTO].count("RESTORED_FROM_JXL") == 1
+
+
+def test_62_serve_mode_too(two_tiffs, monkeypatch, tmp_path):
+    bk = two_tiffs  # noqa: F811
+    monkeypatch.setattr(sb, "JXLPHOTO_SERVE", True)
+    monkeypatch.setattr(sb, "JXLPHOTO", program(tmp_path / "own", "2.31.1"))
+    kept(bk, "2.31.2")
+    assert restore(bk)[0] == 0
+    assert [got(bk, name) for name in KINDS] == [1, 1, 1]

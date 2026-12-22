@@ -373,7 +373,8 @@ changing the encoder.
   `.py` files, `README*.md`, `LICENSE` and `docs\*.md`; for `jxl-photo.exe`,
   its whole folder.
 - **photo-backup:** `_keep_tools`, `_tool_files`; the restore's
-  `_find_jxlphoto` uses that copy when `JXLPHOTO` is not set.
+  `_find_jxlphoto` uses that copy when `JXLPHOTO` is not set, or is older than
+  the jxl-photo that made a JXL to decode (v0.14.0).
 - **If it breaks:** the copy kept in the backup does not run on another
   computer (the restore with `JXLPHOTO` set still works). A new runtime file
   (a data folder, a package in a subfolder) must first be added to
