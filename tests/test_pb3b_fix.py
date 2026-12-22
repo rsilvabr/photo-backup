@@ -386,7 +386,7 @@ def test_r3_another_size_past_the_limit(shoot, read, capsys):
     cut(shoot, EDITED + b"longer")
     real = sb._choose_reading
     with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(sb, "_choose_reading", lambda items, limit: real([], limit))
+        patch.setattr(sb, "_choose_reading", lambda items, limit, first=(): real([], limit))
         capsys.readouterr()
         assert run(shoot) == 0
     assert row_count(capsys.readouterr().out, "recorded without a SHA-256") == "1"
@@ -425,7 +425,7 @@ def test_r6_a_tiff_copied_as_it_is(bk):
     assert run_tiff(bk, "jxl", "--no-convert") == 1
 
 
-def test_r7_the_rows_that_are_of_another_version_come_first():
+def test_r7_a_row_of_another_version_is_read_even_when_one_file_fits():
     items = [(1, "date", 9, 10), (2, "time", 8, 10), (3, "row", 1, 10)]
     assert [item[0] for item in sb._choose_reading(items, 1e-9)] == [3]
     assert len(sb._choose_reading(items, 0)) == 3

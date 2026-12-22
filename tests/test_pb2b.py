@@ -613,12 +613,18 @@ def test_s4_the_source_changed_and_the_run_updates_it(bk, monkeypatch, name):  #
 
 @pytest.mark.parametrize("name", KINDS)
 def test_s5_the_source_changed_before_the_next_run(bk, monkeypatch, name):  # noqa: F811
-    """No recorded JXL holds the row's bytes: it stays, and the restore names it."""
+    """No recorded JXL holds the row's bytes. Since v0.14.1 a TIFF's row goes, with the TIFF itself
+    in originals\\ as the proof. The JPEG copy was deleted when its JXL gave its bytes back, and only that
+    JXL is in versions\\: its row stays, and the restore names it."""
     left(bk, monkeypatch, name)
     write(bk, name, 2)
+    if name != JPEG:
+        assert run(bk, "jxl") == 0
+        clean(bk, name, 2)
+        return
     for _again in range(2):
         assert run(bk, "jxl") == 0
-        assert "its JXL was made from other bytes" in latest_log(bk.logs)       # ROW KEPT: why
+        assert "are not among the old copies the backup keeps" in latest_log(bk.logs)     # ROW KEPT: why
         named(bk, name)
         assert got(bk, name) == 2
 

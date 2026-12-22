@@ -279,11 +279,14 @@ closed, a power cut), until the next backup run:
 So: run the backup once more, then restore. Ctrl+C does not stop there: it waits
 for the file and writes the catalog.
 
-One state stays: a hard stop in the milliseconds in which a JXL takes the place of a
-plain copy of **another version** (the photo was edited, then its line turned to JXL).
-The copy is in `originals\` or `versions\` and its row is not taken out: the backup
-says 0 and a restore gives the right photo, but every restore and `--verify full` name
-the old row (`OTHER_VERSION` or `MISSING_IN_BACKUP`) and exit 1.
+The same when the JXL is of **another version** than the plain copy it took the place of (the
+photo was edited, then its line turned to JXL) *(v0.14.1)*: the next run takes the old row out
+once it has read that the JXL is of the photo as it is now, and that the old copy is in
+`originals\` or `versions\` (the mirror: its trash). Without that proof the row stays: the backup
+says 0 and a restore gives the right photo, but every restore and `--verify full` name the old
+row (`OTHER_VERSION` or `MISSING_IN_BACKUP`) and exit 1. That is so when those folders keep
+nothing (`0` days), and for a JPEG that was edited between the stop and the next run: its copy had
+been deleted, because its first JXL, now in `versions\`, gives the same bytes back.
 
 What rc13 listed here is mended: a file that is in the backup as itself and as
 JXL comes back right ([restoring](restoring.md#one-file-in-the-backup-twice)).

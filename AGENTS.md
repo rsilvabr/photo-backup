@@ -371,7 +371,7 @@ from the command line. A future job (e.g. a full mirror) is a new
   that run.** `exiftool -P` puts a date back 0.1 to 2.2 microseconds beside: `_Catalog.adopt` cleared
   the SHA-256 for that, and the edit was never read again, exit 0 (all made files of the suite had whole
   seconds: `WHEN` has a fraction now, `edit()` writes the date beside). So: `adopt` clears one only when the SIZE differs;
-  a file like its source whose row is of another date or size is read, both sides, first of all
+  a file like its source whose row is of another date or size is read, both sides
   (`_settle_row`, kind "row" of `_choose_reading`, `reread`), its note in the same commit;
   `note_source` never pushes out the note of the recorded bytes ((0, SHA-256) stands for one that
   was never there), because without any `_nothing_since` vouches for an edit with an old change time;
@@ -383,11 +383,15 @@ from the command line. A future job (e.g. a full mirror) is a new
   is short of room (`_short_of_room`) never counts towards `CONVERT_GIVE_UP_AFTER`.
   **The release step of v0.14.1** (`_AI_tools/photo-backup/261223_v0141_release_step_report.md`): words, and
   the count of `captureone_backup.py` (`copied`: `failed` also holds copies that could not be read again).
-  Known and left for v0.14.2: a SHA-256 that `_copy_as_is` clears unread (a row of another size, its source
-  held); the "row" files of `_choose_reading` take no turns; the row's `source_path` stays the old one when the
-  library moves to another letter (`SOURCE_MISSING`, `docs/verifying.md`); the row of a plain copy that left for a
-  JXL of another version in a run killed before its delete (`_clear_left_rows` wants the same bytes;
-  `docs/tiff_to_jxl.md`). **CPU time is measured without `PYTHONDONTWRITEBYTECODE`**: with it,
+  **Round PB-3c** (`261223_PB3c_report.md` there, with its tables; `tests/test_pb3c.py`): `_copy_as_is` leaves a row
+  that `_settle_row` could not compare (`row_stays`); the three kinds of `_choose_reading` take turns, and in the kind
+  "row" those of another size go first (`adopt` clears their SHA-256 past the limit); `_clear_left_rows` also
+  lets the row go of a copy whose JXL is of ANOTHER version, when that JXL is the source's as it is now and the row's
+  bytes are read in a store (`_replaced_by_another`, `_kept_in_a_store`; never on a guess: the row is then
+  the only trace of that version). **`files.source_path` stays the place a file was COPIED from, on purpose**: with
+  the new place there, a photo deleted from a library that has moved turns from `other_source` (kept) to
+  `source_missing`, and `--move-orphans` and the mirror take it out (`docs/reruns_and_moves.md` promises
+  that they do not). So `--verify` says `SOURCE_MISSING` for a library under another letter (`docs/verifying.md`). **CPU time is measured without `PYTHONDONTWRITEBYTECODE`**: with it,
   `_mirror_stores` compiles `selective_backup.py` a second time in every run, and the size of the script
   looks like a slower run.
 - `manifest_backup.py` — per-folder modes, read from `backup_manifest.csv`

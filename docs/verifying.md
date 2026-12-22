@@ -66,8 +66,9 @@ time is not the one the backup noted is read and compared with its recorded SHA-
 - At most `CHECK_MAX_GB` (50) are read a run, the newest change first; the rest is counted on
   the screen (*not read yet*, exit 0) and read by the next runs. After an old catalog was put
   back, or when the dates of the source and of the backup moved together (summer time on FAT32),
-  those files are read before all others: an edit of today can then wait some nights, and a
-  restore can refuse a photo whose turn has not come (`CORRUPT_IN_BACKUP`). `--check-gb 0` reads all at once. New rights on the whole
+  a restore can refuse a photo whose turn has not come (`CORRUPT_IN_BACKUP`). These files, those
+  with a new date and those only touched share the 50 GB, so an edit of today does not wait for a
+  whole library. `--check-gb 0` reads all at once. New rights on the whole
   library touch every file: the run says so, with the hours it takes.
 
 **The one exception to `always`**: a TIFF or JPEG kept as JXL, edited while its line was plain

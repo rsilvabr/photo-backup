@@ -2674,20 +2674,23 @@ class _Quiet:
     seconds: float = 0.0
 
 
-def _choose_reading(candidates, limit_gb):
+def _choose_reading(candidates, limit_gb, first=()):
     """The files to read: (index, what, change time, bytes) of `candidates`, the newest change
-    first, at most `limit_gb` (0 = all; the first one always). First those whose row is of
-    another version ("row": the few a stopped run left; nothing protects them until they are
-    read). The two other kinds take turns by their bytes: neither 400,000 new dates nor
-    400,000 new rights hide the other's edits of today."""
+    first, at most `limit_gb` (0 = all; the first one always). The three kinds take turns by
+    their bytes: neither 400,000 new dates nor 400,000 new rights nor as many rows of another
+    date (an old catalog put back) hide the others' edits of today. A kind that has read as
+    much as another gives way in this order: a row of another version, a new date, a touched
+    file. `first`: the indexes that are read before the others of their kind (rows whose
+    SHA-256 goes when they are not read: _Catalog.adopt)."""
     queues = {what: sorted((item for item in candidates if item[1] == what),
-                           key=lambda item: -item[2]) for what in ("row", "date", "time")}
+                           key=lambda item: (item[0] not in first, -item[2]))
+              for what in ("row", "date", "time")}
     chosen, used, at = [], dict.fromkeys(queues, 0), dict.fromkeys(queues, 0)
     while True:
         open_ = [what for what, queue in queues.items() if at[what] < len(queue)]
         if not open_:
             return chosen
-        what = "row" if "row" in open_ else min(open_, key=used.get)
+        what = min(open_, key=used.get)
         item = queues[what][at[what]]
         at[what] += 1
         if limit_gb <= 0 or not chosen or sum(used.values()) + item[3] <= limit_gb * 1e9:
@@ -2770,10 +2773,12 @@ def _quiet_edits(statuses, groups, rows_by_key, notes, times, dest, log, args, a
             if not (planned.convert and base.rel and _holds(os.path.join(dest, base.rel), said)):
                 result[index] = _changed_quietly(status, base, groups, rows_by_key)
     limit_gb = getattr(args, "check_gb", CHECK_MAX_GB)
+    first = {item[0] for item in candidates
+             if item[1] == "row" and statuses[item[0]].planned.size != recorded[item[0]].size}
     chosen = _choose_reading([item for item in candidates if item[1] == "date"], limit_gb) + (
         _choose_reading([item for item in candidates if item[1] != "date"],
-                        _check_limit(limit_gb, True))) if args.dry_run else (
-        _choose_reading(candidates, limit_gb))
+                        _check_limit(limit_gb, True), first)) if args.dry_run else (
+        _choose_reading(candidates, limit_gb, first))
     if chosen:
         total = sum(item[3] for item in chosen)
         left = len(candidates) - len(chosen)
@@ -6751,6 +6756,61 @@ def _left_rows(statuses, rows_by_key):
             and status.planned.rel[:-len(".jxl")].casefold() in rows_by_key]
 
 
+def _kept_in_a_store(rel, size, sha256, dest):
+    """Where the bytes of `sha256` are kept that the backup file `rel` held: a file of that
+    name in a run folder of versions\\, originals\\ or the mirror's trash (also as "name (2)"),
+    read here; None when there is none. Nothing is looked at through a link."""
+    stem, ext = os.path.splitext(os.path.basename(rel))
+    names = re.compile(re.escape(stem) + r"( \([0-9]+\))?" + re.escape(ext), re.IGNORECASE)
+    for store in _backup_stores() + _mirror_stores():
+        root = os.path.join(dest, CATALOG_FOLDER, store.folder)
+        if _store_problem(dest, store.folder):
+            continue
+        for run in _names_in(root):
+            folder_rel = os.path.relpath(os.path.join(root, run, os.path.dirname(rel)), dest)
+            if not _STAMP_NAME.fullmatch(run) or _dest_link(dest, folder_rel, {}) is not None:
+                continue
+            for name in _names_in(os.path.join(dest, folder_rel)):
+                path = os.path.join(dest, folder_rel, name)
+                if not names.fullmatch(name):
+                    continue
+                try:
+                    info = os.lstat(_io(path))
+                    if (stat_module.S_ISREG(info.st_mode) and not _is_reparse(path)
+                            and info.st_size == size and _sha256_file(path) == sha256):
+                        return os.path.relpath(path, dest)
+                except OSError:
+                    continue
+    return None
+
+
+def _names_in(folder):
+    try:
+        return sorted(os.listdir(_io(folder)))
+    except OSError:
+        return []
+
+
+def _replaced_by_another(status, row, group, rows, dest):
+    """(where the copy is kept, None) or (None, why not): the proof that lets the row go of a
+    plain copy whose JXL is of ANOTHER version (v0.14.1: a run killed after the copy had left
+    for its store and before the catalog was written; every restore ended with 1 from then
+    on). The JXL is whole and holds the source as it is now, which is read; the bytes the row
+    recorded are kept in a store of this backup, and are read there."""
+    wanted = group[0].source_sha256 if group else None
+    why = _group_lacks(group, rows, wanted, dest)
+    if why is not None:
+        return None, why
+    try:
+        if _source_now(status.planned)[0] != wanted:
+            return None, "its JXL is of another version, and not of the source as it is now"
+    except OSError as exc:
+        return None, f"its JXL is of another version, and the source cannot be read ({exc})"
+    kept = _kept_in_a_store(row.rel, row.size, row.sha256, dest)
+    return kept, None if kept else ("its JXL is of another version, and the bytes the catalog "
+                                    "recorded are not among the old copies the backup keeps")
+
+
 def _clear_left_rows(left, planned_keys, dest, catalog, log, last=False):
     """v0.14.0 (PB-2b): the row of a copy that its JXL replaced, whose file left in a run
     that was stopped (a window closed in the middle of a migration) before the catalog
@@ -6758,8 +6818,10 @@ def _clear_left_rows(left, planned_keys, dest, catalog, log, last=False):
     that row made every restore and --verify end with exit 1, for ever. It is deleted
     only when nothing can be lost by it: the file is absent with proof (_proven_absent)
     and the catalog's JXL group of this name holds the bytes the row recorded
-    (_group_lacks: the SHA-256 of both). A row without a SHA-256 recorded no bytes: it
-    stays. So does every other one, named as before. Never a file, only the row.
+    (_group_lacks: the SHA-256 of both), or, when the JXL is of another version, that JXL is
+    the source's and the row's bytes are kept in a store (_replaced_by_another). A row without
+    a SHA-256 recorded no bytes: it stays. So does every other one, named as before. Never a
+    file, only the row.
     `left` = _left_rows; the ones that stay are returned (asked again after the copy:
     this run may make their JXL; `last`: that second time, which logs why)."""
     listings, absent, stay = {}, [], []
@@ -6781,9 +6843,13 @@ def _clear_left_rows(left, planned_keys, dest, catalog, log, last=False):
             print(f"Checking rows a stopped run left [{number}/{len(absent)}] {row.rel}")
             last_report = time.monotonic()
         kept = not_converted.get(key)           # JP-25, JP-26: the file itself is its backup
-        why = ("it is a file kept as it is, not as its JXL"
-               if kept is not None and (_kept_as_tiff_row(kept) or _left_out_row(kept))
-               else _group_lacks(groups.get(key), rows, row.sha256, dest))
+        group, store = groups.get(key), None
+        if kept is not None and (_kept_as_tiff_row(kept) or _left_out_row(kept)):
+            why = "it is a file kept as it is, not as its JXL"
+        elif group and row.sha256 and any(item.source_sha256 != row.sha256 for item in group):
+            store, why = _replaced_by_another(status, row, group, rows, dest)
+        else:
+            why = _group_lacks(group, rows, row.sha256, dest)
         if why is not None:
             stay.append(status)
             if last:
@@ -6792,12 +6858,12 @@ def _clear_left_rows(left, planned_keys, dest, catalog, log, last=False):
         catalog.delete(key)
         cleared += 1
         log.log(f"ROW CLEARED {row.rel}: its file left in a run that was stopped; its JXL "
-                f"holds the same bytes ({status.planned.rel}, SHA-256 checked)")
+                + (f"holds the same bytes ({status.planned.rel}, SHA-256 checked)" if store is None else
+                   f"is of the source as it is now, and the older version is in {store} (SHA-256 checked)"))
     if cleared:
         catalog.commit()
         log.out(f"Catalog: {_num(cleared)} row{'' if cleared == 1 else 's'} of copies that left "
-                f"in a stopped run cleared: their JXL hold the same bytes (ROW CLEARED in the "
-                f"log)")
+                f"in a stopped run cleared: their JXL took their place (ROW CLEARED in the log)")
     return stay
 
 
@@ -8900,7 +8966,8 @@ def _copy_as_is(status, dest, stamp, catalog, log, keep_old_file, args,
     tolerance = int(MTIME_TOLERANCE_S * 1_000_000_000)
     if (there is not None and there[0] == planned.size and not status.differs
             and abs(there[1] - planned.mtime_ns) <= tolerance):
-        catalog.adopt(copy)             # a copy of this TIFF is there already
+        if not status.row_stays:        # its row is of another version and could not be compared:
+            catalog.adopt(copy)         # the next run does it (_settle_row)
         log.log(f"KEPT {tiff_rel} as it is ({why}; the copy there is current)")
         size = 0
     else:

@@ -59,6 +59,9 @@ v0.14.0 and v0.14.1 open each other's backups.
   their copies in the backup; what waits for the next runs is counted (*not read yet*).
 - **A photo kept twice**, as JXL and as it is, in two versions (a source on a disk without
   change times): one line on the screen, with the way out, a new date.
+- **A run killed in the instant a JXL takes the place of a copy of another version**: the next run
+  takes the old record out, with proof that the old copy is kept, so a restore and
+  `--verify full` end with 0 again. [How](tiff_to_jxl.md#known-limitation-a-restore-right-after-a-stop-inside-one-tiff)
 - **The Capture One backup counts right** when an old copy cannot be read (it said
   `copied -1`).
 
@@ -73,10 +76,8 @@ v0.14.0 and v0.14.1 open each other's backups.
 - `VERSIONS_KEEP_DAYS = 0`: a nightly run no longer stops with result 2 when an old copy would have to be deleted. It copies the new photos and leaves those, named, result 1.
 - A plan saved by v0.14.0 for `--resume` is refused: run the backup in full.
 
-**Not mended yet** (each older than v0.14.1): the library under another drive letter
-([verifying.md](verifying.md#known-limitation-the-library-under-another-letter)); a run
-killed in the instant a JXL takes the place of a copy of another version
-([tiff_to_jxl.md](tiff_to_jxl.md#known-limitation-a-restore-right-after-a-stop-inside-one-tiff)).
+**Not mended yet** (older than v0.14.1): the library under another drive letter
+([verifying.md](verifying.md#known-limitation-the-library-under-another-letter)).
 
 **Verification.** 3,296 tests (57 skipped, most of them for want of a real
 jxl-photo); the contract test on jxl-photo's tag v2.31.2, 36 of 36; every order of small
