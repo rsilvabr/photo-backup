@@ -3373,22 +3373,29 @@ class _Catalog:
         if self.has_converted:
             self.conn.execute("DELETE FROM converted WHERE key=?", (key,))
 
-    def adopt(self, planned):
+    def adopt(self, planned, recorded=True):
         """Record an up-to-date destination file. A row whose size/mtime no
         longer match the source (the file was updated outside this tool, or
         an older version recorded the planned instead of the copied stat) is
         refreshed and its hash cleared, so `--verify full` re-hashes both
-        sides instead of reporting a false DEST_SIZE forever."""
+        sides instead of reporting a false DEST_SIZE forever.
+
+        A new or refreshed row gets the date of now as its copied_at (rc14): the
+        file has the source's size and date, so this is the version the backup
+        records last, whatever its own date (restore_backup._recorded_last). The
+        date of the row's older bytes, or none, let an older JXL win. A row that is
+        right is not touched. `recorded` False (only --verify full, which adopts any
+        file without a row, also one unlike the source): no date."""
         self.conn.execute(
             "INSERT INTO files"
             "(key, rel, size, mtime_ns, sha256, source_path, copied_at, verified_at) "
-            "VALUES(?, ?, ?, ?, NULL, ?, NULL, NULL) "
+            "VALUES(?, ?, ?, ?, NULL, ?, ?, NULL) "
             "ON CONFLICT(key) DO UPDATE SET rel=excluded.rel, size=excluded.size, "
             "mtime_ns=excluded.mtime_ns, source_path=excluded.source_path, "
-            "sha256=NULL, verified_at=NULL "
+            "copied_at=excluded.copied_at, sha256=NULL, verified_at=NULL "
             "WHERE files.size != excluded.size OR files.mtime_ns != excluded.mtime_ns",
             (planned.rel.casefold(), planned.rel, planned.size, _db_ns(planned.mtime_ns),
-             planned.src))
+             planned.src, datetime.now().isoformat(timespec="seconds") if recorded else None))
 
     def upsert(self, planned, sha256, size=None, mtime_ns=None):
         """Record a copy. `size`/`mtime_ns` are the source's stat taken AT
@@ -9721,7 +9728,8 @@ def _verify_catalog(args, log, plan_fn, dest, catalog, deep, reader):
         row = _Row(key, planned_file.rel, planned_file.size, _db_ns(planned_file.mtime_ns),
                    None, planned_file.src)
         if deep:
-            catalog.adopt(planned_file)
+            # it may be unlike the source (CHANGED): never "recorded last" (rc14)
+            catalog.adopt(planned_file, recorded=False)
             db_keys.add(key)
         rows[key] = row
         planned_jobs.append(_VerifyJob(row, key in db_keys, converted=converted.get(key)))

@@ -279,7 +279,9 @@ from the command line. A future job (e.g. a full mirror) is a new
   3.1, 4.1 and 5 are the spec; tests `tests/test_pb2a.py`, one per row).** (m1) the restore:
   `_pair_versions` pairs a plain copy with a JXL group that would land at the same target:
   same bytes (`source_sha256`; a row without a hash is read) -> the copy, `NOT_NEEDED`; two
-  versions -> `_recorded_last` (`copied_at`, then the source's date, then the copy),
+  versions -> `_recorded_last` (`copied_at`, then the source's date, then the copy;
+  `_Catalog.adopt` writes `copied_at` = now for a new or refreshed row, since what a run
+  adopts is like the source; `--verify full` adopts unlike files too, so without a date),
   `OTHER_VERSION`, exit 1; a first choice that fails gives way to the second (`settle`), both
   named. Never "always the plain copy": a changed TIFF converted while its old copy was held
   open is newer as JXL. (m3) `_settle_groups`: a group whose files are not its rows' (gone with

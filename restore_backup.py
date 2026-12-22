@@ -93,10 +93,11 @@ class _JxlGroup:
 
 def _recorded_last(row, group):
     """Whether the plain copy `row` is the newer of the two versions of one file
-    the backup holds: the one recorded last (`copied_at`; a file put back from an
-    older copy has an older date and is still the current one). The same moment, or
-    a copy the backup did not make itself (no `copied_at`): the later source date;
-    still equal: the plain copy."""
+    the backup holds: the one recorded last (`copied_at`: copied, or found there with
+    the source's size and date, _Catalog.adopt; a file put back from an older copy has
+    an older date and is still the current one). The same second, or no `copied_at` (a
+    row adopted before rc14, or by --verify full): the later source date; still equal:
+    the plain copy."""
     made = max((str(member.copied_at or "") for member, _conv in group.members), default="")
     if row.copied_at and made and row.copied_at != made:
         return row.copied_at > made

@@ -478,6 +478,148 @@ def test_r8_no_hash_and_no_date_of_its_own_the_later_source_date(bk, monkeypatch
     assert code == 1 and got(bk, PHOTO) == 2, said
 
 
+def third_version(bk, hour, name=PHOTO):
+    """Another program: a third version in the source AND over the plain copy."""
+    path = bk.src / rel_of(name)
+    path.write_bytes(b"TIFF16 version three" * 50)
+    os.utime(path, ns=(1766000000 * 10 ** 9 + hour * HOUR,) * 2)
+    shutil.copy2(path, bk.dest / rel_of(name))
+    return path
+
+
+def came_back(bk, path, name=PHOTO):
+    return (bk.out / rel_of(name)).read_bytes() == path.read_bytes()
+
+
+def stamps(bk):
+    """{name: copied_at} of the plain copies and the JXL."""
+    return {rel.replace("\\", "/").rsplit("/", 1)[1]: when for rel, when in db(
+        bk.dest, "SELECT rel, copied_at FROM files")}
+
+
+@pytest.mark.parametrize("hours", [8, -10, 0])
+@pytest.mark.parametrize("before", ["jxl last", "copy last"])
+def test_r8_a_refreshed_copy_is_the_current_version(bk, monkeypatch, before, hours):
+    """Another program writes over the plain copy while a JXL of another version waits:
+    the row is of new bytes, recorded now, whatever the file's own date (`hours` against
+    the JXL's source) and whatever was recorded last before. The old copied_at gave the
+    old JXL back."""
+    old, new = "2026-01-01T10:00:00", "2026-01-02T10:00:00"
+    if before == "jxl last":
+        jxl_newer(bk, monkeypatch)
+    else:
+        plain_newer(bk)
+        old, new = new, old
+    execute(bk, ("UPDATE files SET copied_at=? WHERE key=?", (old, key_of(PHOTO))),
+            ("UPDATE files SET copied_at=? WHERE key=?", (new, key_of(PHOTO) + ".jxl")))
+    path = third_version(bk, (2 if before == "jxl last" else 1) + hours)
+    for _ in range(2):                              # and a second run changes nothing
+        assert run(bk, "copy") == 0
+        code, said, _detail = restore(bk)
+        assert code == 1 and came_back(bk, path), said
+        assert "OTHER_VERSION" in str(said)
+    assert mirror(bk, "copy") == 0                  # the old JXL leaves, no pair is left
+    assert not group_rels(bk, PHOTO)
+    assert restore(bk)[0] == 0 and came_back(bk, path)
+
+
+@pytest.mark.parametrize("hours", [8, -10, 0])
+def test_r8_a_first_adoption_is_the_current_version(bk, hours):
+    """The plain copy had no row at all (decision of 2026-12-22: recorded now; the plan
+    said the later source date, which gave an old JXL back when an old file was put back)."""
+    write(bk, PHOTO, 1)
+    assert run(bk, "jxl") == 0
+    execute(bk, ("UPDATE files SET copied_at='2026-01-02T10:00:00' WHERE key=?",
+                 (key_of(PHOTO) + ".jxl",)))
+    path = third_version(bk, 1 + hours)
+    assert run(bk, "copy") == 0
+    code, said, _detail = restore(bk)
+    assert code == 1 and came_back(bk, path), said
+
+
+def test_r8_an_adoption_without_a_jxl(bk):
+    write(bk, PHOTO, 1)
+    assert run(bk, "copy") == 0
+    execute(bk, "UPDATE files SET copied_at='2026-01-02T10:00:00'")
+    held = db(bk.dest, "SELECT * FROM files ORDER BY key")
+    assert run(bk, "copy") == 0                     # the same file: its row is not touched
+    assert db(bk.dest, "SELECT * FROM files ORDER BY key") == held
+    path = third_version(bk, 9)
+    assert run(bk, "copy") == 0
+    refreshed = stamps(bk)
+    assert refreshed[PHOTO] > "2026-01-02T10:00:00"
+    assert refreshed["DSC_0001.NEF"] == "2026-01-02T10:00:00"
+    execute(bk, ("UPDATE files SET copied_at='2026-01-03T10:00:00' WHERE key=?", (key_of(PHOTO),)))
+    assert run(bk, "copy") == 0                     # recorded once, not every run
+    assert stamps(bk)[PHOTO] == "2026-01-03T10:00:00"
+    assert restore(bk)[0] == 0 and came_back(bk, path) and verify(bk, "copy") == 0
+
+
+@pytest.mark.parametrize("hours", [8, -10, 0])
+def test_r8_a_backup_whose_catalog_was_deleted(bk, hours):
+    """An old JXL and the plain copy are both on the disk, and no row at all."""
+    write(bk, PHOTO, 1)
+    assert run(bk, "jxl") == 0
+    path = third_version(bk, 1 + hours)
+    for item in (bk.dest / sb.CATALOG_FOLDER).glob("catalog.sqlite*"):
+        item.unlink()
+    assert run(bk, "copy") == 0
+    assert stamps(bk)[PHOTO]
+    code, said, _detail = restore(bk)
+    assert code == 0 and came_back(bk, path), said
+    assert run(bk, "jxl") == 0 and run(bk, "jxl") == 0
+    assert restore(bk)[0] == 0 and came_back(bk, path) and verify(bk) == 0
+
+
+@pytest.mark.parametrize("case", ["no convert", "failed conversion", "left out"])
+def test_r8_what_a_run_adopts_is_like_the_source(bk, monkeypatch, case):
+    """The premise of "recorded now", for the callers that cut the .jxl off the name."""
+    path = write(bk, PHOTO, 1)
+    (bk.dest / SHOOT).mkdir(parents=True)
+    shutil.copy2(path, bk.dest / rel_of(PHOTO))
+    if case == "failed conversion":
+        monkeypatch.setenv("FAKE_JXLPHOTO_FAIL", "exit")
+    if case == "left out":
+        monkeypatch.setenv("FAKE_JXLPHOTO_LEFT_OUT", PHOTO)
+    seen = []
+    real = sb._Catalog.adopt
+
+    def adopt(self, planned, *args, **kwargs):
+        source, there = os.stat(planned.src), os.stat(bk.dest / planned.rel)
+        seen.append(os.path.basename(planned.rel))
+        assert (there.st_size, there.st_mtime_ns) == (source.st_size, source.st_mtime_ns)
+        return real(self, planned, *args, **kwargs)
+    monkeypatch.setattr(sb._Catalog, "adopt", adopt)
+    run(bk, "jxl", *(("--no-convert",) if case == "no convert" else ()))
+    assert PHOTO in seen and stamps(bk)[PHOTO]
+
+
+@pytest.mark.parametrize("kind", ["like the source", "right bytes, another date", "foreign bytes"])
+def test_verify_full_records_a_file_without_a_row_as_it_always_did(bk, kind):
+    """PINNED, to be changed on purpose in v0.14.1 (record an unlike file only once its bytes
+    are proven): --verify full adopts ANY file without a row, with the source's size and date
+    and no copied_at. Foreign bytes of the source's size then come back from a restore."""
+    write(bk, PHOTO, 1)
+    assert run(bk, "copy") == 0
+    execute(bk, ("DELETE FROM files WHERE key=?", (key_of(PHOTO),)))
+    there = bk.dest / rel_of(PHOTO)
+    if kind == "foreign bytes":
+        there.write_bytes(b"#" * len(V1))
+    if kind != "like the source":
+        os.utime(there, ns=(1700000000 * 10 ** 9,) * 2)
+    foreign = kind == "foreign bytes"
+    assert verify(bk, "copy") == int(foreign)
+    assert (f"{'DEST_DIFFERS' if foreign else 'HASH_FILLED'} {rel_of(PHOTO)}".replace("/", "\\")
+            in latest_log(bk.logs))
+    size, mtime_ns, sha = rows(bk)[rel_of(PHOTO)]
+    source = os.stat(bk.src / rel_of(PHOTO))
+    assert (size, mtime_ns) == (source.st_size, sb._db_ns(source.st_mtime_ns))
+    assert (sha is None) == foreign and stamps(bk)[PHOTO] is None
+    code, said, _detail = restore(bk)
+    assert code == 0 and got(bk, PHOTO) == ("other" if foreign else 1)
+    assert said[PHOTO] == ["RESTORED_UNVERIFIED" if foreign else "RESTORED"]
+
+
 def test_r9_a_file_at_the_target_is_never_overwritten(bk, monkeypatch):
     twice_same(bk, monkeypatch)
     assert restore(bk)[0] == 0
