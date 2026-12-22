@@ -95,6 +95,7 @@ default everywhere — the menu reads them from there too.
 | `RAW_EXTENSIONS` | `.nef`, `.cr2`, ... | extensions treated as RAW |
 | `JPEG_EXTENSIONS` | `.jpg`, `.jpeg` | extensions treated as a camera JPEG (`raw_jpeg` keeps every one) |
 | `ANCHOR_EXTENSIONS` | RAW + `.jpg`, `.tif`, ... | files whose stem can be a photo key |
+| `NOT_ORIGINALS` | `.xmp`, `.dop`, `.pp3`, `.txt`, `.csv`, `.db`, `.ini`, `.log`, `.json` | never taken for the original of an exported photo; any other file beside the export folder is, when no kind above matches (*v0.14.1*) |
 | `SIDECAR_EXTENSIONS` | `.xmp`, `.dop`, `.pp3` | sidecars copied with an unselected RAW |
 | `NAME_SEPARATORS` | `_-. (` | a key must be followed by one of these |
 | `UNSELECTED` | `skip` | default `--unselected` |

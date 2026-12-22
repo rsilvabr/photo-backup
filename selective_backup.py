@@ -73,11 +73,16 @@ FORMAT_GROUPS = {                   # names usable in --export-formats -> extens
 # ---- Originals beside the export folder ------------------------------------
 RAW_EXTENSIONS = (".nef", ".nrw", ".cr2", ".cr3", ".crw", ".arw", ".srf", ".sr2",
                   ".raf", ".orf", ".rw2", ".dng", ".pef", ".srw", ".3fr", ".iiq",
-                  ".x3f", ".erf", ".mrw", ".kdc", ".dcr")
+                  ".x3f", ".erf", ".mrw", ".kdc", ".dcr",
+                  ".rwl", ".rwz", ".fff", ".mos", ".gpr", ".arq", ".mef", ".cap", ".eip")
 JPEG_EXTENSIONS = (".jpg", ".jpeg")
 ANCHOR_EXTENSIONS = RAW_EXTENSIONS + (".jpg", ".jpeg", ".tif", ".tiff", ".png",
                                       ".heic", ".heif", ".hif", ".psd",
-                                      ".jxl")  # files whose stem can be a photo key
+                                      ".jxl", ".psb", ".webp", ".avif",
+                                      ".bmp")  # files whose stem can be a photo key
+NOT_ORIGINALS = (".xmp", ".dop", ".pp3", ".txt", ".csv", ".db", ".ini", ".log",
+                 ".json")           # never taken for the original of an exported photo. Any other file
+                                    # beside the export folder is, when no kind above matches the export
 SIDECAR_EXTENSIONS = (".xmp", ".dop", ".pp3")   # copied with an unselected RAW under --unselected raw
 NAME_SEPARATORS = "_-. ("           # a key must be followed by one of these in a longer name
 UNSELECTED = "skip"                 # default --unselected: skip | raw | raw_or_jpeg | raw_jpeg | all
@@ -461,6 +466,21 @@ _DUP_COUNTER = re.compile(r" \(\d+\)")   # Windows' duplicate counter: "DSC_0001
 _DUP_KEY = re.compile(r"^(.*) \(\d+\)$")
 
 
+# Kinds of ANCHOR_EXTENSIONS that v0.14.0 did not know. They are photos like the others, but
+# they never decide what v0.14.0 decided without them: which original an export has (they are
+# looked at second, _Planner._session) and whether a folder is a session (its subfolders would
+# be left out): no mode copies less than before
+_LATER_KINDS = frozenset({".rwl", ".rwz", ".fff", ".mos", ".gpr", ".arq", ".mef", ".cap", ".eip",
+                          ".psb", ".webp", ".avif", ".bmp"})
+
+
+def _may_be_original(folded_ext):
+    """Whether a file of this kind beside an export folder can be the original of an export
+    that matches no known kind (v0.14.1): anything but a sidecar, a text or a list."""
+    return bool(folded_ext) and folded_ext not in NOT_ORIGINALS \
+        and folded_ext not in SIDECAR_EXTENSIONS and folded_ext not in AUTO_UPDATE_EXTENSIONS
+
+
 def _source_keys(selected_keys):
     """The keys whose originals are copied: the selected ones plus, for a key
     with a duplicate counter, the name without it. '0005 (2)' is often a
@@ -543,6 +563,70 @@ def _jxl_role(path):
     if master and not derived:
         return "master"
     return None
+
+
+JXL_WHOLE = "whole"             # _jxl_state: it can stand for its photo
+JXL_DERIVED = "derived"         # ... a copy made from a master (a small one, sRGB)
+JXL_HIDDEN = "hidden"           # ... its XMP is there and cannot be read: what it says is not known
+JXL_DAMAGED = "damaged"         # ... empty, no JXL, cut
+
+
+def _jxl_state(path):
+    """(state, why) of a .jxl that would take the place of its photo's TIFF in the backup
+    (v0.14.1). Whole: a bare codestream (it has no place for a mark), no XMP (another
+    program's), an XMP without our marks, a JPEG kept byte for byte (a `jbrd` box) whatever
+    its XMP. Derived: jxl-photo says it was made from a master. Hidden: the XMP is compressed
+    (cjxl on a JXL, ExifTool with -api Compress=1), larger than XMP_SCAN_LIMIT_MB, or says after
+    the picture what it leaves out. Damaged: empty, not a JXL, a box that ends past the end of the file.
+    Reads the heads of the boxes and the XMP."""
+    limit = XMP_SCAN_LIMIT_MB * 1024 * 1024
+    try:
+        with open(_io(path), "rb") as handle:
+            size = os.fstat(handle.fileno()).st_size
+            head = handle.read(12)
+            if not head:
+                return JXL_DAMAGED, "it is empty"
+            if head[:2] == b"\xff\x0a":
+                return JXL_WHOLE, None
+            if head != _JXL_CONTAINER:
+                return JXL_DAMAGED, "it is not a JXL"
+            pos, hidden, derived, archive, picture = 12, None, False, False, False
+            while pos < size:
+                handle.seek(pos)
+                header = handle.read(20)
+                if len(header) < 8:
+                    return JXL_DAMAGED, "it is cut"
+                length, kind = struct.unpack(">I4s", header[:8])
+                start = 8
+                if length == 1:
+                    if len(header) < 16:
+                        return JXL_DAMAGED, "it is cut"
+                    length, start = struct.unpack(">Q", header[8:16])[0], 16
+                elif length == 0:           # the last box: to the end of the file
+                    length = size - pos
+                if length < start or pos + length > size:
+                    return JXL_DAMAGED, "it is cut: a part ends after the end of the file"
+                picture = picture or kind in (b"jxlc", b"jxlp")
+                archive = archive or kind == b"jbrd"
+                if kind == b"brob" and header[start:start + 4] == b"xml ":
+                    hidden = "its XMP is compressed"
+                elif kind == b"xml ":
+                    if length > limit:
+                        hidden = "its XMP is larger than XMP_SCAN_LIMIT_MB"
+                    else:
+                        handle.seek(pos + start)
+                        xmp = handle.read(length - start)
+                        derived = derived or DERIVATIVE_TOKEN.encode() in xmp
+                        if (picture or pos >= limit) and _LEFTOUT_TOKEN.encode() in xmp:
+                            hidden = "its marks are where _jxl_xmp does not look"
+                pos += length
+    except OSError as exc:
+        return JXL_DAMAGED, f"it cannot be read ({exc.strerror or exc})"
+    if derived:
+        return JXL_DERIVED, "it is a copy made from a master"
+    if hidden and not archive:
+        return JXL_HIDDEN, hidden
+    return JXL_WHOLE, None
 
 
 _JXLPHOTO_TOKEN = re.compile(rb"jxlphoto-[a-z0-9]+:[^\s<>\"']*", re.IGNORECASE)
@@ -841,8 +925,14 @@ class Stats:
     jxlphoto_error_copied: int = 0      # ... copied all the same: nothing else of its photo was
     jxlphoto_error_copied_bytes: int = 0    # chosen (planned, not a "Not copied" one)
     leftout_tiffs: int = 0              # ... a TIFF export (a JPEG or PNG when the photo has no
-    leftout_tiffs_bytes: int = 0        # TIFF) copied with a JXL that leaves part of it out
-                                        # (JP-25; planned, not a "Not copied" one)
+    leftout_tiffs_bytes: int = 0        # TIFF) copied with a JXL that leaves part of it out (JP-25)
+                                        # or does not stand for the photo (v0.14.1); planned, not a
+                                        # "Not copied" one
+    jxl_damaged: int = 0                # ... of those JXL, the ones that are empty, cut or no JXL
+    unknown_kinds: collections.Counter = field(default_factory=collections.Counter)
+                                        # {extension: files} left out by an Originals filter because
+                                        # this program does not know the kind (they are in
+                                        # unselected_skipped or add_filtered_skipped, counted there)
 
 
 @dataclass
@@ -996,6 +1086,8 @@ class _Planner:
         self.inside = {}            # session subfolder -> [session, subfolder, files, bytes]
         self._rel_prefixes = {}     # base -> base + separator (_rel)
         self.role_cache = role_cache    # (path, size, mtime_ns) -> _jxl_role, shared by --analyze
+        self._states = {}               # ... _jxl_state, of this planner alone without it
+        self._damaged = set()           # the damaged JXL named already
         self.export_contains = args.export_name_contains.casefold()
         self.export_excludes = _fold_set(args.exclude_export_names)
         self.skip_folder_names = _fold_set(SYSTEM_SKIP_FOLDERS) | _fold_set(args.exclude_folders)
@@ -1033,6 +1125,10 @@ class _Planner:
             roles = {id(rec): self._role(rec) for rec in recs}
             if "master" not in roles.values():
                 continue
+            # a master that is cut or empty stands for nothing: its small copy stays (v0.14.1)
+            if all(self._state(rec)[0] == JXL_DAMAGED for rec in recs
+                   if roles[id(rec)] == "master"):
+                continue
             for rec in recs:
                 if roles[id(rec)] == "derivative":
                     dropped.add(id(rec))
@@ -1053,6 +1149,19 @@ class _Planner:
             self.role_cache[key] = read()
         return self.role_cache[key]
 
+    def _state(self, rec):
+        """_jxl_state of a chosen .jxl, cached like _role; a damaged one is named, once."""
+        key = ("state", os.path.normcase(rec[2]), rec[3], rec[4])
+        cache = self.role_cache if self.role_cache is not None else self._states
+        if key not in cache:
+            cache[key] = _jxl_state(rec[2])
+        state, why = cache[key]
+        if state == JXL_DAMAGED and key not in self._damaged:
+            self._damaged.add(key)
+            self.stats.jxl_damaged += 1
+            self.warnings.append(f"JXL DAMAGED {rec[2]}: {why}; it does not stand for its photo")
+        return state, why
+
     def _originals_with_jxl(self, selected, rest):
         """rc11 (JP-25): the records of `rest` (the formats an a>b>c selection
         leaves out for this photo) that come along with its chosen JXL
@@ -1072,13 +1181,20 @@ class _Planner:
         JXL was made from a JPEG or a PNG, and when a chosen JXL leaves part of
         the PICTURE out (a gain map, a Motion Photo; or a kind not known), every
         JPEG and PNG of the photo comes along. A `metadata:` mark brings none:
-        one comment segment would double every phone export."""
+        one comment segment would double every phone export.
+        v0.14.1: they also come along unless one of the chosen JXL is KNOWN to stand
+        for the photo (_jxl_state): a small copy whose master is gone, an empty or a cut
+        file, one whose marks cannot be read push nothing out. Not known = one file too
+        many."""
         tiffs = [rec for rec in rest if rec[1] in FORMAT_GROUPS["tif"]]
         others = [] if tiffs else [rec for rec in rest if rec[1] in FORMAT_GROUPS["jpg"]
                                    or rec[1] in FORMAT_GROUPS["png"]]
+        jxls = [jxl for jxl in selected if jxl[1] == ".jxl"]
+        if not (tiffs or others) or not jxls:
+            return []
         says = bool if tiffs else _leaves_picture_out
-        if (tiffs or others) and any(jxl[1] == ".jxl" and says(self._left_out(jxl))
-                                     for jxl in selected):
+        if (any(says(self._left_out(jxl)) for jxl in jxls)
+                or not any([self._state(jxl)[0] == JXL_WHOLE for jxl in jxls])):
             return tiffs or others
         return []
 
@@ -1452,6 +1568,13 @@ class _Planner:
                                   photo_stems=photo_stems)
         return self.unselected == "all"
 
+    def _note_unknown(self, folded_ext, originals):
+        """A file an Originals filter (not `skip`) leaves out only because its kind is not
+        known here: named by kind in the summary, it may be a photo."""
+        if (originals not in ("skip", "all") and _may_be_original(folded_ext)
+                and folded_ext not in ANCHOR_EXTENSIONS):
+            self.stats.unknown_kinds[folded_ext] += 1
+
     def _session(self, path, base, files, exports, c1_dirs, nx_dirs, added=None):
         """A folder with an export folder. `added`: the Originals filter of the
         AddFolders folder this session is in (None outside one). There, a file
@@ -1461,11 +1584,14 @@ class _Planner:
         added folder never copies less than either rule."""
         self.stats.shoots += 1
         self.stats.export_folders += len(exports)
-        anchors = set()
+        anchors, others = set(), set()
         for name, _, _, _ in files:
             stem, ext = os.path.splitext(name)
-            if ext.casefold() in ANCHOR_EXTENSIONS:
+            folded_ext = ext.casefold()
+            if folded_ext in ANCHOR_EXTENSIONS and folded_ext not in _LATER_KINDS:
                 anchors.add(stem.casefold())
+            elif _may_be_original(folded_ext):
+                others.add(stem.casefold())
         keep = (self._filter_keeps([dpath for _, dpath in exports], added)
                 if added is not None else frozenset())
         rescued = []
@@ -1473,12 +1599,20 @@ class _Planner:
         for _, dpath in exports:
             self._collect_export(dpath, collected, keep, rescued)
         records = []
+        # an export that matches no known original is looked for among the other files beside
+        # it (v0.14.1: a Leica .rwl, a video): that file is its original and is copied. The
+        # export keeps the key of its own name, so the choice of formats does not change
+        second_look = {}
         for fpath, size, mtime_ns in collected:
             stem, ext = os.path.splitext(os.path.basename(fpath))
             key = _match_key(stem, anchors)
             if key is None:
                 key = "?" + stem.casefold()
-                self.unmatched.append((path, fpath))
+                found = _match_key(stem, others)
+                if found is None:
+                    self.unmatched.append((path, fpath))
+                else:
+                    second_look[key] = found
             records.append((key, ext.casefold(), fpath, size, mtime_ns))
         formatted = self._apply_formats(records)
         chosen = self._drop_derivatives(formatted)
@@ -1506,6 +1640,8 @@ class _Planner:
             self._add(PlannedFile(fpath, self._rel(fpath, base), size, mtime_ns, CAT_EXPORT))
             if not key.startswith("?"):
                 selected_keys.add(key)
+            elif key in second_look:
+                selected_keys.add(second_look[key])
         for fpath, size, mtime_ns in rescued:
             self._add(PlannedFile(fpath, self._rel(fpath, base), size, mtime_ns, CAT_ADDED))
         selected_keys = _source_keys(selected_keys)
@@ -1533,9 +1669,11 @@ class _Planner:
             elif added is not None and _original_kept(name, raw_stems, added, all_sidecars=True):
                 self._add(PlannedFile(fpath, self._rel(fpath, base), size, mtime_ns, CAT_ADDED))
             elif added is not None:
+                self._note_unknown(folded_ext, added)
                 self.stats.add_filtered_skipped += 1
                 self.stats.add_filtered_skipped_bytes += size
             else:
+                self._note_unknown(folded_ext, self.unselected)
                 self.stats.unselected_skipped += 1
                 self.stats.unselected_skipped_bytes += size
         for _, dpath in c1_dirs:
@@ -1563,6 +1701,7 @@ class _Planner:
             if _original_kept(name, raw_stems, originals, all_sidecars=True):
                 self._add(PlannedFile(fpath, self._rel(fpath, base), size, mtime_ns, CAT_ADDED))
             else:
+                self._note_unknown(os.path.splitext(name)[1].casefold(), originals)
                 self.stats.add_filtered_skipped += 1
                 self.stats.add_filtered_skipped_bytes += size
         for _, dpath in c1_dirs:
@@ -8534,6 +8673,11 @@ def _not_copied_lines(planned):
                               + planned.stats.export_excluded_bytes))
     lines.append(_summary_row("unselected originals", planned.stats.unselected_skipped,
                               planned.stats.unselected_skipped_bytes))
+    if planned.stats.unknown_kinds:
+        kinds = sorted(planned.stats.unknown_kinds.items(), key=lambda item: (-item[1], item[0]))
+        lines.append("    of kinds this program does not know: "
+                     + ", ".join(f"{_num(count)} {ext}" for ext, count in kinds[:10])
+                     + (f", and {len(kinds) - 10} more kinds" if len(kinds) > 10 else ""))
     lines.append(_summary_row("Capture One cache", None, planned.stats.c1_cache_skipped_bytes))
     if planned.cache_links:
         lines.append(f"    + {_num(len(planned.cache_links))} cache folders that are links to "
@@ -8557,7 +8701,11 @@ def _not_copied_lines(planned):
     if planned.stats.leftout_tiffs:
         lines.append(f"    + {_num(planned.stats.leftout_tiffs)} TIFF, JPEG or PNG "
                      f"copied, {_gb(planned.stats.leftout_tiffs_bytes)}: kept with a JXL that "
-                     f"leaves part of it out (JP-25)")
+                     f"leaves part of it out (JP-25) or does not stand for the whole photo (a small "
+                     f"copy, a damaged file, marks that cannot be read)")
+    if planned.stats.jxl_damaged:
+        lines.append(f"    + {_num(planned.stats.jxl_damaged)} JXL that are empty or damaged "
+                     f"(JXL DAMAGED in the log)")
     if planned.stats.derivatives_skipped:
         lines.append(_summary_row("jxl-photo derivatives (their master is copied)",
                                   planned.stats.derivatives_skipped,

@@ -64,6 +64,15 @@ def make_tree(root, spec):
     return root
 
 
+def real_jxl(root):
+    """The made .jxl files of a tree begin as a JXL does (a bare codestream, no mark): since
+    v0.14.1 a file that is none does not stand for its photo. Sizes stay."""
+    for path in Path(root).rglob("*.jxl"):
+        with open(path, "r+b") as handle:
+            handle.write(b"\xff\x0a")
+    return root
+
+
 def snapshot(root):
     root = Path(root)
     result = {}

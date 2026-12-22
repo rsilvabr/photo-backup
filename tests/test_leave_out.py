@@ -16,7 +16,7 @@ import pytest
 import manifest_backup as mb
 import selective_backup as sb
 
-from conftest import latest_csv, make_tree, row_count
+from conftest import latest_csv, make_tree, real_jxl, row_count
 from test_bug_sweep import CHAINS, SHIPPED_MODES, listed, plan_rows, planned_set
 from test_bug_sweep_round2 import full_tree
 
@@ -299,7 +299,7 @@ V0121_PLANS = {
 def test_guard_an_old_table_plans_what_v0121_planned(tmp_path, monkeypatch, mode, originals,
                                                      table):
     monkeypatch.setattr(sb, "EXCLUDE_FOLDERS", "Skipme")
-    folder = full_tree(tmp_path / "G")
+    folder = real_jxl(full_tree(tmp_path / "G"))
     path = v0121_table(tmp_path) if table == "without the column" else star_table(tmp_path)
     plan = plan_rows([(folder, mode, originals)], tmp_path, path)
     assert signature(plan, folder) == V0121_PLANS[(mode, originals)]

@@ -87,7 +87,7 @@ SELECTION = {       # the plan's table 6.1, then its neighbours: (files, what co
         {f"JXL/{N}.jxl", f"TIFF16/{N}.tif"}),
     "a HEIC stays out": ({f"JXL/{N}.jxl": _marked(GAIN_MAP), f"HEIC/{N}.heic": 900},
                          {f"JXL/{N}.jxl"}),
-    "marks nobody can read (no box)": ({f"JXL/{N}.jxl": 2000, f"WEB/{N}.jpg": 900},
+    "marks nobody can read (no box)": ({f"JXL/{N}.jxl": b"\xff\x0a" + b"x" * 1998, f"WEB/{N}.jpg": 900},
                                        {f"JXL/{N}.jxl"}),
 }
 

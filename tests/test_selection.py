@@ -11,6 +11,7 @@ from conftest import (
     argv_for,
     build_base_tree,
     dest_files,
+    real_jxl,
     make_tree,
     parse_args,
     planned_rels,
@@ -92,6 +93,7 @@ def test_an_export_of_an_intermediate_keeps_the_whole_chain(tmp_path):
         "G/2025/shoot/_EXPORT/16B_JXL/DSC_9363-DxO_DeepPRIME XD3_ProPhoto-g22_v1.jxl": 21,
         "G/2025/shoot/_EXPORT/TIFF16/DSC_9363-DxO_DeepPRIME XD3_ProPhoto-g22_v1.tif": 22,
     })
+    real_jxl(tmp_path / "G")
     planned = selective_backup.plan(parse_args(tmp_path / "G" / "2025" / "shoot",
                                                tmp_path / "out", tmp_path))
     rels = planned_rels(planned)
@@ -109,6 +111,7 @@ def test_an_export_of_an_intermediate_keeps_the_whole_chain(tmp_path):
 
 def test_formats_fallback_per_photo(tmp_path):
     build_base_tree(tmp_path)
+    real_jxl(tmp_path / "G")
     dest = tmp_path / "out"
     source = tmp_path / "G" / "2025" / "shoot"
     assert selective_backup.main(argv_for(source, dest, tmp_path, "--yes")) == 0
