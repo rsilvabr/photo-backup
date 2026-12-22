@@ -620,7 +620,8 @@ def run_backup(args, log, stamp):
     # one listing per folder of the backup, the same answers (O5, 261112 sweep)
     statuses = sb._file_statuses(plan.files, backup)
     new = [s for s in statuses if s.status == sb.ST_NEW]
-    changed = [s for s in statuses if s.status == sb.ST_CHANGED]
+    changed = [s for s in statuses if s.status == sb.ST_CHANGED and not s.unasked]
+    unasked = [s for s in statuses if s.unasked]    # nothing is written there; exit 1 (v0.14.1)
     to_copy = new + changed
     needed = sum(s.planned.size for s in to_copy)
     margin = int(float(args.space_margin_gb) * 1e9)
@@ -640,7 +641,10 @@ def run_backup(args, log, stamp):
         count = sum(1 for item in plan.files if item.rel.startswith(label + os.sep))
         log.out(f"  {label:<13} {sb._num(count):>7} files  from {roots[label]}")
     log.out(f"Plan:      new {sb._num(len(new))}, changed {sb._num(len(changed))}, "
-            f"up to date {sb._num(len(statuses) - len(to_copy))}; copy {sb._gb(needed)}")
+            f"up to date {sb._num(len(statuses) - len(to_copy) - len(unasked))}; "
+            f"copy {sb._gb(needed)}")
+    for status in unasked:
+        log.out(f"NOT ASKED {status.planned.rel}: {status.unasked}; left as it is")
     log.out(f"Space:     free {sb._gb(free)}, margin {sb._gb(margin)} -> "
             + ("fits" if fits else "DOES NOT FIT"))
     for path, message in plan.errors:
@@ -652,7 +656,7 @@ def run_backup(args, log, stamp):
         return 2
     if args.dry_run:
         log.log("dry run: nothing copied")
-        return 1 if plan.errors or not fits else 0
+        return 1 if plan.errors or unasked or not fits else 0
     if not args.yes and to_copy and not _confirm(f"Copy {sb._num(len(to_copy))} files? [y/N, Enter = no] ", log):
         return 2
     try:
@@ -682,16 +686,26 @@ def run_backup(args, log, stamp):
                     # (Capture One rewrites files with the same bytes).
                     decide = sb._handle_old_copy(backup, stamp, status, log)
 
-                    def old_copy(digest, decide=decide, status=status):
+                    def old_copy(digest, decide=decide):
                         nonlocal versions
-                        decide(digest)
-                        if not sb._exists(status.dst):
-                            versions += 1
+                        old = decide(digest)
+                        moved = old.left and old.undo is not None
+                        versions += moved
+
+                        def undo():
+                            nonlocal versions
+                            versions -= moved
+                            if old.undo is not None:
+                                old.undo()
+                        return sb._OldCopy(old.left, undo)
                     before_final = old_copy
-                digest, size, mtime_ns = sb._copy_file(status.planned, status.dst, sb.VERIFY_COPY,
-                                                       before_final=before_final)
-                catalog.upsert(status.planned, digest, size, mtime_ns)
-                log.log(f"{status.status} {status.planned.rel}")
+
+                def record(digest, size, mtime_ns, status=status):
+                    catalog.upsert(status.planned, digest, size, mtime_ns)
+                    log.log(f"{status.status} {status.planned.rel}")
+                sb._copy_file(status.planned, status.dst, sb.VERIFY_COPY,
+                              before_final=before_final, no_clobber=status.status == sb.ST_NEW,
+                              landed=record)
             except KeyboardInterrupt:
                 raise
             except Exception as exc:
@@ -750,7 +764,10 @@ def run_backup(args, log, stamp):
     for name, exc in write_errors:
         log.out(f"  ERROR {os.path.join(backup, name)} could not be written ({exc}): the copied "
                 f"files are in the backup; run the backup again to write it")
-    return 1 if failed or plan.errors or write_errors else 0
+    if unasked:
+        log.out(f"  NOT BACKED UP: {sb._num(len(unasked))} files: their place in the backup could "
+                f"not be asked (NOT ASKED above); nothing was written there")
+    return 1 if failed or plan.errors or write_errors or unasked else 0
 
 
 def _catalog_problem(backup):

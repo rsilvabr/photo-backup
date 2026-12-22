@@ -28,6 +28,7 @@ import collections
 import contextlib
 import csv
 import errno
+import functools
 import gzip
 import hashlib
 import io
@@ -914,6 +915,8 @@ class FileStatus:
                                 # by _settle_groups, never judged by the date
     redate: tuple = ()          # ... (key, mtime_ns) of those that hold their row's bytes: the row
                                 # takes the file's date in the write phase (_adopt_rows)
+    unasked: str = None         # why its place in the backup cannot be asked: never taken for "not
+                                # there" nor for "changed"; left as it is (`held` too), exit 1 (v0.14.1)
 
 
 @dataclass
@@ -1898,12 +1901,22 @@ def _status_of(planned, dst, size, mtime_ns):
     return FileStatus(planned, dst, ST_CHANGED)
 
 
+def _unasked_status(planned, dst, why, extra_keys=(), old_outputs=(), replaces=None):
+    """A file whose place in the backup gives no answer (denied, locked, a disk that fails):
+    it may hold anything. Nothing is written there in this run, and the run says so."""
+    return FileStatus(planned, dst, ST_CHANGED, extra_keys, old_outputs, replaces, held=why,
+                      unasked=why)
+
+
 def _file_status(planned, dest):
     dst = os.path.join(dest, planned.rel)
     try:
         stat = os.stat(_io(dst), follow_symlinks=False)
-    except OSError:
+    except FileNotFoundError:
         return FileStatus(planned, dst, ST_NEW)
+    except OSError as exc:
+        return _unasked_status(planned, dst,
+                               f"its place in the backup cannot be asked ({exc.strerror or exc})")
     return _status_of(planned, dst, stat.st_size, stat.st_mtime_ns)
 
 
@@ -1980,8 +1993,8 @@ def _convert_status(planned, dst, dest, listed, groups, catalog_rows):
     (why): it is made again without --update-changed, there is no sound old copy to
     protect. A file that is not there is `gone`; one of another size is not the
     row's; one of the row's size with another date is in `recheck`, and its bytes
-    decide (_settle_groups). A file that cannot be asked breaks nothing: CHANGED,
-    as before."""
+    decide (_settle_groups). A file that cannot be asked breaks nothing: the group is
+    left as it is in this run (`unasked`, v0.14.1), whatever its other files say."""
     tolerance = int(MTIME_TOLERANCE_S * 1_000_000_000)
     rows = catalog_rows or {}
     tiff_rel = planned.rel[:-len(".jxl")]
@@ -2008,7 +2021,7 @@ def _convert_status(planned, dst, dest, listed, groups, catalog_rows):
                           (), replaces)
     first = group[0]
     outputs_ok = len(group) == first.pages
-    broken, gone, recheck = None, [], []
+    broken, gone, recheck, unasked = None, [], [], None
     if len(group) < first.pages:
         broken = f"the catalog has {len(group)} of its {first.pages} JXL"
     for item in group:
@@ -2028,6 +2041,8 @@ def _convert_status(planned, dst, dest, listed, groups, catalog_rows):
             elif state == "file" and found is not None:
                 broken = broken or (f"{row.rel} has {_num(found[0])} bytes, the catalog "
                                     f"recorded {_num(row.size)}")
+            else:
+                unasked = unasked or f"{row.rel} cannot be asked in the backup"
         elif row.sha256 and abs(_db_ns(found[1]) - row.mtime_ns) > tolerance:
             recheck.append(row.rel)
     same_source = (first.source_size == planned.size
@@ -2043,6 +2058,8 @@ def _convert_status(planned, dst, dest, listed, groups, catalog_rows):
         return FileStatus(planned, dst, ST_UP_TO_DATE, tuple(extra), (), replaces,
                           recheck=recheck)
     old = tuple(rows[item.key].rel for item in group if item.key in rows)
+    if unasked:
+        return _unasked_status(planned, dst, unasked, tuple(extra), old, replaces)
     return FileStatus(planned, dst, ST_CHANGED, tuple(extra), old, replaces,
                       outputs_ok and same_source, broken=broken, gone=tuple(gone),
                       recheck=recheck)
@@ -2624,7 +2641,7 @@ def _adopt_by_hash(statuses, row_keys, dest, log, report=None):
     receives the statuses that were refused."""
     wanted = [index for index, status in enumerate(statuses)
               if not status.planned.convert and status.status in (ST_UP_TO_DATE, ST_CHANGED)
-              and status.planned.rel.casefold() not in row_keys]
+              and status.planned.rel.casefold() not in row_keys and not status.unasked]
     if not wanted:
         return statuses
     tolerance = int(MTIME_TOLERANCE_S * 1_000_000_000)
@@ -3381,6 +3398,19 @@ class _Catalog:
         if self.has_converted:
             self.conn.execute("DELETE FROM converted WHERE key=?", (key,))
 
+    def saved_rows(self, key):
+        """The files and converted rows of one backup file as they are, for put_rows
+        (v0.14.1: a file that leaves for a moment and comes back)."""
+        tables = ["files"] + (["converted"] if self.has_converted else [])
+        return [(table, self.conn.execute(f"SELECT * FROM {table} WHERE key=?", (key,)).fetchall())
+                for table in tables]
+
+    def put_rows(self, saved):
+        for table, rows in saved:
+            for row in rows:
+                self.conn.execute(f"INSERT OR REPLACE INTO {table} "
+                                  f"VALUES({', '.join('?' * len(row))})", tuple(row))
+
     def adopt(self, planned, recorded=True):
         """Record an up-to-date destination file. A row whose size/mtime no
         longer match the source (the file was updated outside this tool, or
@@ -3610,6 +3640,68 @@ def _rename_no_clobber(src, dst):
         os.remove(_io(src))
 
 
+_RENAME_TRIES_S = 1.5               # how long a rename that another program refuses is tried again
+
+
+def _patiently(act, src, dst):
+    """act(src, dst), a rename: tried again for _RENAME_TRIES_S while another program
+    (a virus scanner, an indexer, a viewer) holds one of the two files; most let go within
+    a second (v0.14.1). A name that is taken is no such case: FileExistsError at once."""
+    until = time.monotonic() + _RENAME_TRIES_S
+    while True:
+        try:
+            return act(src, dst)
+        except PermissionError:
+            if time.monotonic() >= until:
+                raise
+            time.sleep(0.1)
+
+
+def _place_seen(path):
+    """(size, mtime_ns, file id) of the file at `path` now, or None when there is none.
+    Any other answer raises: "cannot be asked" is never "not there"."""
+    try:
+        info = os.stat(_io(path), follow_symlinks=False)
+    except FileNotFoundError:
+        return None
+    return info.st_size, info.st_mtime_ns, info.st_ino
+
+
+def _make_replaceable(path):
+    """Windows refuses to replace a read-only file: it is made writable. Returns what puts
+    the attribute back (when the replacing fails)."""
+    mode = os.stat(_io(path), follow_symlinks=False).st_mode
+    if mode & 0o200:
+        return lambda: None
+    os.chmod(_io(path), mode | 0o200)
+    return lambda: os.chmod(_io(path), mode)
+
+
+@dataclass
+class _OldCopy:
+    """What a `before_final` did with the file whose name a new copy is about to take
+    (v0.14.1). `left`: it is not there any more, the name is empty, and nothing that
+    appears there meanwhile is replaced; else it is still there, and the new file takes
+    its place in one step (os.replace: there is no moment without either). `undo`: run
+    when the new file could not take the name after all."""
+    left: bool = True
+    undo: object = None
+
+
+def _moved_aside(used, dst, rel, log):
+    """The _OldCopy of the backup file `rel` (at `dst`) moved to `used`: its undo gives it
+    its name back."""
+    def put_back():
+        try:
+            _patiently(_rename_no_clobber, used, dst)
+        except OSError as exc:
+            log.log(f"ERROR PUT BACK {rel}: its new copy could not take the name, and the old one "
+                    f"could not take it back ({exc}): it is in {used}")
+            return
+        log.log(f"PUT BACK {rel}: its new copy could not take the name; the old one has it again")
+    return _OldCopy(True, put_back)
+
+
 def _move_aside(src, target):
     """Move `src` to `target` -- or to 'name (2).ext', 'name (3).ext', ...
     when that name is taken: a file already there is never replaced (two runs
@@ -3619,7 +3711,7 @@ def _move_aside(src, target):
     candidate = target
     for counter in range(2, 10000):
         try:
-            _rename_no_clobber(src, candidate)
+            _patiently(_rename_no_clobber, src, candidate)
             return candidate
         except FileExistsError:
             candidate = f"{stem} ({counter}){ext}"
@@ -3654,7 +3746,8 @@ def _delete_backup_file(path):
 
 
 def _move_to_versions(dest, stamp, status, log):
-    _move_file_to_versions(dest, stamp, status.planned.rel, log)
+    rel = status.planned.rel
+    return _moved_aside(_move_file_to_versions(dest, stamp, rel, log), status.dst, rel, log)
 
 
 def _handle_old_copy(dest, stamp, status, log, keep_old=None):
@@ -3667,17 +3760,23 @@ def _handle_old_copy(dest, stamp, status, log, keep_old=None):
     the old one out of the versions folder (Capture One rewrites every .cos it
     opens, new date, same bytes). The new file is copied either way.
     `keep_old(dest, stamp, status, log)` keeps an old copy that differs
-    (default: the versions folder; the mirror passes its trash)."""
-    same_size = os.stat(_io(status.dst)).st_size == status.planned.size
+    (default: the versions folder; the mirror passes its trash) and returns its
+    _OldCopy; so does the callback. A file at that place that is not the one read
+    here any more (its size, date or id: v0.14.1) is never "the same bytes": it is
+    kept too. None there any more: the name is empty."""
+    seen = _place_seen(status.dst)
+    same_size = seen is not None and seen[0] == status.planned.size
     old_sha256 = _sha256_file(status.dst) if same_size else None
 
     def before_final(new_sha256):
-        if old_sha256 is None or new_sha256 != old_sha256:
-            (keep_old or _move_to_versions)(dest, stamp, status, log)
-            return
-        # Windows refuses to replace a read-only file
-        os.chmod(_io(status.dst), os.stat(_io(status.dst)).st_mode | 0o200)
+        now = _place_seen(status.dst)
+        if now is None:
+            return _OldCopy()
+        if old_sha256 is None or new_sha256 != old_sha256 or now != seen:
+            return (keep_old or _move_to_versions)(dest, stamp, status, log)
+        read_only_again = _make_replaceable(status.dst)
         log.log(f"IDENTICAL {status.planned.rel} (old copy not kept in versions)")
+        return _OldCopy(False, read_only_again)
 
     return before_final
 
@@ -4421,6 +4520,23 @@ def _remove_temp(tmp):
         pass
 
 
+def _remove_temps(temps, log):
+    """Our own temp files after a Ctrl+C: one that another program holds for a moment (a
+    virus scanner that has just seen it) is tried again, _RENAME_TRIES_S for all of them
+    together; one that stays is named (the next run writes over it)."""
+    until = time.monotonic() + _RENAME_TRIES_S
+    left = list(temps)
+    while True:
+        for tmp in left:
+            _remove_temp(tmp)
+        left = [tmp for tmp in left if _exists(tmp)]
+        if not left or time.monotonic() >= until:
+            break
+        time.sleep(0.1)
+    for tmp in left:
+        log.log(f"TEMP FILE LEFT {tmp}: another program holds it; the next run writes over it")
+
+
 def _dest_accepts_writes(dest):
     """None when the destination still takes a write, else why not. Writes one
     file of our own (TEMP_SUFFIX, inside CATALOG_FOLDER), waits until it is on
@@ -4468,12 +4584,19 @@ def _flush_error(tmp):
     return None
 
 
+class _PlaceTaken(FileExistsError):
+    """A file appeared at a place that was empty (v0.14.1): another program's, or the copy
+    of a second run. It stays as it is."""
+
+
 def _finish_temp(planned, tmp, dst, verify, digest, stat0, expected_sha256=None, no_clobber=False,
-                 before_final=None, mtime_ns=None):
-    """Verify a temp file already on the disk, then give it its final name.
-    before_final(digest) runs last, right before that name is given.
+                 before_final=None, mtime_ns=None, landed=None):
+    """Verify a temp file already on the disk, then give it its final name (_land_temp).
+    before_final(digest) runs last, right before that name is given: what it did
+    with the file that has the name (_OldCopy; None = it is there, replace it).
     `mtime_ns`: the date these bytes are known to have (the restore: the
-    catalog's, when the backup's disk could only keep it rounded)."""
+    catalog's, when the backup's disk could only keep it rounded).
+    `landed(digest, size, mtime_ns)`: the row, written with the name."""
     if expected_sha256 is not None and digest != expected_sha256:
         raise RuntimeError("content differs from the catalog sha256 (backup copy corrupt?)")
     shutil.copystat(_io(planned.src), _io(tmp))
@@ -4488,27 +4611,56 @@ def _finish_temp(planned, tmp, dst, verify, digest, stat0, expected_sha256=None,
     elif verify == "hash":
         if _sha256_file(tmp) != digest:
             raise RuntimeError("hash mismatch after copy")
+    return _land_temp(tmp, dst, (digest, stat0.st_size, stat0.st_mtime_ns), no_clobber,
+                      before_final, landed)
+
+
+def _land_temp(tmp, dst, result, no_clobber=False, before_final=None, landed=None):
+    """The last step of a copy (v0.14.1), some milliseconds: the old copy leaves
+    (`before_final`), the new file takes the name, its row is written (`landed`). The three go
+    together: Ctrl+C waits for them (_ctrl_c_after), so a stop never leaves a finished
+    file without its row. Before the old copy leaves, the temp file is renamed onto itself:
+    Windows refuses that while another program holds it in a way that would refuse the real
+    rename too, so such a file is met while the old copy still has its name (up to
+    _RENAME_TRIES_S of tries; Ctrl+C works there). A last rename that fails all the same gives
+    the old copy its name back. A name that is empty -- there was no file (`no_clobber`), or
+    the old copy has just left -- is taken only while it is empty (_PlaceTaken)."""
     if before_final is not None:
-        before_final(digest)
-    if no_clobber:
-        # Atomic "only if absent": Windows' rename refuses an existing
-        # target; elsewhere a hard link does (rename would overwrite).
-        if os.name == "nt":
-            os.rename(_io(tmp), _io(dst))
-        else:
-            os.link(_io(tmp), _io(dst))
-            os.remove(_io(tmp))
-    else:
-        os.replace(_io(tmp), _io(dst))
-    return digest, stat0.st_size, stat0.st_mtime_ns
+        try:
+            _patiently(os.rename, _io(tmp), _io(tmp))
+        except PermissionError:
+            raise
+        except OSError:                 # a file system that cannot: nothing learned
+            pass
+    with _ctrl_c_after():
+        old = before_final(result[0]) if before_final is not None else None
+        empty = no_clobber or (isinstance(old, _OldCopy) and old.left)
+        try:
+            if empty:
+                # Atomic "only if absent": Windows' rename refuses an existing
+                # target; elsewhere a hard link does (rename would overwrite).
+                _patiently(_rename_no_clobber, tmp, dst)
+            else:
+                _patiently(os.replace, _io(tmp), _io(dst))
+        except BaseException as exc:
+            if isinstance(old, _OldCopy) and old.undo is not None:
+                with contextlib.suppress(OSError, sqlite3.Error):   # `exc` says why it failed
+                    old.undo()
+            if empty and isinstance(exc, FileExistsError):
+                raise _PlaceTaken(exc.errno, "a file appeared at its place during the run; that "
+                                             "file stays as it is", dst) from exc
+            raise
+        if landed is not None:
+            landed(*result)
+    return result
 
 
 def _copy_file(planned, dst, verify, expected_sha256=None, no_clobber=False, source=None,
-               before_final=None, mtime_ns=None):
+               before_final=None, mtime_ns=None, landed=None):
     """Copy to a temp file next to `dst`, verify, then move it into place.
     no_clobber: a `dst` that exists at that last step is never replaced
     (FileExistsError, nothing written) -- the restore's rule. `source`: where
-    the data comes from (default: read the file here). `mtime_ns`: see
+    the data comes from (default: read the file here). `mtime_ns`, `landed`: see
     _finish_temp."""
     tmp = dst + TEMP_SUFFIX
     os.makedirs(_io(os.path.dirname(dst)), exist_ok=True)
@@ -4516,7 +4668,7 @@ def _copy_file(planned, dst, verify, expected_sha256=None, no_clobber=False, sou
     try:
         _write_temp(planned, tmp, source, True)
         return _finish_temp(planned, tmp, dst, verify, source.digest, source.stat0,
-                            expected_sha256, no_clobber, before_final, mtime_ns)
+                            expected_sha256, no_clobber, before_final, mtime_ns, landed)
     except BaseException:
         _remove_temp(tmp)
         raise
@@ -4839,6 +4991,16 @@ def _prune_empty_parents(path, stop, log):
         current = parent
 
 
+def _set_file_date(path, atime_ns, mtime_ns):
+    """The date of one of our own files in the backup. Windows refuses it for a read-only
+    file (a copy of a read-only photo is one): made writable for that moment."""
+    read_only_again = _make_replaceable(path)
+    try:
+        os.utime(_io(path), ns=(atime_ns, mtime_ns))
+    finally:
+        read_only_again()
+
+
 def _apply_moves(candidates, dest, catalog, log):
     """Move each confirmed candidate inside the backup; returns
     (moved, moved_bytes, move_errors, interrupted)."""
@@ -4849,8 +5011,16 @@ def _apply_moves(candidates, dest, catalog, log):
     now = datetime.now().isoformat(timespec="seconds")
     for status, rows in candidates.values():
         try:
-            sha_src = _sha256_file(status.planned.src)
+            # the date of the bytes that are read (PRF-05): asked before, and again after.
+            # A photo saved meanwhile is no move: it is copied (v0.14.1)
             stat0 = os.stat(_io(status.planned.src), follow_symlinks=False)
+            sha_src = _sha256_file(status.planned.src)
+            stat1 = os.stat(_io(status.planned.src), follow_symlinks=False)
+            if ((stat0.st_size, stat0.st_mtime_ns, stat0.st_ino)
+                    != (stat1.st_size, stat1.st_mtime_ns, stat1.st_ino)):
+                log.log(f"MOVE REJECTED {status.planned.rel}: the source changed while it was "
+                        f"read; copied")
+                continue
             chosen = None
             for row in rows:
                 old = os.path.join(dest, row.rel)
@@ -4875,13 +5045,18 @@ def _apply_moves(candidates, dest, catalog, log):
             old = os.path.join(dest, chosen.rel)
             old_dir = os.path.dirname(old)
             os.makedirs(_io(os.path.dirname(new)), exist_ok=True)
-            # never over a file that appeared there since the check above
-            _rename_no_clobber(old, new)
-            os.utime(_io(new), ns=(stat0.st_atime_ns, stat0.st_mtime_ns))
-            catalog.delete(chosen.key)
-            catalog.upsert(status.planned, sha_src, stat0.st_size, stat0.st_mtime_ns)
-            catalog.set_verified(status.planned.rel.casefold(), now)
-            status.status = ST_MOVED
+            with _ctrl_c_after():       # the name, the date and the rows go together
+                # never over a file that appeared there since the check above
+                _patiently(_rename_no_clobber, old, new)
+                try:
+                    _set_file_date(new, stat0.st_atime_ns, stat0.st_mtime_ns)
+                except OSError:         # not moved after all: it is copied
+                    _rename_no_clobber(new, old)
+                    raise
+                catalog.delete(chosen.key)
+                catalog.upsert(status.planned, sha_src, stat0.st_size, stat0.st_mtime_ns)
+                catalog.set_verified(status.planned.rel.casefold(), now)
+                status.status = ST_MOVED
             moved += 1
             moved_bytes += stat0.st_size
             log.log(f"MOVE {chosen.rel} -> {status.planned.rel}")
@@ -4890,13 +5065,14 @@ def _apply_moves(candidates, dest, catalog, log):
                 catalog.commit()
         except KeyboardInterrupt:
             _say_stopping(log)
-            with _ctrl_c_after():
-                catalog.commit()
+            _whatever_is_pressed(catalog.commit)
             return moved, moved_bytes, move_errors, True
         except Exception as exc:
             move_errors += 1
             log.log(f"ERROR MOVE {status.planned.rel}: {exc}")
-    catalog.commit()
+    if _whatever_is_pressed(catalog.commit):
+        _say_stopping(log)
+        interrupted = True
     return moved, moved_bytes, move_errors, interrupted
 
 
@@ -4934,28 +5110,48 @@ def _find_orphans(rows, statuses, prefixes, used_keys, sources=None, states=None
     return orphans
 
 
-def _move_orphans(dest, stamp, orphans, catalog, log):
+def _move_orphans(dest, stamp, orphans, catalog, log, info=None):
     """Move source_missing orphans into CATALOG_FOLDER/ORPHANS_FOLDER/<stamp>;
-    never a not_selected one."""
+    never a not_selected one. A row whose file is not there goes only with proof that it
+    is not (v0.14.1): one that cannot be asked keeps its row, and is an error of the run,
+    as one that cannot be moved (`info["errors"]`)."""
+    info = {} if info is None else info
+    info.setdefault("errors", 0)
     target_root = os.path.join(dest, CATALOG_FOLDER, ORPHANS_FOLDER, stamp)
+    try:
+        return _move_each_orphan(dest, target_root, orphans, catalog, log, info)
+    finally:                    # after a Ctrl+C too: the rows of the files that have moved
+        if _whatever_is_pressed(catalog.commit):
+            raise KeyboardInterrupt
+
+
+def _move_each_orphan(dest, target_root, orphans, catalog, log, info):
     moved = 0
     for reason, row in orphans:
         if reason != "source_missing":
             continue
         src = os.path.join(dest, row.rel)
-        if _exists(src):
-            target = os.path.join(target_root, row.rel)
-            os.makedirs(_io(os.path.dirname(target)), exist_ok=True)
-            used = _move_aside(src, target)
-            catalog.delete(row.key)
-            log.log(f"ORPHAN {row.rel}"
-                    + ("" if used == target else f" (kept as {os.path.basename(used)})"))
-            _prune_empty_parents(os.path.dirname(src), dest, log)
-            moved += 1
-        else:
-            catalog.delete(row.key)
-            log.log(f"ORPHAN (missing) {row.rel}")
-    catalog.commit()
+        try:
+            if _exists(src):
+                target = os.path.join(target_root, row.rel)
+                os.makedirs(_io(os.path.dirname(target)), exist_ok=True)
+                with _ctrl_c_after():       # the move and the row go together
+                    used = _move_aside(src, target)
+                    catalog.delete(row.key)
+                    log.log(f"ORPHAN {row.rel}"
+                            + ("" if used == target else f" (kept as {os.path.basename(used)})"))
+                    moved += 1
+                _prune_empty_parents(os.path.dirname(src), dest, log)
+            elif _group_file_state(src) == "gone":
+                catalog.delete(row.key)
+                log.log(f"ORPHAN (missing) {row.rel}")
+            else:
+                info["errors"] += 1
+                log.log(f"ERROR ORPHAN {row.rel}: it cannot be asked in the backup; left as it "
+                        f"is, with its row")
+        except OSError as exc:
+            info["errors"] += 1
+            log.log(f"ERROR ORPHAN {row.rel}: {exc}; left as it is")
     return moved
 
 
@@ -5590,6 +5786,21 @@ def _ctrl_c_after():
     signal.signal(signal.SIGINT, before)
     if pressed:
         raise KeyboardInterrupt
+
+
+def _whatever_is_pressed(act):
+    """Steps that must be done now (the rows of what has moved already): `act` runs once and
+    whole, however often and whenever Ctrl+C is pressed (v0.14.1). Whether it was: the
+    caller stops then, or is stopping already."""
+    done = pressed = False
+    while not done:
+        try:
+            with _ctrl_c_after():       # a key pressed right before the steps are held skips
+                act()                   # them: once more then
+                done = True
+        except KeyboardInterrupt:
+            pressed = True
+    return pressed
 
 
 def _run_jxlphoto(path, arguments, timeout_s, log_dir=None, temp_dir=None):
@@ -6416,13 +6627,15 @@ class _SetAside:
     person typed the number of files) is deleted instead of kept -- at most
     that many files of the kind: the typed number is an upper bound, the rest
     is moved (MF1/SF3 of the final review 261126). Called as keep_old_file:
-    returns (where the file went or None, the kind of store)."""
+    returns (where the file went or None, the kind of store). `replacing` (v0.14.1): a
+    new file is about to take this very name -- one that would be deleted is only made
+    ready and stays until that file replaces it in one step."""
 
     def __init__(self, at_once=None):
         self.left = collections.Counter(dict(at_once or {}))
         self.deleted = collections.Counter()
 
-    def __call__(self, dest, stamp, rel, log, kind="versions", why=None):
+    def __call__(self, dest, stamp, rel, log, kind="versions", why=None, replacing=False):
         path = os.path.join(dest, rel)
         if kind == "jpeg_proven":
             _delete_backup_file(path)
@@ -6432,6 +6645,8 @@ class _SetAside:
         if kind != "originals":
             kind = "versions"
         if self.left[kind] > 0:
+            if replacing:
+                return self._replaced(path, rel, log, kind), None
             self.left[kind] -= 1
             _delete_backup_file(path)
             log.log(f"DELETED ({_KEEP_SETTING[kind]} = 0) {rel}")
@@ -6442,28 +6657,53 @@ class _SetAside:
                                        "ORIGINAL"), "originals"
         return _move_file_to_versions(dest, stamp, rel, log), "versions"
 
+    def _replaced(self, path, rel, log, kind):
+        """A file of `kind` that the typed number covers and a new file replaces in one
+        step (os.replace): the photo is never without a copy, however the run ends."""
+        read_only_again = _make_replaceable(path)
+        self.left[kind] -= 1
+        self.deleted[kind] += 1
+        log.log(f"DELETED ({_KEEP_SETTING[kind]} = 0) {rel}")
+
+        def undo():
+            self.left[kind] += 1
+            self.deleted[kind] -= 1
+            log.log(f"NOT DELETED {rel}: its new copy could not take the name; the old one stays")
+            read_only_again()
+        return _OldCopy(False, undo)
+
     def old_copy(self, dest, stamp, status, log):
-        """_copy_all's old_copy: _handle_old_copy, its old copy kept (or
-        deleted at once) as a `versions` file."""
+        """_copy_all's old_copy: _handle_old_copy, its old copy kept (or, with 0 days,
+        replaced in one step) as a `versions` file. A file that is not the one seen here
+        any more is moved, never deleted: nobody typed a number for it."""
+        seen = _place_seen(status.dst)
+
         def keep(dest_, stamp_, status_, log_):
-            self(dest_, stamp_, status_.planned.rel, log_, "versions")
+            if self.left["versions"] > 0 and _place_seen(status_.dst) == seen:
+                return self._replaced(status_.dst, status_.planned.rel, log_, "versions")
+            return _move_to_versions(dest_, stamp_, status_, log_)
         return _handle_old_copy(dest, stamp, status, log, keep_old=keep)
 
 
-def _keep_old_file(dest, stamp, rel, log, kind="versions", why=None):
+def _keep_old_file(dest, stamp, rel, log, kind="versions", why=None, replacing=False):
     """The default home of a backup file a JXL (or a plain copy) replaces:
     versions\\, or originals\\ for a TIFF copy its JXL replaced (the mirror
     passes its own: its trash for what is ours)."""
-    return _SetAside()(dest, stamp, rel, log, kind, why)
+    return _SetAside()(dest, stamp, rel, log, kind, why, replacing)
 
 
-def _retire_file(dest, stamp, rel, catalog, log, keep_old_file, kind="versions", why=None):
+def _retire_file(dest, stamp, rel, catalog, log, keep_old_file, kind="versions", why=None,
+                 replacing=False):
     """Move the backup file at `rel` aside (keep_old_file, by its `kind`) and
     drop its row. A TIFF copy kept in an originals store gets its row in the
     catalog's `originals` table, in the same transaction (261126). `why`: what
     takes its place when it is not what the kind says (rc9: the file copied as
-    it is, its conversion failed or off), handed to keep_old_file for its log."""
+    it is, its conversion failed or off), handed to keep_old_file for its log.
+    `replacing` (v0.14.1): a new file takes this very name now (_copy_as_is): returns
+    the _OldCopy, whose undo gives back the name and the rows."""
     path = os.path.join(dest, rel)
+    saved = catalog.saved_rows(rel.casefold()) if replacing else None
+    old = _OldCopy()
     if os.path.lexists(_io(path)):
         known = None
         if kind == "originals":
@@ -6474,12 +6714,30 @@ def _retire_file(dest, stamp, rel, catalog, log, keep_old_file, kind="versions",
                     known = (info.st_size, info.st_mtime_ns, None)
                 except OSError:
                     known = None
-        result = (keep_old_file(dest, stamp, rel, log, kind=kind) if why is None
-                  else keep_old_file(dest, stamp, rel, log, kind=kind, why=why))
+        extra = {} if why is None else {"why": why}
+        if replacing:
+            extra["replacing"] = True
+        result = keep_old_file(dest, stamp, rel, log, kind=kind, **extra)
         used, stored = result if isinstance(result, tuple) else (result, None)
+        if isinstance(used, _OldCopy):      # still there: the new file replaces it
+            old, used = used, None
+        elif used:
+            old = _moved_aside(used, path, rel, log)
         if stored == "originals" and used and known is not None:
             catalog.record_original(os.path.relpath(used, dest), rel, *known)
     catalog.delete(rel.casefold())
+    if not replacing:
+        return None
+    first_undo = old.undo
+
+    def undo():
+        if first_undo is not None:
+            first_undo()
+        if os.path.lexists(_io(path)):      # it has its name again: its rows too
+            catalog.put_rows(saved)
+            if used and stored == "originals":
+                catalog.forget_original(os.path.relpath(used, dest))
+    return _OldCopy(old.left, undo)
 
 
 def _retire_replaced(status, dest, stamp, catalog, log, keep_old_file):
@@ -6608,6 +6866,14 @@ def _place_group(status, conversion, dest, stamp, catalog, log, keep_old_file, t
         # From here the group's names and its rows go together: Ctrl+C waits
         # for them (milliseconds), so a stop never leaves a JXL without its row
         # (v0.14.0-rc5)
+        if status.old_outputs:
+            for source, _rel in staged:     # held by another program: met while the old group
+                try:                        # is still there (_land_temp's rule, v0.14.1)
+                    _patiently(os.rename, _io(source), _io(source))
+                except PermissionError:
+                    raise
+                except OSError:
+                    pass
         with _ctrl_c_after():
             for old_rel in status.old_outputs:
                 _retire_file(dest, stamp, old_rel, catalog, log, keep_old_file)
@@ -6615,7 +6881,7 @@ def _place_group(status, conversion, dest, stamp, catalog, log, keep_old_file, t
                 target = os.path.join(dest, rel)
                 if os.path.lexists(_io(target)):     # a file of another program in the way
                     _retire_file(dest, stamp, rel, catalog, log, keep_old_file)
-                _rename_no_clobber(source, target)
+                _patiently(_rename_no_clobber, source, target)
             settings = _profile_settings(planned.convert)
             for rel, _path, size, mtime_ns, sha256, page in final:
                 catalog.upsert(PlannedFile(planned.src, rel, size, mtime_ns, planned.category),
@@ -6666,13 +6932,19 @@ def _copy_as_is(status, dest, stamp, catalog, log, keep_old_file, args,
             # disk and checked: the last step before the final name (v0.12.0's
             # rule; v0.14.0-rc6 review, M3: it left first, and a copy that then
             # failed left no file and no row under that name)
-            _retire_file(dest, stamp, tiff_rel, catalog, log, keep_old_file, old_kind,
-                         why=f"its new copy, copied as it is ({why}; no JXL made)")
+            return _retire_file(dest, stamp, tiff_rel, catalog, log, keep_old_file, old_kind,
+                                why=f"its new copy, copied as it is ({why}; no JXL made)",
+                                replacing=True)
 
-        digest, size, mtime_ns = _copy_file(copy, dst, args.verify_copy,
-                                            before_final=retire_old if in_the_way else None)
-        catalog.upsert(copy, digest, size, mtime_ns)
-        log.log(f"COPY {tiff_rel} (as it is: {why})")
+        def record(digest, size, mtime_ns):
+            catalog.upsert(copy, digest, size, mtime_ns)
+            log.log(f"COPY {tiff_rel} (as it is: {why})")
+
+        # the old copy, the new name and the rows go together (v0.14.1); a place that was
+        # empty stays another program's when a file appears there
+        _digest, size, _mtime_ns = _copy_file(copy, dst, args.verify_copy,
+                                              before_final=retire_old if in_the_way else None,
+                                              no_clobber=not in_the_way, landed=record)
     if status.old_outputs:
         # rc13 (m2 of PB-1b's check): the copy's row is on the disk before the first
         # page of the old group leaves: a kill between two pages leaves the copy in
@@ -6682,8 +6954,9 @@ def _copy_as_is(status, dest, stamp, catalog, log, keep_old_file, args,
     # the JXL of an older version of this TIFF: the old copy of a changed file,
     # retired only now that the new bytes are in the backup
     for old_rel in status.old_outputs:
-        _retire_file(dest, stamp, old_rel, catalog, log, keep_old_file,
-                     why=f"the file copied as it is ({why}; no JXL made)")
+        with _ctrl_c_after():           # the move and the row go together (PB-2b, 7.1)
+            _retire_file(dest, stamp, old_rel, catalog, log, keep_old_file,
+                         why=f"the file copied as it is ({why}; no JXL made)")
     return size
 
 
@@ -7539,9 +7812,11 @@ def _copy_all(args, statuses, dest, stamp, catalog, log, stop_info=None, old_cop
                     raise OSError(f"not finished: the catalog cannot be written ({catalog_error})")
                 if flush_error is not None:
                     raise flush_error
-                record(item.status, *_finish_temp(
+                _finish_temp(
                     item.status.planned, item.tmp, item.status.dst, args.verify_copy,
-                    item.source.digest, item.source.stat0, before_final=item.before_final))
+                    item.source.digest, item.source.stat0, before_final=item.before_final,
+                    no_clobber=item.status.status == ST_NEW,
+                    landed=functools.partial(record, item.status))
             except Exception as exc:
                 _remove_temp(item.tmp)
                 failed(item.status, exc)
@@ -7562,8 +7837,9 @@ def _copy_all(args, statuses, dest, stamp, catalog, log, stop_info=None, old_cop
                     if len(pending) >= FLUSH_BATCH_FILES:
                         finish_pending()
                 else:
-                    record(status, *_copy_file(status.planned, status.dst, args.verify_copy,
-                                               source=source, before_final=before_final))
+                    _copy_file(status.planned, status.dst, args.verify_copy, source=source,
+                               before_final=before_final, no_clobber=status.status == ST_NEW,
+                               landed=functools.partial(record, status))
             except Exception as exc:
                 failed(status, exc)
             source.drain()
@@ -7622,10 +7898,13 @@ def _copy_all(args, statuses, dest, stamp, catalog, log, stop_info=None, old_cop
                                  unrecorded=unrecorded)
     except KeyboardInterrupt:
         _say_stopping(log)
-        for item in pending:
-            _remove_temp(item.tmp)
-        with _ctrl_c_after():
+        def clean_up():
+            # the flush threads hold their temp files open, and Windows refuses to remove
+            # a file that is held: they end first (v0.14.1: up to 8 .pbtmp stayed)
+            flush_pool.shutdown(wait=True, cancel_futures=True)
+            _remove_temps([item.tmp for item in pending], log)
             commit()
+        _whatever_is_pressed(clean_up)
         _tell(f"Interrupted: {done} copied, {error_count} errors")
         log.log(f"INTERRUPTED after {done} copied, {error_count} errors")
         return done, done_bytes, error_count, True
@@ -7715,6 +7994,10 @@ def _summary_lines(args, planned, statuses, needed, free, margin, fits, log_path
             sum(s.planned.size for s in broken),
             "copied as they are (--no-convert)" if getattr(args, "no_convert", False)
             else "JXL DAMAGED OR MISSING in the log"))
+    unasked = [status for status in statuses if status.unasked]
+    if unasked:
+        lines.append(_summary_row("cannot be asked in the backup: left as they are", len(unasked),
+                                  None, "NOT ASKED in the log"))
     lines.append(_summary_row("already the same", len(up_to_date)))
     lines.extend(extra_lines)
     if orphan_lines:
@@ -8934,7 +9217,8 @@ def _run_backup(args, log, stamp, plan_fn=None, mirror=None, plan_extra=None):
     listed = [status for status in statuses
               if args.dry_run or PLAN_CSV_UP_TO_DATE or status.status != ST_UP_TO_DATE]
     log.csv("_plan.csv", ["action", "category", "size", "mtime", "src", "rel"],
-            [(status.status, status.planned.category, status.planned.size,
+            [("NOT_ASKED" if status.unasked else status.status, status.planned.category,
+              status.planned.size,
               _csv_date(status.planned.mtime_ns), status.planned.src,
               # a file not converted again is in the backup as it is, without .jxl (N5)
               status.planned.rel[:-len(".jxl")] if status.given_up else status.planned.rel)
@@ -8961,7 +9245,9 @@ def _run_backup(args, log, stamp, plan_fn=None, mirror=None, plan_extra=None):
         log.csv("_orphans.csv", ["reason", "rel", "size", "source_path", "copied_at"],
                 _orphan_csv_rows(tentative_orphans))
     for status in statuses:
-        if status.status == ST_CHANGED and not _will_copy(status, args):
+        if status.unasked:
+            log.log(f"NOT ASKED {status.planned.rel}: {status.unasked}; left as it is")
+        elif status.status == ST_CHANGED and not _will_copy(status, args):
             log.log(f"SKIP CHANGED {status.planned.rel}")
     if dest_error:
         message = f"Destination not available: {dest} ({dest_error})"
@@ -9179,6 +9465,7 @@ def _run_backup(args, log, stamp, plan_fn=None, mirror=None, plan_extra=None):
     adopt_errors = 0
     purge_problems = 0
     keeper = _SetAside(at_once) if mirror is None else None
+    unasked = sum(1 for status in statuses if status.unasked)       # exit 1 (v0.14.1)
     # the fit counted on what this run deletes before it copies (expired run
     # folders, what a person chose, the mirror's removals): the disk is asked
     # again after deleting, and the run stops before the first byte when that
@@ -9423,6 +9710,9 @@ def _run_backup(args, log, stamp, plan_fn=None, mirror=None, plan_extra=None):
                         f"run (without --resume) looks for new files, orphans and moves.")
         if error_count or move_errors:
             log.out(f"ERRORS: {_num(error_count + move_errors)} files were NOT copied -> {log.path}")
+        if unasked:
+            log.out(f"NOT BACKED UP: {_num(unasked)} files: their place in the backup could not be "
+                    f"asked (NOT ASKED in the log); nothing was written there")
         if stop_info:
             why = stop_info["reason"]
             if stop_info["failures"] is not None:
@@ -9440,7 +9730,8 @@ def _run_backup(args, log, stamp, plan_fn=None, mirror=None, plan_extra=None):
             mirror.convert_info = convert_info
             # every error that makes the exit 1 is in its box (review 261126, S5)
             mirror_problems = mirror.finish(log, done, done_bytes,
-                                            error_count + adopt_errors + move_errors, interrupted)
+                                            error_count + adopt_errors + move_errors + unasked,
+                                            interrupted)
         if interrupted:
             return 130
         if args.move_orphans and stop_info:
@@ -9448,7 +9739,18 @@ def _run_backup(args, log, stamp, plan_fn=None, mirror=None, plan_extra=None):
         elif args.move_orphans and planned.errors:
             log.out(f"--move-orphans: {orphans_blocked}")
         elif args.move_orphans:
-            moved_orphans = _move_orphans(dest, stamp, orphans, catalog, log)
+            orphan_info = {}
+            try:
+                moved_orphans = _move_orphans(dest, stamp, orphans, catalog, log, orphan_info)
+            except KeyboardInterrupt:
+                _say_stopping(log)
+                log.log("INTERRUPTED while moving orphans")
+                interrupted = True
+                return 130
+            if orphan_info["errors"]:
+                move_errors += orphan_info["errors"]
+                log.out(f"--move-orphans: {_num(orphan_info['errors'])} files could not be asked "
+                        f"or moved: they stay (ERROR ORPHAN in the log)")
             log.log(f"moved {moved_orphans} orphans to "
                     f"{os.path.join(dest, CATALOG_FOLDER, ORPHANS_FOLDER, stamp)}")
     except sqlite3.Error as exc:
@@ -9475,7 +9777,7 @@ def _run_backup(args, log, stamp, plan_fn=None, mirror=None, plan_extra=None):
             _tell(STOPPED_SAYING)
     return 1 if (error_count or move_errors or adopt_errors or planned.errors or stop_info
                  or mirror_problems or convert_info.get("failed")
-                 or convert_info.get("errors") or purge_problems) else 0
+                 or convert_info.get("errors") or purge_problems or unasked) else 0
 
 
 def _space_report(args):

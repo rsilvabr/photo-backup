@@ -61,7 +61,7 @@ def test_small_files_flush_as_a_batch_before_their_final_name(tmp_path, monkeypa
     monkeypatch.setattr(selective_backup, "FLUSH_BATCH_FILES", 5)
     source, dest, _event = build(tmp_path)
     events = []
-    real_fsync, real_replace = os.fsync, os.replace
+    real_fsync, real_replace, real_rename = os.fsync, os.replace, os.rename
     real_upsert = selective_backup._Catalog.upsert
 
     def fsync(fd):
@@ -81,12 +81,19 @@ def test_small_files_flush_as_a_batch_before_their_final_name(tmp_path, monkeypa
             events.append("replace")
         return real_replace(src, dst, **kwargs)
 
+    def rename(src, dst, **kwargs):         # how a new file takes its name (v0.14.1)
+        if (str(src).endswith(selective_backup.TEMP_SUFFIX)
+                and selective_backup.BACKUP_ID_FILE not in str(src)):
+            events.append("replace")
+        return real_rename(src, dst, **kwargs)
+
     def upsert(self, *args, **kwargs):
         events.append("upsert")
         return real_upsert(self, *args, **kwargs)
 
     monkeypatch.setattr(selective_backup.os, "fsync", fsync)
     monkeypatch.setattr(selective_backup.os, "replace", replace)
+    monkeypatch.setattr(selective_backup.os, "rename", rename)
     monkeypatch.setattr(selective_backup._Catalog, "upsert", upsert)
     assert selective_backup.main(argv_for(source, dest, tmp_path, "--yes")) == 0
     assert len(plans) == (1 if selective_backup.SAVE_RESUME_PLAN else 0)

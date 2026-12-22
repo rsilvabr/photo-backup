@@ -359,10 +359,6 @@ def _behind_link(path, link_keys):
         current = parent
 
 
-def _make_writable(path):
-    os.chmod(sb._io(path), os.stat(sb._io(path)).st_mode | 0o200)
-
-
 _delete_file = sb._delete_backup_file      # one file for good (a read-only one made writable)
 
 
@@ -972,7 +968,7 @@ class MirrorJob:
                if status.status == sb.ST_NEW and not status.planned.convert]
         changed = [status for status in statuses if status.status == sb.ST_CHANGED
                    and not status.planned.convert and not status.held]
-        converts = [status for status in statuses if status.planned.convert
+        converts = [status for status in statuses if status.planned.convert and not status.held
                     and status.status in (sb.ST_NEW, sb.ST_CHANGED)]
         self.numbers = {"new": len(new), "changed": len(changed),
                         "remove": len(self._items("remove")), "convert": len(converts)}
@@ -1458,13 +1454,25 @@ class MirrorJob:
                                          keep_old=self._to_trash_if_ours(row))
 
         def counted(new_sha256):
-            before(new_sha256)
-            self.replaced["done"] += 1
+            return self._counted(before(new_sha256), "done")
         return counted
 
+    def _counted(self, old, name, typed=None):
+        """`old` (sb._OldCopy) counted under `name`; its undo -- the new file could not take
+        the name -- takes that count away again, and gives the typed number its file back."""
+        old = old if old is not None else sb._OldCopy(False)
+        self.replaced[name] += 1
+
+        def undo():
+            self.replaced[name] -= 1
+            if typed is not None:
+                self.typed[typed] += 1
+            if old.undo is not None:
+                old.undo()
+        return sb._OldCopy(old.left, undo)
+
     def _to_versions(self, dest, stamp, status, log):
-        sb._move_to_versions(dest, stamp, status, log)
-        self.replaced["versions"] += 1
+        return self._counted(sb._move_to_versions(dest, stamp, status, log), "versions")
 
     def _to_trash_if_ours(self, row):
         def keep_old(dest, stamp, status, log):
@@ -1472,19 +1480,19 @@ class MirrorJob:
             if state == "unreadable":       # never moved blind (finding 12): the copy fails
                 raise OSError(f"the old copy cannot be read; it stays: {status.planned.rel}")
             if state == "missing":
-                return
+                return sb._OldCopy()
             if not _ours(row, size, mtime_ns):
-                self._to_versions(dest, stamp, status, log)     # changed since the check
-                return
+                return self._to_versions(dest, stamp, status, log)  # changed since the check
             target = os.path.join(_trash_root(dest, self.folders["versions"]), stamp,
                                   status.planned.rel)
             os.makedirs(sb._io(os.path.dirname(target)), exist_ok=True)
             used = sb._move_aside(status.dst, target)
             log.log(f"MIRROR TRASH old copy {status.planned.rel}"
                     + ("" if used == target else f" (kept as {os.path.basename(used)})"))
-            self.replaced["trash"] += 1
             self.used_kinds.add("versions")
             self.changed_something = True
+            return self._counted(sb._moved_aside(used, status.dst, status.planned.rel, log),
+                                 "trash")
         return keep_old
 
     def _replace_for_good(self, dest, stamp, status, log, row):
@@ -1492,16 +1500,25 @@ class MirrorJob:
             state, size, mtime_ns = _dest_stat(status.dst)
             if state == "unreadable":       # never replaced blind (finding 12): the copy fails
                 raise OSError(f"the old copy cannot be read; it stays: {status.planned.rel}")
-            if state == "ok" and _ours(row, size, mtime_ns):
-                _make_writable(status.dst)          # Windows refuses to replace a read-only file
-                log.log(f"MIRROR REPLACED {status.planned.rel} (old copy deleted)")
-                self.replaced["for_good"] += 1
-                self.changed_something = True
-            elif state == "ok":                     # changed since the check: not ours any more
-                self._to_versions(dest, stamp, status, log)
+            if state == "missing":
+                self.typed["versions"] += 1         # nothing to delete: the number typed stays
+                return sb._OldCopy()
+            if not _ours(row, size, mtime_ns):      # changed since the check: not ours any more
+                self.typed["versions"] += 1
+                return self._to_versions(dest, stamp, status, log)
+            # Windows refuses to replace a read-only file
+            read_only_again = sb._make_replaceable(status.dst)
+            log.log(f"MIRROR REPLACED {status.planned.rel} (old copy deleted)")
+            self.changed_something = True
+
+            def undo():
+                log.log(f"NOT DELETED {status.planned.rel}: its new copy could not take the "
+                        f"name; the old one stays")
+                read_only_again()
+            return self._counted(sb._OldCopy(False, undo), "for_good", typed="versions")
         return before_final
 
-    def keep_old_file(self, dest, stamp, rel, log, kind="versions", why=None):
+    def keep_old_file(self, dest, stamp, rel, log, kind="versions", why=None, replacing=False):
         """Where a backup file goes when a JXL or a plain copy takes over (an
         old JXL group, a TIFF or JPEG copy the JXL replaces, a JXL undone):
         ours to the trash folder of its kind (261126: `originals` ->
@@ -1512,8 +1529,10 @@ class MirrorJob:
         still has the source TIFF's size and date (made by another program) is
         what a run adopts: ours too. `why` (rc9): what really takes its place
         when no JXL does (the file copied as it is: its conversion failed, or
-        conversion off), for the log and the table. Returns (where it went or
-        None, the kind of store)."""
+        conversion off), for the log and the table. `replacing` (v0.14.1): a new
+        file takes this very name now: one that would be deleted is only made ready,
+        and that file replaces it in one step. Returns (where it went or None -- or
+        the sb._OldCopy of one that is replaced --, the kind of store)."""
         store_kind = "originals" if kind == "originals" else "versions"
         path = os.path.join(dest, rel)
         row = self.rows_by_key.get(rel.casefold())
@@ -1538,9 +1557,19 @@ class MirrorJob:
                 self.replaced["jpeg_deleted"] += 1
                 result = "deleted (its JXL gives these bytes back)"
             elif self._delete_now(store_kind):
-                _delete_file(path)
+                if replacing:
+                    read_only_again = sb._make_replaceable(path)
+
+                    def undo():
+                        log.log(f"NOT DELETED {rel}: its new copy could not take the name; the "
+                                f"old one stays")
+                        read_only_again()
+                    went = (self._counted(sb._OldCopy(False, undo), f"{label}_for_good",
+                                          typed=store_kind), None)
+                else:
+                    _delete_file(path)
+                    self.replaced[f"{label}_for_good"] += 1
                 log.log(f"MIRROR DELETED {rel} (replaced by {by})")
-                self.replaced[f"{label}_for_good"] += 1
                 result = f"deleted for good (replaced by {by})"
             else:
                 target = os.path.join(_trash_root(dest, self.folders[store_kind]), stamp, rel)
