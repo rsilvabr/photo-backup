@@ -595,10 +595,9 @@ def test_r8_what_a_run_adopts_is_like_the_source(bk, monkeypatch, case):
 
 
 @pytest.mark.parametrize("kind", ["like the source", "right bytes, another date", "foreign bytes"])
-def test_verify_full_records_a_file_without_a_row_as_it_always_did(bk, kind):
-    """PINNED, to be changed on purpose in v0.14.1 (record an unlike file only once its bytes
-    are proven): --verify full adopts ANY file without a row, with the source's size and date
-    and no copied_at. Foreign bytes of the source's size then come back from a restore."""
+def test_verify_full_records_a_file_without_a_row_only_with_proof(bk, kind):
+    """Changed on purpose in v0.14.1 (option D): until then --verify full recorded ANY file
+    without a row, and foreign bytes of the source's size came back from a restore."""
     write(bk, PHOTO, 1)
     assert run(bk, "copy") == 0
     execute(bk, ("DELETE FROM files WHERE key=?", (key_of(PHOTO),)))
@@ -611,13 +610,16 @@ def test_verify_full_records_a_file_without_a_row_as_it_always_did(bk, kind):
     assert verify(bk, "copy") == int(foreign)
     assert (f"{'DEST_DIFFERS' if foreign else 'HASH_FILLED'} {rel_of(PHOTO)}".replace("/", "\\")
             in latest_log(bk.logs))
+    code, said, _detail = restore(bk)
+    if foreign:
+        assert rel_of(PHOTO) not in rows(bk)
+        assert code == 1 and got(bk, PHOTO) is None and said[PHOTO] == ["UNRECORDED"]
+        return
     size, mtime_ns, sha = rows(bk)[rel_of(PHOTO)]
     source = os.stat(bk.src / rel_of(PHOTO))
     assert (size, mtime_ns) == (source.st_size, sb._db_ns(source.st_mtime_ns))
-    assert (sha is None) == foreign and stamps(bk)[PHOTO] is None
-    code, said, _detail = restore(bk)
-    assert code == 0 and got(bk, PHOTO) == ("other" if foreign else 1)
-    assert said[PHOTO] == ["RESTORED_UNVERIFIED" if foreign else "RESTORED"]
+    assert sha and stamps(bk)[PHOTO]
+    assert code == 0 and got(bk, PHOTO) == 1 and said[PHOTO] == ["RESTORED"]
 
 
 def test_r9_a_file_at_the_target_is_never_overwritten(bk, monkeypatch):

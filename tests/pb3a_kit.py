@@ -80,7 +80,7 @@ def restore(env, *extra, fresh=True):
     code = rb.main(["--backup", str(env.dest), "--to", str(env.out), "--yes",
                     *(str(item) for item in extra)])
     said = {}
-    files = sorted(env.logs.glob("*_restore.csv"), key=lambda path: path.stat().st_mtime_ns)
+    files = sorted(env.logs.glob("*_restore*.csv"), key=lambda path: path.stat().st_mtime_ns)
     if files:
         with open(files[-1], encoding="utf-8-sig", newline="") as handle:
             said = {row["rel"].replace("\\", "/"): row["status"] for row in csv.DictReader(handle)}

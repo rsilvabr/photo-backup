@@ -29,6 +29,7 @@ import hashlib
 import math
 import os
 import queue
+import re
 import shutil
 import sqlite3
 import stat as stat_module
@@ -37,6 +38,7 @@ import sys
 import tempfile
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from datetime import datetime
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import selective_backup as sb
@@ -45,6 +47,9 @@ __version__ = "0.14.0"
 
 # ---- Settings -------------------------------------------------------------------
 SPACE_MARGIN_GB = 5.0     # free space kept on each restore target drive (default --space-margin-gb)
+
+NOT_PHOTOS = ("desktop.ini", "Thumbs.db")   # files Windows writes into any folder: never named as files
+                          # of the backup without a record
 
 GOOD = ("RESTORED", "RESTORED_UNVERIFIED", "RESTORED_FROM_JXL", "RESTORED_AS_JXL",
         "RESTORED_ORIGINAL", "ALREADY_THERE")
@@ -192,6 +197,163 @@ def _pair_versions(items, backup):
             pairs[len(kept)] = second[index][1]
         kept.append(item)
     return kept, pairs
+
+
+# What a backup holds beside the photos: the backup's own folder, Capture One's (a backup of its
+# own, captureone_backup.py) and Windows' two
+_OTHER_FOLDERS = (sb.CATALOG_FOLDER, "_captureone", "$RECYCLE.BIN", "System Volume Information")
+
+
+class _Unrecorded:
+    """The files of the backup that no row of the catalog knows (v0.14.1): a stopped run left
+    them, or another program wrote them. A restore cannot tell whose they are, so it does not
+    restore them, and says so: a photo that was copied and not recorded is never missing in
+    silence."""
+
+    def __init__(self):
+        self.named = []         # (rel, why): in the list, exit 1
+        self.folders = {}       # a whole top folder without any row -> files (exit code unchanged)
+        self.left = []          # JXL a stopped run left beside a newer recorded copy (log only)
+        self.temps = 0          # copies that were never finished (log only)
+        self.unread = []        # (folder, why): could not be listed (exit 1)
+
+    @property
+    def bad(self):
+        return bool(self.named or self.unread)
+
+    def lines(self):
+        num = sb._num
+        lines = []
+        if self.named:
+            one = len(self.named) == 1
+            lines += [f"In the backup without a record: {num(len(self.named))} file"
+                      f"{'' if one else 's'}, NOT restored (UNRECORDED in the list). A run that was "
+                      f"stopped may",
+                      f"have left {'it' if one else 'them'}: run the backup once more, then restore. "
+                      f"If the source is gone, copy {'it' if one else 'them'} by hand: the",
+                      "folders are the same."]
+        if self.folders:
+            these = sorted(self.folders.items(), key=lambda item: item[0].casefold())
+            text = ", ".join(f"{name or '(the root)'} ({num(count)} file{'' if count == 1 else 's'})"
+                             for name, count in these[:10])
+            lines.append(f"Whole folders of the backup without any record (another program's, or a "
+                         f"run that was stopped), NOT restored: {text}"
+                         + (f", and {num(len(these) - 10)} more" if len(these) > 10 else ""))
+        for folder, why in self.unread[:10]:
+            lines.append(f"NOT LISTED: {folder} cannot be read ({why}): what it holds without a "
+                         f"record is not known")
+        if len(self.unread) > 10:
+            lines.append(f"NOT LISTED: {num(len(self.unread) - 10)} more folders (in the log)")
+        return lines
+
+    def log_lines(self):
+        lines = [f"UNRECORDED {rel}: {why}" for rel, why in self.named]
+        lines += [f"UNRECORDED JXL {rel}: a stopped run left it; the copy recorded later is "
+                  f"{newer}" for rel, newer in self.left]
+        lines += [f"NOT LISTED {folder}: {why}" for folder, why in self.unread]
+        if self.temps:
+            lines.append(f"{sb._num(self.temps)} {sb.TEMP_SUFFIX} files of a run that was stopped: "
+                         f"never finished copies (the next backup writes over them)")
+        return lines
+
+
+def _find_unrecorded(backup, rows, converted, patterns):
+    """One listing of the backup's tree against all rows (`rows`, `converted`: the whole
+    catalog's; `patterns`: --only). Reads names only, but for a page of a JXL (its mark). Links
+    and junctions are named, never followed."""
+    found = _Unrecorded()
+    by_key = {row.key: row for row in rows}
+    tops = {key.split("\\", 1)[0] if "\\" in key else "" for key in by_key}
+    sources = {conv.source_key for conv in converted.values()}
+    others = {name.casefold() for name in _OTHER_FOLDERS}
+    not_photos = {name.casefold() for name in NOT_PHOTOS}
+    wanted = [_only_text(pattern) for pattern in patterns or []]
+
+    def on_the_way(folder):
+        return (patterns is None or not folder or _under_any(folder, patterns)
+                or any(text.startswith(folder.casefold() + "\\") for text in wanted))
+
+    def why_named(rel, key):
+        if key in sources:
+            return ("a copy without a record: its JXL is recorded and is what comes back; this "
+                    "one MAY BE NEWER")
+        return "in the backup without a record"
+
+    stack = [""]
+    while stack:
+        folder = stack.pop()
+        path = os.path.join(backup, folder) if folder else backup
+        try:
+            with os.scandir(sb._io(path)) as entries:
+                listed = [(entry.name, entry.is_dir(follow_symlinks=False),
+                           entry.stat(follow_symlinks=False)) for entry in entries]
+        except OSError as exc:
+            found.unread.append((path, exc.strerror or str(exc)))
+            continue
+        for name, is_dir, info in listed:
+            folded = name.casefold()
+            rel = f"{folder}\\{name}" if folder else name
+            link = (is_dir or stat_module.S_ISLNK(info.st_mode)) and (
+                info.st_file_attributes & sb._REPARSE_POINT)
+            if is_dir and not link:
+                if (folder or folded not in others) and on_the_way(rel):
+                    stack.append(rel)
+                continue
+            key = rel.casefold()
+            if key in by_key or folded in not_photos or (not folder and folded in others):
+                continue
+            if patterns is not None and not (_under_any(rel, patterns) or folded.endswith(".jxl")
+                                             and _under_any(rel[:-len(".jxl")], patterns)):
+                continue
+            if folded.endswith(sb.TEMP_SUFFIX):
+                found.temps += 1
+                continue
+            top = rel.split("\\", 1)[0] if folder else ""
+            if tops and top.casefold() not in tops:
+                found.folders[top] = found.folders.get(top, 0) + 1
+                continue
+            if link:
+                found.named.append((rel, "a link or a junction: not followed"))
+                continue
+            newer = _recorded_after(backup, rel, info, by_key) if folded.endswith(".jxl") else None
+            if newer is not None:
+                found.left.append((rel, newer))
+            else:
+                found.named.append((rel, why_named(rel, key)))
+    found.named.sort()
+    return found
+
+
+_JXL_PAGE = re.compile(r"(.+)_page([0-9]+)(\.[^.\\]+)$", re.IGNORECASE)
+
+
+def _recorded_after(backup, rel, info, by_key):
+    """The recorded copy that makes a JXL without a row old news, or None: the TIFF or JPEG
+    it was made from is in the backup as it is, recorded LATER than the JXL was made (a run
+    was stopped before the JXL's row, and the next one copied the file). Anything else is
+    named: a JXL that is newer than that copy, one whose copy is not there, one of no known
+    file."""
+    made = rel[:-len(".jxl")]
+    if os.path.splitext(made)[1].casefold() not in sb.TIFF_EXTENSIONS + sb.JPEG_JXL_EXTENSIONS:
+        return None
+    row = by_key.get(made.casefold())
+    if row is None:
+        page = _JXL_PAGE.match(made)        # a page of a multipage TIFF: only its own mark says so
+        if page is None or page.group(2).lstrip("0") == "":
+            return None
+        row = by_key.get((page.group(1) + page.group(3)).casefold())
+        marks = sb._jxl_tokens(os.path.join(backup, rel)).get("jxlphoto-page", [])
+        if row is None or page.group(2) not in marks:
+            return None
+    try:
+        recorded = datetime.fromisoformat(row.copied_at).timestamp()
+    except (TypeError, ValueError, OSError, OverflowError):
+        return None
+    # copied_at holds whole seconds: a JXL of that very second was made before it (a copy and a
+    # newer JXL of one file are never made within a second, they are two runs)
+    if int(info.st_mtime) > recorded or not sb._exists(os.path.join(backup, row.rel)):
+        return None
+    return row.rel
 
 
 def _drive_root(path):
@@ -862,6 +1024,9 @@ def _main(argv):
     unmatched = [pattern for pattern in (patterns or []) if pattern not in matched]
     for pattern in unmatched:
         lines.append(f"--only {pattern}: matches nothing in the catalog (not restored)")
+    unrecorded = _find_unrecorded(backup, rows, converted, patterns)
+    lines += unrecorded.lines()
+    strays = [("UNRECORDED", rel, "", why) for rel, why in unrecorded.named]
     stamp = time.strftime("%y%m%d_%H%M%S")
     try:
         log = sb._Logger(os.path.join(sb.LOG_DIR, f"{stamp}_restore"))
@@ -872,6 +1037,8 @@ def _main(argv):
         log.log("restore_backup " + __version__)
         for line in lines:
             log.out(line)
+        for line in unrecorded.log_lines():
+            log.log(line)
         if not space_ok and not args.dry_run:
             message = "Not enough space on a target drive; nothing restored."
             print(message, file=sys.stderr)
@@ -886,11 +1053,11 @@ def _main(argv):
                 log.log(f"{status} {pair.name()}: {detail}")
             log.csv(".csv", ["status", "rel", "target", "detail"],
                     [(status, row.rel, target, "") for status, row, _src, target in items]
-                    + [item[:4] for item in waiting])
+                    + [item[:4] for item in waiting] + strays)
             bad = ([item for item in items
                     if item[0] in ("MISSING_IN_BACKUP", "REFUSED", "NEEDS_JXLPHOTO")]
                    or [item for item in waiting if item[4]])
-            return 1 if bad or unmatched else 0
+            return 1 if bad or unmatched or unrecorded.bad else 0
         if not args.yes:
             try:
                 answer = input(f"Restore {sb._num(len(restores))} files? [y/N, Enter = no] ")
@@ -1208,7 +1375,7 @@ def _main(argv):
             print("Interrupted.", file=sys.stderr)
             log.log("Interrupted.")
             log.csv(".csv", ["status", "rel", "target", "detail"],
-                    [item for item in results if item is not None] + extra_results)
+                    [item for item in results if item is not None] + extra_results + strays)
             sb._tell(RESTORE_STOPPED_SAYING.format(
                 count=sb._num(sum(1 for item in results + extra_results if item is not None
                                   and item[0].startswith("RESTORED"))),
@@ -1225,7 +1392,7 @@ def _main(argv):
                             f"file")
             elif serve_root:
                 sb._remove_own_folder(serve_root)
-        result_rows = [item for item in results if item is not None] + extra_results
+        result_rows = [item for item in results if item is not None] + extra_results + strays
         log.csv(".csv", ["status", "rel", "target", "detail"], result_rows)
         result_counts = {}
         for status, _rel, _target, _detail in result_rows:
@@ -1234,7 +1401,10 @@ def _main(argv):
             f"{status} {sb._num(count)}" for status, count in sorted(result_counts.items())))
         for pattern in unmatched:
             log.out(f"--only {pattern}: matches nothing in the catalog (not restored)")
-        return 1 if bad or unmatched else 0
+        if unrecorded.bad:              # said again: it is what is left to do
+            for line in unrecorded.lines():
+                log.out(line)
+        return 1 if bad or unmatched or unrecorded.bad else 0
     finally:
         log.close()
 

@@ -81,6 +81,10 @@ the console, in the log and in `<log>_restore.csv`:
   not a problem, exit 0;
 - `OTHER_VERSION` *(v0.14.0-rc14)* — the backup has two versions of this file and
   the one recorded last was used; the line says how to get this one; exit 1;
+- `UNRECORDED` *(v0.14.1)* — a file in the backup that the catalog does not know: a
+  run that was stopped left it, or another program wrote it. It is **not
+  restored**, it is named, and the run exits 1
+  ([below](#files-without-a-record));
 - `ALREADY_THERE` — the target exists with the same content (size and hash;
   for a file kept as JXL: the original TIFF's or JPEG's);
 - `CONFLICT` — the target exists with different content; it is left alone and
@@ -95,12 +99,31 @@ the console, in the log and in `<log>_restore.csv`:
 
 ### After a stopped run
 
-Run the backup once more before you restore. The restore gives back the files that
-have a row in the catalog, and a run that was stopped can leave files without one:
-Ctrl+C sometimes the last file, a hard stop (a power cut, a window closed) those
-copied since the catalog was last written (every 50 files). They are not restored
-and **not named**, and the exit code can be 0. The next backup run puts it right. If
-the source is gone, copy them out of the backup by hand: the folders are the same.
+Run the backup once more before you restore. A hard stop (a power cut, a window
+closed) can leave whole files without a row in the catalog: those copied since it
+was last written (every 50 files). Ctrl+C leaves none *(v0.14.1)*. The next backup
+run records them; until then the restore names them.
+
+### Files without a record
+
+*(v0.14.1; before, such a file was neither restored nor named, and the exit code
+could be 0)* The restore lists the backup's folders once and compares them with the
+whole catalog. What has no row is not restored, because nobody knows whose it is:
+
+- **A file in a top folder that the catalog knows** (or any file, when the catalog is
+  empty): `UNRECORDED` in the list, exit 1. Run the backup once more, then restore. If
+  the source is gone, copy it out of the backup by hand: the folders are the same.
+- **`photo.tif` without a row, its JXL with one**: the JXL comes back, and the line says
+  that the other one **may be newer**.
+- **A whole top folder without any row** (your music on the same disk, or the first shoot
+  of a new year in a run that was stopped): one line with its name and the number of
+  files; the exit code does not change.
+- **A folder that cannot be listed**: `NOT LISTED`, exit 1. **Links and junctions** are
+  named and not followed.
+- Only in the log: `.pbtmp` files (copies that were never finished) and an older
+  `photo.tif.jxl` that a stopped run left beside a newer recorded `photo.tif`.
+
+With `--only`, only what it names. `--dry-run` says the same.
 
 ### One file in the backup twice
 
@@ -123,8 +146,8 @@ The restore gives one of them and names the other:
 
 After a stop, the next backup run puts this in order: run it once more when you
 can. An older JXL that **waits** (a file that changed, its line now `copy`) is
-another matter: it stays, and every restore ends with exit 1, until a run with
-`--update-changed` (the mirror: any run) sets it aside.
+another matter: it stays, and every restore ends with exit 1, until a run replaces
+its photo, or a run with `--update-changed` (the mirror: any run), sets it aside.
 
 A restored file gets the date its copy has in the backup. When that date is
 the catalog's within `MTIME_TOLERANCE_S` (a backup disk in FAT/exFAT keeps
@@ -152,3 +175,4 @@ and the last line says nothing is being written any more, *v0.14.0-rc5*).
 | Constant | Default | Meaning |
 |---|---|---|
 | `SPACE_MARGIN_GB` | `5.0` | free space kept on each restore target drive (default `--space-margin-gb`) |
+| `NOT_PHOTOS` | `desktop.ini`, `Thumbs.db` | files Windows writes into any folder: never named as files without a record (*v0.14.1*) |

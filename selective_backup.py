@@ -3833,7 +3833,7 @@ class _Catalog:
                 self.conn.execute(f"INSERT OR REPLACE INTO {table} "
                                   f"VALUES({', '.join('?' * len(row))})", tuple(row))
 
-    def adopt(self, planned, recorded=True):
+    def adopt(self, planned):
         """Record an up-to-date destination file. A row whose size/mtime no
         longer match the source (the file was updated outside this tool, or
         an older version recorded the planned instead of the copied stat) is
@@ -3844,8 +3844,7 @@ class _Catalog:
         file has the source's size and date, so this is the version the backup
         records last, whatever its own date (restore_backup._recorded_last). The
         date of the row's older bytes, or none, let an older JXL win. A row that is
-        right is not touched. `recorded` False (only --verify full, which adopts any
-        file without a row, also one unlike the source): no date."""
+        right is not touched."""
         self.conn.execute(
             "INSERT INTO files"
             "(key, rel, size, mtime_ns, sha256, source_path, copied_at, verified_at) "
@@ -3855,7 +3854,7 @@ class _Catalog:
             "copied_at=excluded.copied_at, sha256=NULL, verified_at=NULL "
             "WHERE files.size != excluded.size OR files.mtime_ns != excluded.mtime_ns",
             (planned.rel.casefold(), planned.rel, planned.size, _db_ns(planned.mtime_ns),
-             planned.src, datetime.now().isoformat(timespec="seconds") if recorded else None))
+             planned.src, datetime.now().isoformat(timespec="seconds")))
 
     def upsert(self, planned, sha256, size=None, mtime_ns=None):
         """Record a copy. `size`/`mtime_ns` are the source's stat taken AT
@@ -10460,6 +10459,7 @@ class _VerifyJob:
     source_listed: tuple = None     # (size, mtime_ns) of the source from the plan's listing
                                     # (quick verify, VERIFY_QUICK_USES_PLAN); None = ask
     converted: object = None    # a _Converted: this file is a TIFF kept as JXL
+    unrecorded: object = None   # its PlannedFile: in the backup without a row (v0.14.1)
 
 
 def _same_drive(first, second):
@@ -10747,15 +10747,13 @@ def _verify_catalog(args, log, plan_fn, dest, catalog, deep, reader):
             continue
         row = _Row(key, planned_file.rel, planned_file.size, _db_ns(planned_file.mtime_ns),
                    None, planned_file.src)
-        if deep:
-            # it may be unlike the source (CHANGED): never "recorded last" (rc14)
-            catalog.adopt(planned_file, recorded=False)
-            db_keys.add(key)
+        # nobody knows whose file it is: it gets its row only once both were read and are the
+        # same (v0.14.1; before, any file of the source's size got one, and a restore gave
+        # another program's file back as the photo)
         rows[key] = row
-        planned_jobs.append(_VerifyJob(row, key in db_keys, converted=converted.get(key)))
+        planned_jobs.append(_VerifyJob(row, False, converted=converted.get(key),
+                                       unrecorded=planned_file))
         checked.add(key)
-    if deep and planned_jobs:
-        catalog.commit()
     outside = []
     for key, row in rows.items():
         if key in checked:
@@ -10786,7 +10784,8 @@ def _verify_catalog(args, log, plan_fn, dest, catalog, deep, reader):
     last_write = started
     speed = _Speed()
     now = datetime.now().isoformat(timespec="seconds")
-    marks = []              # (key, new hash or None): verified, not yet in the catalog
+    marks = []              # (key, new hash or None, the PlannedFile of a file that gets its
+                            # row now, or None): verified, not yet in the catalog
     catalog_error = None
     stopped = False         # the destination went away: nothing after it was checked
 
@@ -10799,8 +10798,11 @@ def _verify_catalog(args, log, plan_fn, dest, catalog, deep, reader):
         if catalog_error is not None or not marks:
             return
         try:
-            for key, new_hash in marks:
-                if new_hash is not None:
+            for key, new_hash, unrecorded in marks:
+                if unrecorded is not None:
+                    catalog.upsert(unrecorded, new_hash)
+                    catalog.set_verified(key, now)
+                elif new_hash is not None:
                     catalog.set_hash_verified(key, new_hash, now)
                 else:
                     catalog.set_verified(key, now)
@@ -10831,9 +10833,9 @@ def _verify_catalog(args, log, plan_fn, dest, catalog, deep, reader):
         verified = (result.status in ("HASH_FILLED", "OK") or result.dest_verified)
         # Only a full verify reads the files: a quick one never records
         # verified_at, or it would reset the --max-gb queue (B23).
-        if deep and job.in_catalog and verified:
-            marks.append((job.row.key,
-                          result.new_hash if result.status == "HASH_FILLED" else None))
+        filled = result.status == "HASH_FILLED"
+        if deep and verified and (job.in_catalog or job.unrecorded is not None and filled):
+            marks.append((job.row.key, result.new_hash if filled else None, job.unrecorded))
             if time.monotonic() - last_write >= VERIFY_COMMIT_S:
                 write_marks()
         return verified
