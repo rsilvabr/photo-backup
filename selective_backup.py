@@ -224,7 +224,7 @@ CONVERT_GIVE_UP_AFTER = 2           # a TIFF or JPEG jxl-photo could not convert
                                     # not tried again: no longer a failure of the run ("not converted
                                     # again" in the summary). A changed file, another jxl-photo, other
                                     # settings or --retry-conversions try again; 0 = always try again
-CONVERT_COMMIT_S = 2.0              # conversions: the catalog is written after a JXL is put in place once
+CONVERT_COMMIT_S = 2.0              # copies and conversions: the catalog is written after a JXL is put in place once
                                     # this many seconds passed since the last write (and every
                                     # FLUSH_BATCH_FILES files): a hard stop (taskkill /F, a power cut) loses
                                     # the rows of at most that much, which the next run makes again (it was
@@ -6273,6 +6273,68 @@ def _group_lacks(group, rows, sha256, dest):
     return None
 
 
+def _clear_moved_rows(orphans, statuses, rows_by_key, converted, dest, catalog, log, limit_gb):
+    """The old row of a file that had moved in a run stopped the hard way, before the catalog
+    was written (v0.14.1): in the backup at its new place (its source moved, _apply_moves), or in
+    orphans\\ (--move-orphans). The photo is there, and every restore ended with exit 1 because
+    of that row. It is deleted only with proof: its source is gone (`source_missing`, of a source of
+    this run), its file is gone (_group_file_state), and a file of the same name and size holds
+    its very bytes (read here, at most `limit_gb`; or a planned file's row says the same
+    SHA-256). That file's row gets the SHA-256. A row without a SHA-256 recorded no bytes: it
+    stays, as every other one."""
+    left = [row for reason, row in orphans if reason == "source_missing" and row.sha256
+            and row.key not in converted]
+    if not left:
+        return 0
+    here = collections.defaultdict(list)
+    for status in statuses:
+        if status.status == ST_UP_TO_DATE and not status.planned.convert and not status.held:
+            here[(os.path.basename(status.planned.rel).casefold(), status.planned.size)].append(status)
+    kept_root = os.path.join(dest, CATALOG_FOLDER, ORPHANS_FOLDER)
+    try:
+        with os.scandir(_io(kept_root)) as entries:
+            runs = [entry.name for entry in entries
+                    if entry.is_dir(follow_symlinks=False) and not _is_reparse(entry.path)]
+    except OSError:
+        runs = []
+    cleared, used = 0, 0
+    for row in left:
+        matches = here.get((os.path.basename(row.rel).casefold(), row.size), ())
+        if not (matches or runs) or _group_file_state(os.path.join(dest, row.rel)) != "gone":
+            continue
+        places = [(status.dst, status) for status in matches] + [
+            (os.path.join(kept_root, run, row.rel), None) for run in runs]
+        for place, status in places:
+            key = status.planned.rel.casefold() if status is not None else None
+            known = rows_by_key.get(key).sha256 if key in rows_by_key else None
+            if known is not None and known != row.sha256:
+                continue
+            if known is None:
+                if limit_gb > 0 and used and used + row.size > limit_gb * 1e9:
+                    continue
+                try:
+                    if os.stat(_io(place), follow_symlinks=False).st_size != row.size:
+                        continue
+                    used += row.size
+                    if _sha256_file(place) != row.sha256:
+                        continue
+                except OSError:
+                    continue
+                if key is not None:
+                    catalog.set_hash_verified(key, row.sha256,
+                                              datetime.now().isoformat(timespec="seconds"))
+            catalog.delete(row.key)
+            cleared += 1
+            log.log(f"ROW CLEARED {row.rel}: its file had moved in a run that was stopped; "
+                    f"{os.path.relpath(place, dest)} holds the same bytes (SHA-256 checked)")
+            break
+    if cleared:
+        catalog.commit()
+        log.out(f"Catalog: {_num(cleared)} row{'' if cleared == 1 else 's'} of files that had moved in a "
+                f"stopped run cleared: they are at their new place (ROW CLEARED in the log)")
+    return cleared
+
+
 def _left_rows(statuses, rows_by_key):
     """The statuses of the files kept as JXL whose plain copy has a row in the catalog
     and was not seen in the backup while planning: what _clear_left_rows asks about.
@@ -9224,6 +9286,7 @@ def _copy_all(args, statuses, dest, stamp, catalog, log, stop_info=None, old_cop
         read_ahead = _ReadAhead([status.planned for status in to_copy],
                                 READ_AHEAD_MB * 1024 * 1024)
     flush_pool = ThreadPoolExecutor(max_workers=max(FLUSH_THREADS, 1))
+    committed = time.monotonic()
 
     def catalog_failed(exc):
         """The rows not committed yet are lost with the transaction: those
@@ -9237,7 +9300,7 @@ def _copy_all(args, statuses, dest, stamp, catalog, log, stop_info=None, old_cop
         uncommitted = 0
 
     def commit():
-        nonlocal uncommitted
+        nonlocal uncommitted, committed
         if catalog_error is not None:
             return
         try:
@@ -9246,6 +9309,7 @@ def _copy_all(args, statuses, dest, stamp, catalog, log, stop_info=None, old_cop
             catalog_failed(exc)
             return
         uncommitted = 0
+        committed = time.monotonic()
 
     def record(status, sha256, size, mtime_ns):
         nonlocal done, done_bytes, uncommitted, in_a_row, unrecorded
@@ -9322,7 +9386,10 @@ def _copy_all(args, statuses, dest, stamp, catalog, log, stop_info=None, old_cop
             except Exception as exc:
                 failed(status, exc)
             source.drain()
-            if uncommitted >= max(FLUSH_BATCH_FILES, 1):
+            # by files and by time (v0.14.1): with 100 MB files a hard stop left all but the
+            # last write's without their row
+            if uncommitted >= max(FLUSH_BATCH_FILES, 1) or (
+                    uncommitted and time.monotonic() - committed >= CONVERT_COMMIT_S):
                 commit()
             if catalog_error is not None:
                 stopped = (f"the catalog could not be written: {catalog_error}", None,
@@ -11232,6 +11299,9 @@ def _run_backup(args, log, stamp, plan_fn=None, mirror=None, plan_extra=None):
         # the rows a stopped run left without a file: here for a JXL that is there
         # already, after the copy for one this run makes (PB-2b)
         left_rows = _left_rows(statuses, rows_by_key)
+        if mirror is None and resume is None:   # the mirror drops such rows itself
+            _clear_moved_rows(tentative_orphans, statuses, rows_by_key, converted, dest, catalog, log,
+                              getattr(args, "check_gb", CHECK_MAX_GB))
         if left_rows:
             planned_keys = (resume.all_keys if resume is not None
                             else {status.planned.rel.casefold() for status in statuses})

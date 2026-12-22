@@ -360,6 +360,7 @@ from the command line. A future job (e.g. a full mirror) is a new
   answer given for later (`--changed always` is what the menu sends for those; the names a person
   saw go by `--allow-undated @FILE`, because the copy step reads more than the dry run).
   `follow` / `_follow_source` = a new date, the same bytes: rows first, then the copy's date.
+  `_clear_moved_rows` = the row of a move that a hard stop cut.
 - `manifest_backup.py` — per-folder modes, read from `backup_manifest.csv`
   (gitignored; `backup_manifest.example.csv` is versioned) and
   `backup_modes.csv` (versioned, UTF-8; `--modes` reads another). The code
