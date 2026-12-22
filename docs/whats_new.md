@@ -3,9 +3,9 @@
 The short notes of each recent release, newest first; the README keeps the
 current one. Every release in detail: [version_history.md](version_history.md).
 
-## v0.14.1-rc1 (test version, not released yet)
+## v0.14.1-rc2 (test version, not released yet)
 
-2026-12-22. What the backup says is what it did. Compared with [v0.14.0](#v0140); needs jxl-photo 2.31.2 (unchanged). The catalog does not change: v0.14.0 and v0.14.1 open each other's backups.
+2026-12-23. What the backup says is what it did, and an edit that keeps its date no longer goes unseen. Compared with [v0.14.0](#v0140); needs jxl-photo 2.31.2 (unchanged). The catalog gets one more table, which v0.14.0 ignores: v0.14.0 and v0.14.1 open each other's backups.
 
 - **A photo that changed on the source is asked about.** The menu shows how many changed since they were backed up and asks whether to replace them, with counts by folder and kind (Enter = yes only when every name is on the screen; the old copies go to `versions\`; `list` shows the names; `always` and `never` are remembered). Before, they were counted under `replace`, were not copied, and the run ended with "done". [How](menu.md#when-photos-changed)
 - **A run without a person copies the new photos, leaves the changed ones, names them and exits 1.** Answer `always` or `never` once in the menu, and the nightly run is 0 again. On the command line: `--changed replace` or `--changed keep`.

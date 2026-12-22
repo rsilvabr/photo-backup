@@ -250,7 +250,7 @@ def test_t08_past_the_limit_the_newest_first(shoot, read, capsys):
     assert "NOT READ YET: 4 files; the newest: " in log(shoot)
     edit(src(shoot, names[0]), b"!" * os.path.getsize(src(shoot, names[0])))
     assert run(shoot, "--check-gb", "0.004") == 1 and read[2] == names[0]     # today's edit first
-    while len(read) < 6:
+    for _night in range(3):
         run(shoot, "--check-gb", "0.004")
     assert run(shoot, "--changed", "replace", "--check-gb", "0") == 0 and len(set(read)) == 6
 
@@ -283,10 +283,15 @@ def test_t09_a_new_date_and_other_bytes(shoot, monkeypatch, capsys):
     assert run(shoot, "--changed", "always") == 0 and at(shoot).read_bytes() == EDITED
 
 
-def test_t09_a_waiting_one_is_read_once(shoot, read):
+def test_t09_a_waiting_one_is_read_once(shoot, read, monkeypatch, capsys):
     assert run(shoot) == 0
     put(shoot, PHOTO, EDITED, 5)
-    assert [run(shoot) for _night in range(3)] == [1, 1, 1] and read == [PHOTO]
+    put(shoot, TWIN, TWIN_OLD.upper(), 5)
+    assert [run(shoot) for _night in range(3)] == [1, 1, 1] and sorted(read) == sorted([PHOTO, TWIN])
+    answering(monkeypatch, "n", "y")
+    capsys.readouterr()
+    assert run(shoot, yes=False) == 0 and len(read) == 2
+    assert "perhaps only their date is new" not in capsys.readouterr().out      # they were read
     put(shoot, PHOTO, EDITED.lower(), 5)            # and edited once more
     assert run(shoot, "--changed", "replace") == 0 and at(shoot).read_bytes() == EDITED.lower()
 
@@ -376,6 +381,14 @@ def test_t14_a_disk_without_change_times(shoot, monkeypatch, how, read, capsys):
     capsys.readouterr()
     assert run(shoot) == 0 and read == [TWIN] and date_of(at(shoot, TWIN)) == 5
     assert row_count(capsys.readouterr().out, "from a disk without change times") == "2"
+
+
+def test_t14_a_real_disk_has_them(shoot, monkeypatch):
+    """Also when the files are many and only one of them has a time of its own."""
+    assert run(shoot) == 0
+    monkeypatch.setattr(sb, "_CHANGE_TIME_NONE_MIN", 1)
+    edit(src(shoot), EDITED)
+    assert run(shoot) == 1
 
 
 def test_t14_a_folder_that_is_not_there():
@@ -603,6 +616,18 @@ def test_d6_one_event_touched_them_all(monkeypatch):
     assert said(4000, 5000, spread=864 * 10 ** 9) is None              # a day apart each
 
 
+def test_d6_on_the_screen(shoot, monkeypatch, capsys):
+    names = many(shoot, 5)
+    assert run(shoot) == 0
+    monkeypatch.setattr(sb, "_TOUCHED_MIN", 3)
+    for name in names:
+        touch(src(shoot, name))
+    capsys.readouterr()
+    assert run(shoot, "--check-gb", "0.002") == 0
+    out = " ".join(capsys.readouterr().out.split())
+    assert "Something touched most files on 20" in out and "0.002 GB per run (4 runs)" in out
+
+
 # ---- X: with the states of 3a -------------------------------------------------------------------------
 def test_x2_a_copy_with_another_date_that_is_not_read(shoot, read):
     assert run(shoot) == 0
@@ -776,6 +801,15 @@ def test_j3_a_new_date_with_conversion_off(bk):
     assert os.stat(bk.dest / rel_of(TIFF)).st_mtime_ns == stamp
     before = catalog_bytes(bk)
     assert run_tiff(bk, "jxl", "--no-convert") == 0 and catalog_bytes(bk) == before
+
+
+def test_j3_its_copy_is_gone(bk):
+    """A row without a file: nothing there to compare with, it is converted as a new one."""
+    write_tiff(bk, TIFF, 1)
+    assert run_tiff(bk, "jxl", "--no-convert") == 0
+    os.remove(bk.dest / rel_of(TIFF))
+    tiff_quiet(bk)
+    assert run_tiff(bk, "jxl") == 0 and (bk.dest / rel_of(TIFF + ".jxl")).exists()
 
 
 @pytest.mark.parametrize("known", [True, False])

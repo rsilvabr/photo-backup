@@ -4,7 +4,7 @@ Backs up the photos you kept, found through the exports you already make: each e
 
 Also keeps **Capture One itself**: the ICC profiles, film curves and styles your edits name, with your presets and workspaces, and a double-click restore for a new computer. [Details](docs/captureone.md).
 
-**Current version: v0.14.0** (2026-12-22) · [What's new](#whats-new-in-v0140) · [All releases](docs/version_history.md) · Test version: [v0.14.1-rc1](docs/whats_new.md#v0141-rc1-test-version-not-released-yet)
+**Current version: v0.14.0** (2026-12-22) · [What's new](#whats-new-in-v0140) · [All releases](docs/version_history.md) · Test version: [v0.14.1-rc2](docs/whats_new.md#v0141-rc2-test-version-not-released-yet)
 
 **Windows program, no Python needed:** [photo-backup-exe](https://github.com/rsilvabr/photo-backup-exe/releases/latest) — unzip and double-click.
 
