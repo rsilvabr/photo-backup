@@ -121,9 +121,9 @@ from the command line. A future job (e.g. a full mirror) is a new
   `docs/jxlphoto_contract.md` (仕様書, JP-1 to JP-26):**
   the two command lines live once, in `_jxlphoto_encode_args` and
   `_jxlphoto_decode_args`; `_jxlphoto_problem` refuses a jxl-photo older than
-  `JXLPHOTO_MIN_VERSION` (2.31.2-dev5 since v0.14.0-rc13, JP-26; 2.31.2-dev2 in rc11/rc12, JP-25 -- **the
-  release v0.14.0 must say `2.31.2`**: the release step changes it, after
-  the contract test passes on jxl-photo's tag v2.31.2; 2.31.0 from rc8 to
+  `JXLPHOTO_MIN_VERSION` (2.31.2 since the release v0.14.0, after the contract test gave 26 of
+  26 on jxl-photo's tag v2.31.2; 2.31.2-dev5 in rc13/rc14, JP-26; 2.31.2-dev2 in rc11/rc12, JP-25;
+  `test_item4_the_release_step_cannot_forget_the_minimum` holds it there; 2.31.0 from rc8 to
   rc10: the release, its test versions refused; 2.31.0-rc3 refuses a `%` temp folder, JP-22; 2.31.0-rc1
   was the first that checks every page it encodes, JP-20; the restore passes its own `JXLPHOTO_RESTORE_MIN_VERSION`,
   2.30.0, so a backup comes back with the jxl-photo it keeps) or one that
@@ -331,12 +331,10 @@ from the command line. A future job (e.g. a full mirror) is a new
   run" row); `_finish_kept_as_tiff` takes a JP-26 row too (`LEFT OUT BY JXL-PHOTO UNFINISHED`).
   The fake: `FAKE_JXLPHOTO_LEFT_OUT`, `_LEFT_OUT_SILENT`, `_LEFT_OUT_AS`, `--summary-json`.
   (item 6) `_originals_with_jxl` (`_tiffs_with_jxl` until rc14): every TIFF of the photo when any chosen JXL is marked. (item 4)
-  `JXLPHOTO_MIN_VERSION` 2.31.2-dev5; `_adopt_rows` also adopts the copy of a given-up
+  `JXLPHOTO_MIN_VERSION` 2.31.2-dev5 (rc13); `_adopt_rows` also adopts the copy of a given-up
   TIFF/JPEG (a kill after a JP-25/26 copy took its name, before its files row: the
   not_converted row is committed first; found by the coder's attack on item 5, rc11's B3
-  already had it). The release step (2.31.2, `0.14.0`) is NOT in the code
-  yet: `tests/test_pbf.py::test_item4_the_release_step_cannot_forget_the_minimum` makes a
-  version without `-rc` need 2.31.2. Tests: `tests/test_pbf.py`, the contract's
+  already had it). Tests: `tests/test_pbf.py`, the contract's
   `test_jp26_a_file_left_out_on_purpose_says_so`.
 - `manifest_backup.py` — per-folder modes, read from `backup_manifest.csv`
   (gitignored; `backup_manifest.example.csv` is versioned) and

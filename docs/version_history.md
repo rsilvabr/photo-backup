@@ -9,7 +9,8 @@ the tool works today; the releases are also published as
 
 | Version | Date | Highlights |
 |---------|------|------------|
-| **[v0.13.2](#v0132)** | 2026-11-12 | Third bug sweep: a destination or a restore target reached through a junction or a `subst` letter can no longer land in the source or the backup; `--revert-last` trusts a journal line only where Capture One keeps that part; an empty `--to` no longer restores into the current folder; nothing in `versions\` or `orphans\` is ever replaced; a quicker `--verify quick`; the Capture One cache junctions get their own line; `mobile_backup.py` 0.1.4 |
+| **[v0.14.0](#v0140)** | 2026-12-22 | The mirror; TIFF and JPEG kept as JPEG XL in the backup through jxl-photo 2.31.2, each proven against its source; pause and resume; the backup follows the manifest; the export selection reads what jxl-photo says |
+| [v0.13.2](#v0132) | 2026-11-12 | Third bug sweep: a destination or a restore target reached through a junction or a `subst` letter can no longer land in the source or the backup; `--revert-last` trusts a journal line only where Capture One keeps that part; an empty `--to` no longer restores into the current folder; nothing in `versions\` or `orphans\` is ever replaced; a quicker `--verify quick`; the Capture One cache junctions get their own line; `mobile_backup.py` 0.1.4 |
 | [v0.13.1](#v0131) | 2026-11-11 | Second bug sweep: a `--verify full` that survives unreadable files and Ctrl+C and reads both disks at once; small files copied and verified faster; a damaged catalog and odd file dates no longer end a run with a traceback; shorter CSVs |
 | [v0.13.0](#v0130) | 2026-11-11 | A session leaves out only the subfolders its mode names (`LeaveOut`, `_OUTTAKES*` in the shipped modes); any other one is judged alone, so a `+` mode copies it |
 | [v0.12.1](#v0121) | 2026-11-11 | Bug sweep: nothing left out without a count, a bigger mode never copies less, a source that cannot be read is not a source that is gone, the rolling verify keeps turning; `Originals=raw` keeps a photo whose only original is a TIFF, PNG, HEIC or PSD; `[7] Manifest` does what `[1]` does |
@@ -28,6 +29,64 @@ the tool works today; the releases are also published as
 | v0.1.0 | 2026-10-06 | First implementation, not released |
 
 `mobile_backup.py` has its own version: [see the end of this page](#mobile_backuppy).
+
+---
+
+## v0.14.0
+
+**Released 2026-12-22.** The stable release after v0.13.2: fourteen test
+versions (rc1 to rc14, 2026-11-19 to 2026-12-22; their notes, in short, in
+[whats_new.md](whats_new.md)). Needs jxl-photo 2.31.2 for a backup that keeps
+TIFF or JPEG as JXL (`JXLPHOTO_MIN_VERSION`; the contract test gives 26 of 26
+on its tag); the restore runs any jxl-photo from 2.30.0 on that is not older
+than the one that made a TIFF's JXL. A backup made with v0.13.2 is used as it is.
+
+**New**
+
+- **The mirror**, `mirror_backup.py` ([mirror.md](mirror.md)): the backup
+  follows a manifest (or `--source`); what changed is replaced, what is gone
+  leaves through a trash kept `MIRROR_KEEP_DAYS` (30) days; it removes only
+  what it wrote itself, with proof, and a person types the number of files for
+  anything unusual. `[8] Mirror` in the menu.
+- **TIFF and JPEG kept as JPEG XL** ([tiff_to_jxl.md](tiff_to_jxl.md)): the
+  manifest's `Tiff` and `Jpeg` columns (or `--tiff jxl`, `--jpeg jxl`) keep
+  them as JXL through jxl-photo ([the contract](jxlphoto_contract.md), JP-1 to
+  JP-26). A JXL counts only with proof: a JPEG rebuilt byte for byte, every
+  page of a TIFF checked by jxl-photo, the source's SHA-256 in each JXL. A TIFF
+  whose JXL would leave part of it out (Photoshop layers, pages, a big private
+  tag) stays a TIFF (JP-25); a file jxl-photo leaves out on purpose (an original
+  it copied beside a JXL) is copied as it is (JP-26). A JXL that is missing or
+  damaged in the backup is made again by the next run. The restore gives every
+  file back under its own name (`--convert-back`), one that is in the backup
+  twice in the right version. Serve mode (one jxl-photo process for many files),
+  `--no-convert`, `--reconvert-older`, `--retry-conversions`, `--work-dir`.
+- **Pause and resume** (`--resume`): the plan of a long run is saved; Ctrl+C
+  stops in seconds, and the same command with `--resume` goes on without
+  reading the sources again. After a hard stop the next run puts the backup and
+  its catalog in order.
+- **The backup follows the manifest**: a line set back to `copy` takes the
+  JXL away once its plain copy is in place (or puts the kept original back);
+  `VERSIONS_KEEP_DAYS`, `ORIGINALS_KEEP_DAYS` and the other keep-days decide
+  how long what is set aside stays; `[9] Backup space` and a chooser when space
+  is short.
+- **The export selection reads what jxl-photo says** (`jxl>tif>jpg`): a
+  `_jxlphoto-error.jxl` never takes the photo's place, and a JXL that leaves
+  part of its source out brings every TIFF of the photo along, or its JPEG and
+  PNG when it has no TIFF.
+- **The Capture One restore** refuses to run inside a Windows package (a
+  program of the Microsoft Store, its Python included), whose
+  `%LOCALAPPDATA%` Capture One never sees, and names what such a program left
+  in its private store ([captureone.md](captureone.md)).
+- **Easier to follow**: the summary in tables, a time on every log line, both
+  paces with their ETA, `TIMING` lines; Python 3.12 or newer.
+
+**A backup made with a test version.** rc9 and rc10 kept a layered TIFF as a
+flattened JXL: one run with `--reconvert-older` makes it a TIFF again.
+
+**Verification.** 2,070 tests (45 skipped, most of them for want of a real
+jxl-photo); the contract test 26 of 26 on jxl-photo's tag v2.31.2; runs stopped at
+every step, and real ones killed in the middle of a migration, mended by the next
+run; backups made with v0.13.2 and rc14 opened and used.
 
 ---
 

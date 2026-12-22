@@ -4,7 +4,7 @@ Backs up the photos you kept, found through the exports you already make: each e
 
 Also keeps **Capture One itself**: the ICC profiles, film curves and styles your edits name, with your presets and workspaces, and a double-click restore for a new computer. [Details](docs/captureone.md).
 
-**Current version: v0.13.2** (2026-11-12) · [What's new](#whats-new-in-v0132) · [All releases](docs/version_history.md) · Test version: [v0.14.0-rc14](https://github.com/rsilvabr/photo-backup/releases/tag/v0.14.0-rc14), the mirror, TIFF and JPEG kept as JXL, pause and resume ([what's new](docs/whats_new.md#v0140-rc14-test-version-not-released-yet))
+**Current version: v0.14.0** (2026-12-22) · [What's new](#whats-new-in-v0140) · [All releases](docs/version_history.md)
 
 **Windows program, no Python needed:** [photo-backup-exe](https://github.com/rsilvabr/photo-backup-exe/releases/latest) — unzip and double-click.
 
@@ -104,7 +104,7 @@ Four things, each one optional, make the backup smaller without losing a photo:
 | 3 | **TIFF kept as JXL** (`Tiff` column): a developed TIFF or a film scan stays TIFF on your disk, JXL in the backup | NX Studio 45 MP: 218 MB → 34 MB; scans, lossless: 59–71%, the same pixels |
 | 4 | **JPEG kept as JXL** (`Jpeg` column): every JPEG, exports too, by a lossless transcode | 146 real JPEGs: 81% of their size, every one back byte for byte |
 
-**Turning it on.** 1 and 2 need nothing: they follow what jxl-photo left in your export folders. For 3 and 4: jxl-photo 2.31.2 or newer (the test version v0.14.0-rc12: 2.31.2-dev2) and libjxl's `djxl` on PATH; tell the menu where jxl-photo is (`[4] Settings`, also where the conversions run, say another disk); put `jxl` in the manifest's `Tiff` or `Jpeg` column. On a slow computer, the conversion can be turned off for a while: new files go as they are, and are converted later.
+**Turning it on.** 1 and 2 need nothing: they follow what jxl-photo left in your export folders. For 3 and 4: jxl-photo 2.31.2 or newer and libjxl's `djxl` on PATH; tell the menu where jxl-photo is (`[4] Settings`, also where the conversions run, say another disk); put `jxl` in the manifest's `Tiff` or `Jpeg` column. On a slow computer, the conversion can be turned off for a while: new files go as they are, and are converted later.
 
 **Nothing is lost on the way.** Each JXL counts only after it is proven (every TIFF page decoded and compared with the TIFF's, the JPEG rebuilt byte for byte); anything else is copied as it is, and so is a TIFF whose JXL would leave part of it out (Photoshop layers, say). The restore gives back all the original formats, only the lossless ones, or none. In detail: [TIFF and JPEG as JXL](docs/tiff_to_jxl.md), [jxl-photo and photo-backup](docs/related_projects.md#jxl-photo), and what jxl-photo must keep doing for all this: [the contract](docs/jxlphoto_contract.md).
 
@@ -265,19 +265,19 @@ One line each; the detail is behind each link.
 
 ---
 
-## What's new in v0.13.2
+## What's new in v0.14.0
 
-2026-11-12. Fixes from a third bug sweep: most of them close edge cases where an unusual input could get around a written safety rule. Nothing to do when upgrading.
+2026-12-22. The stable release after v0.13.2: the mirror, TIFF and JPEG kept as JPEG XL in the backup, and a long backup that can pause. Needs jxl-photo 2.31.2 for TIFF and JPEG kept as JXL. Everything of v0.13.2 holds; a backup made with it is used as it is.
 
-- A Capture One cache folder that is a junction to another disk now has its own words on the cache line of the summary, so "links/junctions not followed" names only what is really not in the backup.
-- `--verify quick` takes the planned originals from the plan's own listing instead of asking the disk once more per file (`VERIFY_QUICK_USES_PLAN`).
-- A destination reached through a junction or a `subst` letter can no longer land inside a source, nor a restore target inside the backup.
-- `restore_backup.py --to ""` and `--only ""` are refused (they restored into the current folder / selected everything); a `--space-margin-gb` of `nan`, `inf` or below 0 is refused; a file named `NUL` is an error of the plan instead of a traceback.
-- Nothing in the versions or orphans folder is ever replaced (a taken name gets ` (2)`), the backup ID file is never rewritten, and a catalog row that leads outside the backup stops every run as a damaged catalog does.
-- `captureone_backup.py --revert-last` trusts a journal line only where Capture One keeps that part, and refuses an empty `old_` folder instead of undoing the force before it.
-- `mobile_backup.py` 0.1.4: one run at a time; a run that would empty the mirror changes nothing without `--allow-mass-delete`; junctions are not followed.
+- **The mirror** (`mirror_backup.py`): the backup follows a manifest; what is gone leaves it through a 30-day trash, and only what it wrote itself, with proof. [mirror.md](docs/mirror.md)
+- **TIFF and JPEG as JPEG XL in the backup** (`Tiff`, `Jpeg` columns): a JPEG comes back byte for byte, every TIFF page is checked, a layered TIFF stays a TIFF. [tiff_to_jxl.md](docs/tiff_to_jxl.md)
+- **Pause and resume**: Ctrl+C stops in seconds, `--resume` goes on without reading the sources again; after a power cut the next run puts the backup in order.
+- **The backup follows the manifest**: a line set back to `copy` gets its plain copies back; what is set aside is kept as long as you say, and when space is short you choose what to delete.
+- **The export selection reads what jxl-photo says**: a JXL that is not the whole photo never takes the place of its TIFF, JPEG or PNG.
+- **The Capture One restore checks where it writes**: it refuses to run where Windows would hide its files from Capture One. [captureone.md](docs/captureone.md)
+- A backup made with v0.14.0-rc9 or rc10: one run with `--reconvert-older` makes its layered TIFFs TIFF again.
 
-[Technical notes](docs/version_history.md#v0132) · [earlier releases, in short](docs/whats_new.md) · [every release](docs/version_history.md#release-history)
+[Technical notes](docs/version_history.md#v0140) · [earlier releases, in short](docs/whats_new.md) · [every release](docs/version_history.md#release-history)
 
 ---
 

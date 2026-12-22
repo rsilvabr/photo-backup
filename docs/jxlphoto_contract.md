@@ -18,19 +18,18 @@ Each item has a number, **JP-1** to **JP-26**, used in three places:
 
 ## The minimum version
 
-A backup refuses a jxl-photo older than **`JXLPHOTO_MIN_VERSION` = 2.31.2-dev5**
+A backup refuses a jxl-photo older than **`JXLPHOTO_MIN_VERSION` = 2.31.2**
 (top of `selective_backup.py`): a backup with a `Tiff` or `Jpeg` profile stops
-before reading anything (exit 2). Since photo-backup v0.14.0-rc13 it is the
-first jxl-photo that passes the 26 items: it says when a file it was given is
+before reading anything (exit 2). Since photo-backup v0.14.0 it is the
+release 2.31.2 (26 of 26, measured on its tag); in v0.14.0-rc13 and rc14 the
+minimum was 2.31.2-dev5, the first jxl-photo that passes the 26 items: it says when a file it was given is
 one it leaves out on purpose ([JP-26](#jp-26--a-file-left-out-on-purpose-says-so));
 2.31.2-dev2, the minimum of rc11 and rc12, was the first that says what a JXL
 leaves out of its TIFF ([JP-25](#jp-25--a-jxl-says-what-it-leaves-out)): without
 that mark a layered TIFF would be kept as a flattened JXL only, and nothing at
-run time could tell. **The release v0.14.0 says `2.31.2`** (the release; its
-development versions refused, as below): the step that releases photo-backup
-changes it, after the contract test passes on jxl-photo's tag `v2.31.2` (a
+run time could tell. The development versions of 2.31.2 are refused, as below (a
 test of photo-backup, `test_item4_the_release_step_cannot_forget_the_minimum`,
-fails while a version without `-rc` asks for less). `dev` versions are in
+fails while a version without `-rc` asks for less than 2.31.2). `dev` versions are in
 order by their number since rc11; before, every `devN` counted as the oldest
 of its `X.Y.Z`.
 
@@ -74,6 +73,7 @@ jxl-photo's git tags (`set PHOTOBACKUP_JXLPHOTO=...`, below):
 | v2.31.2-dev3, dev4 | dev4: 24 of 26 (2026-12-19, the tag, commit `de59925`; dev3 not measured: the same code for JP-26) | a file it leaves out on purpose exits 0 with nothing written and only an INFO line: JP-26 fails, JP-1 refuses it |
 | **v2.31.2-dev5** | **26 of 26** (2026-12-19, the tag, commit `b244a77`) | says a file it leaves out on purpose (`not_perfect`: `safety_gate`, `left out of the run`; `--summary-json` for a single call): the minimum of v0.14.0-rc13 |
 | v2.31.2-dev6 | 26 of 26 (2026-12-19, the tag, commit `60460c8`) | `--move-originals` (a run that moves the originals instead of copying them; photo-backup never gives it) |
+| **v2.31.2** | **26 of 26** (2026-12-22, measured on the tag) | the release: the minimum of photo-backup v0.14.0 |
 | `jxl-photo.exe` 2.29.0_beta1 | 16 of 17 | the exe had its backends by name before the script did; JP-1 refused it (one minimum for both) |
 
 (JP-15 to JP-17 were added with photo-backup v0.14.0-rc3 and measured the same
@@ -713,7 +713,7 @@ changing the encoder.
   depths can carry class marks per page (`jxlphoto-origin:tiff8` / `tiff16`) that
   disagree with the one distance applied to the whole TIFF. photo-backup counts
   such a group as "lossy" (finding A-084 of jxl-photo's audit; not fixed there).
-- **Development versions (JP-1).** When `JXLPHOTO_MIN_VERSION` rises to 2.31.2
+- **Development versions (JP-1).** Since `JXLPHOTO_MIN_VERSION` is 2.31.2
   (the release v0.14.0), the `2.31.2-devN` versions are refused, by design: a
   test version counts as older than its release.
 

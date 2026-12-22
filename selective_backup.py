@@ -52,7 +52,7 @@ from concurrent.futures import (FIRST_COMPLETED, ThreadPoolExecutor, TimeoutErro
 from dataclasses import dataclass, field, replace as _replace_fields
 from datetime import datetime, timedelta, timezone
 
-__version__ = "0.14.0-rc14"
+__version__ = "0.14.0"
 
 # ---- Export folders -------------------------------------------------------
 EXPORT_NAME_CONTAINS = "export"     # a folder whose name contains this (any case) is an export folder
@@ -165,10 +165,9 @@ SUMMARY_INSIDE_NAMES = 5            # subfolder names shown under "inside sessio
 # ---- TIFF and JPEG as JXL in the backup (jxl-photo) ---------------------------------------
 JXLPHOTO = ""                       # jxl-photo's jxl_photo.py (or jxl-photo.exe): converts a TIFF or a JPEG to
                                     # JXL in the backup and back on restore; "" = no conversion (--jxlphoto)
-JXLPHOTO_MIN_VERSION = "2.31.2-dev5"  # the oldest jxl-photo a backup runs (docs/jxlphoto_contract.md):
-                                    # the first that passes the 26 items (JP-26: it says a file it
-                                    # leaves out on purpose); the release v0.14.0 says 2.31.2 (its
-                                    # test versions refused); older = exit 2
+JXLPHOTO_MIN_VERSION = "2.31.2"     # the oldest jxl-photo a backup runs (docs/jxlphoto_contract.md):
+                                    # the release that passes the 26 items (JP-26 since 2.31.2-dev5,
+                                    # JP-25 since dev2); its test versions refused; older = exit 2
 JXLPHOTO_RESTORE_MIN_VERSION = "2.30.0"  # the oldest the restore runs to make a file back (the
                                     # decode and the JPEG rebuild did not change since): the
                                     # jxl-photo kept in an older backup still restores it
