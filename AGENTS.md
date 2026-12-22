@@ -381,6 +381,15 @@ from the command line. A future job (e.g. a full mirror) is a new
   of two versions (`twins` in `_quiet_edits`): the JXL retires no copy until the source was read;
   `captureone_backup._row_read_again`. A conversion that fails while the work disk
   is short of room (`_short_of_room`) never counts towards `CONVERT_GIVE_UP_AFTER`.
+  **The release step of v0.14.1** (`_AI_tools/photo-backup/261223_v0141_release_step_report.md`): words, and
+  the count of `captureone_backup.py` (`copied`: `failed` also holds copies that could not be read again).
+  Known and left for v0.14.2: a SHA-256 that `_copy_as_is` clears unread (a row of another size, its source
+  held); the "row" files of `_choose_reading` take no turns; the row's `source_path` stays the old one when the
+  library moves to another letter (`SOURCE_MISSING`, `docs/verifying.md`); the row of a plain copy that left for a
+  JXL of another version in a run killed before its delete (`_clear_left_rows` wants the same bytes;
+  `docs/tiff_to_jxl.md`). **CPU time is measured without `PYTHONDONTWRITEBYTECODE`**: with it,
+  `_mirror_stores` compiles `selective_backup.py` a second time in every run, and the size of the script
+  looks like a slower run.
 - `manifest_backup.py` — per-folder modes, read from `backup_manifest.csv`
   (gitignored; `backup_manifest.example.csv` is versioned) and
   `backup_modes.csv` (versioned, UTF-8; `--modes` reads another). The code

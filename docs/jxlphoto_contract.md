@@ -73,7 +73,7 @@ jxl-photo's git tags (`set PHOTOBACKUP_JXLPHOTO=...`, below):
 | v2.31.2-dev3, dev4 | dev4: 24 of 26 (2026-12-19, the tag, commit `de59925`; dev3 not measured: the same code for JP-26) | a file it leaves out on purpose exits 0 with nothing written and only an INFO line: JP-26 fails, JP-1 refuses it |
 | **v2.31.2-dev5** | **26 of 26** (2026-12-19, the tag, commit `b244a77`) | says a file it leaves out on purpose (`not_perfect`: `safety_gate`, `left out of the run`; `--summary-json` for a single call): the minimum of v0.14.0-rc13 |
 | v2.31.2-dev6 | 26 of 26 (2026-12-19, the tag, commit `60460c8`) | `--move-originals` (a run that moves the originals instead of copying them; photo-backup never gives it) |
-| **v2.31.2** | **26 of 26** (2026-12-22, measured on the tag) | the release: the minimum of photo-backup v0.14.0 |
+| **v2.31.2** | **26 of 26** (2026-12-22, measured on the tag) | the release: the minimum since photo-backup v0.14.0 (v0.14.1: 26 of 26 again, 2026-12-23) |
 | `jxl-photo.exe` 2.29.0_beta1 | 16 of 17 | the exe had its backends by name before the script did; JP-1 refused it (one minimum for both) |
 
 (JP-15 to JP-17 were added with photo-backup v0.14.0-rc3 and measured the same

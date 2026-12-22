@@ -9,7 +9,8 @@ the tool works today; the releases are also published as
 
 | Version | Date | Highlights |
 |---------|------|------------|
-| **[v0.14.0](#v0140)** | 2026-12-22 | The mirror; TIFF and JPEG kept as JPEG XL in the backup through jxl-photo 2.31.2, each proven against its source; pause and resume; the backup follows the manifest; the export selection reads what jxl-photo says |
+| **[v0.14.1](#v0141)** | 2026-12-23 | A photo that changed on the source is asked about, an edit that keeps size and date is seen (`exiftool -P`); damaged copies are copied again; the restore names files without a record; more kinds of originals; `mobile_backup.py` 0.1.5 |
+| [v0.14.0](#v0140) | 2026-12-22 | The mirror; TIFF and JPEG kept as JPEG XL in the backup through jxl-photo 2.31.2, each proven against its source; pause and resume; the backup follows the manifest; the export selection reads what jxl-photo says |
 | [v0.13.2](#v0132) | 2026-11-12 | Third bug sweep: a destination or a restore target reached through a junction or a `subst` letter can no longer land in the source or the backup; `--revert-last` trusts a journal line only where Capture One keeps that part; an empty `--to` no longer restores into the current folder; nothing in `versions\` or `orphans\` is ever replaced; a quicker `--verify quick`; the Capture One cache junctions get their own line; `mobile_backup.py` 0.1.4 |
 | [v0.13.1](#v0131) | 2026-11-11 | Second bug sweep: a `--verify full` that survives unreadable files and Ctrl+C and reads both disks at once; small files copied and verified faster; a damaged catalog and odd file dates no longer end a run with a traceback; shorter CSVs |
 | [v0.13.0](#v0130) | 2026-11-11 | A session leaves out only the subfolders its mode names (`LeaveOut`, `_OUTTAKES*` in the shipped modes); any other one is judged alone, so a `+` mode copies it |
@@ -29,6 +30,59 @@ the tool works today; the releases are also published as
 | v0.1.0 | 2026-10-06 | First implementation, not released |
 
 `mobile_backup.py` has its own version: [see the end of this page](#mobile_backuppy).
+
+---
+
+## v0.14.1
+
+**Released 2026-12-23.** What the backup says is what it did, and an edit that
+keeps its date no longer goes unseen. The release after v0.14.0, by way of three
+test versions (rc1 to rc3). Needs jxl-photo 2.31.2 for a backup that keeps TIFF or
+JPEG as JXL (unchanged). The catalog gets one more table, which v0.14.0 ignores:
+v0.14.0 and v0.14.1 open each other's backups.
+
+- **A photo that changed on the source is asked about.** The menu shows how many changed since they were backed up and asks whether to replace them, with counts by folder and kind (Enter = yes only when every name is on the screen; the old copies go to `versions\`; `list` shows the names; `always` and `never` are remembered). Before, they were counted under `replace`, were not copied, and the run ended with "done". [How](menu.md#when-photos-changed)
+- **A run without a person copies the new photos, leaves the changed ones, names them and exits 1.** Answer `always` or `never` once in the menu, and the nightly run is 0 again. On the command line: `--changed replace` or `--changed keep`.
+- **A photo that is now EMPTY, or less than half of what the backup holds, is never replaced by a stored answer**: the backup may have the good one. The menu shows both sizes and asks; a run without a person leaves it, named, exit 1 (`--allow-smaller` lets it through).
+- **An edit that keeps size and date is seen** (`exiftool -P`), on NTFS disks: the backup notes the time Windows keeps of the last change of any kind, and reads what was touched since (at most 50 GB a run, the newest first). Other bytes under the same date can be damage too: the menu asks about these by themselves, and no stored answer replaces them (one exception is named there). [How, and what is still not seen](verifying.md#an-edit-that-keeps-size-and-date)
+- **A new date alone is no change**: a photo with a new date and the same size is read, and its copy too; with the same bytes the backup takes the date and copies nothing (a time zone, a restored library).
+- **Far too many changed photos are no normal day** (more than 500, and more than 20 % or more than 5,000: a cloned disk, a clock, a program that damaged or encrypted them): you type their number, and a run without a person leaves them, exit 1, whatever was answered before. This also holds for `--update-changed --yes`, which replaced them all until now; a script that wants it adds `--allow-mass-change`.
+- **A copy that is damaged in the backup is copied again by itself**, the damaged file kept in `versions\`. A copy whose date alone was changed (a cloned backup disk) is read once and gets its date back (at most 50 GB a run: `--check-gb`). [How](reruns_and_moves.md#re-runs-changed-files-and-the-versions-folder)
+- **The restore names every file of the backup that has no record** (`UNRECORDED`, exit 1), such as those of a run stopped by a power cut. [How](restoring.md#files-without-a-record)
+- **The last step of a copy**: the old copy, the new name and the record go together. Ctrl+C leaves no file without its record and no `.pbtmp` file; a file another program holds is met while the old copy is still there; a file that appears at an empty place stays.
+- **A JXL pushes its TIFF out of the backup only when it stands for the whole photo** (`jxl>tif>jpg`): a small copy whose master is gone, an empty or cut JXL, or one whose marks cannot be read brings the TIFF along. [How](how_it_selects.md#export-formats)
+- **More kinds of originals**: `.rwl .rwz .fff .mos .gpr .arq .mef .cap .eip` are RAW, `.psb .webp .avif .bmp` are photos, and the only original of an exported photo is copied whatever its kind. What is left out is named by kind.
+- **Smaller things**: `--move-orphans` asks for the number when more than 20 % of the backup would leave its folders, and moves nothing without a person; the next run clears up after a move that a power cut stopped; the restore says how many files are in `orphans\`; a file that never converts no longer ends every run with 1 (one that failed because the work disk was short of room is tried again every time, and named); a junction inside the Capture One backup stops it; a `TMP` that is too long is named instead of hanging the menu; jxl-photo's own words when it does not start.
+- `mobile_backup.py` 0.1.5: a new copy never takes the name of a file that appeared there; its own files are known by size and date; ExifTool works with any temp folder.
+- **`--verify full` records a file without a record only when it has proven it** to be the source's.
+- **What a run reads, it says**: how many files of the source, and how many of them with
+  their copies in the backup; what waits for the next runs is counted (*not read yet*).
+- **A photo kept twice**, as JXL and as it is, in two versions (a source on a disk without
+  change times): one line on the screen, with the way out, a new date.
+- **The Capture One backup counts right** when an old copy cannot be read (it said
+  `copied -1`).
+
+**The first run after the update**
+
+- **It can show a big number of changed photos**: all that waited in silence until now. Do a dry-run first.
+- It reads some of your photos: those that changed less than 26 hours before they were backed up (the backup cannot know otherwise). The rest is noted without reading, and the screen counts both. A library that was edited elsewhere and carried in by a Windows copy *after* its backup: run one `--verify full`.
+- **Edits you made with `exiftool -P` before the update are not found by themselves** once v0.14.0 has run after them: it did not see them, and it took the SHA-256 of these photos out of its catalog, so there is nothing left to compare them with (the screen counts them: *recorded without a SHA-256*). One `--verify full` names them (`DEST_DIFFERS`); give those photos a new date and back up again. [How](verifying.md#an-edit-that-keeps-size-and-date)
+- The backup may grow: more TIFFs and more originals come along (the dry-run says how many).
+- A nightly task whose preset never answered the question: its result is `0x1` as soon as one changed photo waits. The same files are copied as before.
+- What lies beside one of the new RAW kinds (`.rwl .rwz .fff .mos .gpr .arq .mef .cap .eip`) under the same name is now the copy of a RAW: with `Originals=raw` the JPEG, but also the TIFF, PSD, PNG, HEIC and JXL stay out; in a mirror's `selection` line they go to the trash. Look at it if you keep `.fff` scans with their TIFFs: the dry-run names them.
+- `VERSIONS_KEEP_DAYS = 0`: a nightly run no longer stops with result 2 when an old copy would have to be deleted. It copies the new photos and leaves those, named, result 1.
+- A plan saved by v0.14.0 for `--resume` is refused: run the backup in full.
+
+**Not mended yet** (each older than v0.14.1): the library under another drive letter
+([verifying.md](verifying.md#known-limitation-the-library-under-another-letter)); a run
+killed in the instant a JXL takes the place of a copy of another version
+([tiff_to_jxl.md](tiff_to_jxl.md#known-limitation-a-restore-right-after-a-stop-inside-one-tiff)).
+
+**Verification.** 3,296 tests (57 skipped, most of them for want of a real
+jxl-photo); the contract test on jxl-photo's tag v2.31.2, 36 of 36; every order of small
+events on one photo, about 7,600 of them, with a restore after each run; hundreds of random
+sequences; runs stopped at every step; real `exiftool -P` edits; backups that v0.14.0 and
+v0.14.1 used in turns.
 
 ---
 
