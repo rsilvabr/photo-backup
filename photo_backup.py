@@ -574,8 +574,9 @@ def _changed_step(choice, report):
             say(line, "yellow")
         others = count - report["guarded"]
         if others:
-            say(f"{_backend()._num(others)} changed {report['noun'] if others == count else 'photos'} "
-                f"{'is' if others == 1 else 'are'} replaced (remembered: always).")
+            what = "photo" if others == 1 else report["noun"] if others == count else "photos"
+            say(f"{_backend()._num(others)} changed {what} {'is' if others == 1 else 'are'} replaced "
+                f"(remembered: always).")
         if not report["guarded"]:
             return replace, not keeps_none, None
         say()
@@ -601,6 +602,13 @@ def _changed_step(choice, report):
 
 
 def _say_remembered(choice):
+    if choice == "always" and _keep_days_value("versions_keep_days", "backup",
+                                               "VERSIONS_KEEP_DAYS") == "0":
+        say("  Remembered: from now on changed photos are replaced without this question. Their old "
+            "copies are deleted (VERSIONS_KEEP_DAYS = 0), so you still type their number, and an "
+            "unattended run copies the new photos and leaves the changed ones for you. Change it in the "
+            "settings of a backup ('Changed photos').")
+        return
     say("  Remembered: from now on changed photos are replaced without a question, also in unattended "
         "runs. Change it in the settings of a backup ('Changed photos')." if choice == "always" else
         "  Remembered: from now on changed photos keep their old version without a question, also in "

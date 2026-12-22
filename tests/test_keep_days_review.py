@@ -63,14 +63,14 @@ def test_mf2_the_mirror_asks_the_disk_again_after_its_expired_trash(plain, monke
 # ---- SF1: 0 days never deletes what is already kept without a person ---------------------------------
 def test_sf1_zero_days_with_yes_keeps_the_run_folders_already_there(plain, capsys):
     """VERSIONS_KEEP_DAYS = 0, --yes, nothing set aside in this run: the run
-    folders already in versions\\ need the typed number: exit 2, nothing
-    changed."""
+    folders already in versions\\ need the typed number: they stay, exit 1 (v0.14.1; it
+    was exit 2, and new photos were not copied either)."""
     run = make_run(plain.dest, "versions", 1, {"2025/day/a.NEF": 40})
-    before = snapshot(plain.dest)
+    before = snapshot(run)
     capsys.readouterr()
-    assert backup(plain, "--yes", "--versions-keep-days", "0") == 2
-    assert snapshot(plain.dest) == before and run.exists()
-    assert "needs a person who types the number" in capsys.readouterr().err
+    assert backup(plain, "--yes", "--versions-keep-days", "0") == 1
+    assert run.exists() and snapshot(run) == before
+    assert "needs a person who types the number" in capsys.readouterr().out
 
 
 def test_sf1_zero_days_typed_deletes_them(plain, monkeypatch, photobackup_log_dir):

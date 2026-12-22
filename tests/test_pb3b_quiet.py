@@ -199,7 +199,7 @@ def test_t06_the_backup_has_the_new_bytes_already(shoot, read, capsys):
     edit(at(shoot), EDITED)
     assert restore(shoot)[0] == 1
     before = os.stat(at(shoot))
-    assert run(shoot) == 0
+    assert run(shoot) == 0 and "COPY " not in log(shoot) and "ROW MENDED" in log(shoot)
     assert os.stat(at(shoot)).st_mtime_ns == before.st_mtime_ns and set_aside(shoot) == {}
     assert restore(shoot)[0] == 0 and restored(shoot) == EDITED
     read.clear()
@@ -227,7 +227,7 @@ def test_t07_the_backups_file_cannot_be_read(shoot, monkeypatch):
         return real(path, *args)
     monkeypatch.setattr(sb, "_sha256_file", denied)
     assert run(shoot, "--changed", "replace") == 1
-    assert at(shoot).read_bytes() == OLD and "NOT ASKED" in log(shoot)
+    assert at(shoot).read_bytes() == OLD and "NOT LOOKED AT" in log(shoot)
 
 
 # ---- T8 to T11: the limit, a new date -----------------------------------------------------------------
@@ -319,6 +319,22 @@ def test_t09_the_date_of_the_copy_cannot_be_set(shoot, monkeypatch, capsys):
     assert run(shoot) == 0 and date_of(at(shoot)) == 5
 
 
+def test_t09_the_copy_changed_since_it_was_looked_at(shoot, monkeypatch):
+    """Somebody writes into the backup meanwhile: that file does not get the source's date."""
+    assert run(shoot) == 0
+    put(shoot, PHOTO, OLD, 5)
+    real = sb._adopt_rows
+
+    def adopt(catalog, statuses, rows):
+        put(shoot, PHOTO, OTHER, 7, shoot.dest)
+        return real(catalog, statuses, rows)
+    with monkeypatch.context() as patch:
+        patch.setattr(sb, "_adopt_rows", adopt)
+        assert run(shoot) == 0
+    assert date_of(at(shoot)) == 7 and "DATE NOT SET" in log(shoot)
+    assert run(shoot) == 0 and at(shoot).read_bytes() == OLD and set_aside(shoot) == {PHOTO: [OTHER]}
+
+
 def test_t09_stopped_between_the_row_and_the_date(shoot):
     assert run(shoot) == 0
     put(shoot, PHOTO, OLD, 5)
@@ -339,6 +355,8 @@ def test_t10_a_new_date_past_the_limit(shoot, monkeypatch, read, extra, capsys):
     assert run(shoot, "--check-gb", "0.004", *extra) == 0 and len(read) == 2
     out = capsys.readouterr().out
     assert row_count(out, LATE) == "2" and set_aside(shoot) == {}
+    assert sorted(line.rsplit("\\", 1)[1].split(":")[0] for line in log(shoot).splitlines()
+                  if "NOT READ YET" in line) == sorted(set(names) - set(read))
     assert run(shoot, "--check-gb", "0.004", *extra) == 0 and len(read) == 4
     assert all(date_of(at(shoot, name)) == 5 for name in names)
     capsys.readouterr()
@@ -368,6 +386,7 @@ def test_t14_a_disk_without_change_times(shoot, monkeypatch, how, read, capsys):
     """As 0.14.0, and said. A new date is still settled by the bytes."""
     if how == "all are the write time":
         monkeypatch.setattr(sb, "_CHANGE_TIME_NONE_MIN", 3)
+        monkeypatch.setattr(sb, "_is_remote", lambda path: True)
     real = sb._folder_times
 
     def times(folder):
@@ -381,6 +400,21 @@ def test_t14_a_disk_without_change_times(shoot, monkeypatch, how, read, capsys):
     capsys.readouterr()
     assert run(shoot) == 0 and read == [TWIN] and date_of(at(shoot, TWIN)) == 5
     assert row_count(capsys.readouterr().out, "from a disk without change times") == "2"
+
+
+def test_t14_files_nobody_ever_dated(shoot, monkeypatch, tmp_path):
+    """Found by the speed test: a program that writes and leaves the dates alone gives every
+    file its write time as its change time, on a disk that has them."""
+    names = [f"E{index}.NEF" for index in range(4)]
+    for name in names:
+        put(shoot, name, name.encode() * 500)
+        src(shoot, name).write_bytes(name.encode() * 500)
+    monkeypatch.setattr(sb, "_CHANGE_TIME_NONE_MIN", 1)
+    monkeypatch.setattr(sb, "_folder_times", lambda folder, real=sb._folder_times: {
+        name: (size, mtime, mtime // 100 + sb._FILETIME_1970)
+        for name, (size, mtime, _changed) in real(folder).items()})
+    assert run(shoot) == 0 and len(notes(shoot)) == 7
+    assert not sb._is_remote(str(tmp_path)) and sb._is_remote(r"\\server\share\x")
 
 
 def test_t14_a_real_disk_has_them(shoot, monkeypatch):
@@ -704,6 +738,36 @@ def test_x8_its_change_time_moved_while_it_was_backed_up(shoot, monkeypatch, rea
     assert run(shoot) == 0 and read == [PHOTO]
 
 
+@pytest.mark.parametrize("why", ["it cannot be read", "past the limit", "Ctrl+C"])
+def test_x8_nothing_is_noted_that_was_not_read(shoot, monkeypatch, why):
+    """The change time moved and the file was not read again: no note, the next run reads it."""
+    real = sb._copy_all
+
+    def copy_all(*args, **kwargs):
+        done = real(*args, **kwargs)
+        for name in (PHOTO, TWIN):
+            touch(src(shoot, name))
+        return done if why != "Ctrl+C" else done[:3] + (True,)
+    with monkeypatch.context() as patch:
+        patch.setattr(sb, "_copy_all", copy_all)
+        if why == "it cannot be read":
+            patch.setattr(sb, "_source_now", lambda planned: (_ for _ in ()).throw(OSError(5, "test")))
+        run(shoot, *(("--check-gb", "1e-9") if why == "past the limit" else ()))
+    left = {name for name in (PHOTO, TWIN) if name.casefold() not in notes(shoot)}
+    assert len(left) == (1 if why == "past the limit" else 2) and SIDECAR.casefold() in notes(shoot)
+
+
+def test_x8_the_source_went_away_after_its_copy(shoot, monkeypatch):
+    real = sb._copy_all
+
+    def copy_all(*args, **kwargs):
+        done = real(*args, **kwargs)
+        os.remove(src(shoot))
+        return done
+    monkeypatch.setattr(sb, "_copy_all", copy_all)
+    assert run(shoot) == 0 and set(notes(shoot)) == {TWIN.casefold(), SIDECAR.casefold()}
+
+
 def test_x_ctrl_c_keeps_the_notes_of_what_was_copied(shoot, monkeypatch, read):
     real = sb._copy_all
 
@@ -765,6 +829,20 @@ def test_j1_an_edit_without_a_new_date(bk, capsys):
     assert run_tiff(bk, "jxl") == 0 and catalog_bytes(bk) == before
 
 
+def test_j1_an_edit_that_has_a_page_less(bk):
+    """The JXL of the page that is gone leaves with the others: the old group is known whole."""
+    path = write_tiff(bk, GROUP2, 1)
+    assert run_tiff(bk, "jxl") == 0
+    pages = group_rels(bk, GROUP2)
+    edit(path, path.read_bytes().replace(b"PAGES=2", b"PAGES=1"))
+    assert run_tiff(bk, "jxl", "--changed", "replace") == 0
+    left = group_rels(bk, GROUP2)
+    assert len(pages) == 2 and len(left) == 1
+    assert [rel for rel in pages if (bk.dest / rel).exists()] == left
+    restore_tiff(bk)
+    assert (bk.out / rel_of(GROUP2)).read_bytes() == path.read_bytes()
+
+
 @pytest.mark.parametrize("how", ["jxl", "copy"])
 def test_j2_a_new_date_alone(bk, how, capsys):
     path = write_tiff(bk, TIFF, 1)
@@ -810,6 +888,17 @@ def test_j3_its_copy_is_gone(bk):
     os.remove(bk.dest / rel_of(TIFF))
     tiff_quiet(bk)
     assert run_tiff(bk, "jxl") == 0 and (bk.dest / rel_of(TIFF + ".jxl")).exists()
+
+
+def test_j3_a_new_date_and_its_conversion_fails(bk, monkeypatch):
+    """The copy took the date already: it is current, not copied once more."""
+    path = write_tiff(bk, TIFF, 1)
+    assert run_tiff(bk, "jxl", "--no-convert") == 0
+    stamp = os.stat(path).st_mtime_ns + 5 * HOUR
+    os.utime(path, ns=(stamp, stamp))
+    monkeypatch.setenv("FAKE_JXLPHOTO_FAIL", "exit")
+    assert run_tiff(bk, "jxl") == 1 and set_aside(bk) == {} and set_aside(bk, "originals") == {}
+    assert (bk.dest / rel_of(TIFF)).stat().st_mtime_ns == stamp
 
 
 @pytest.mark.parametrize("known", [True, False])

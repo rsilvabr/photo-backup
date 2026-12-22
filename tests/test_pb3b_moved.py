@@ -54,6 +54,17 @@ def test_mv3_a_row_without_a_hash_stays(moved):
     assert has_row(moved)
 
 
+def test_mv2_the_row_of_the_new_place_says_other_bytes(moved):
+    """Not read here: its row is enough to know that it is not the same photo."""
+    key = f"{moved.rel}/sub/{PHOTO}".replace("/", "\\")
+    file = moved.new.stat()
+    sql(moved, "INSERT INTO files SELECT ?, ?, ?, ?, ?, ?, copied_at, NULL FROM files LIMIT 1",
+        key.casefold(), key, file.st_size, file.st_mtime_ns, "0" * 64,
+        str(moved.src / moved.rel / "sub" / PHOTO))
+    run(moved)
+    assert has_row(moved) and "ROW CLEARED" not in log(moved)
+
+
 @pytest.mark.parametrize("filled", [False, True])
 def test_mv4_mv5_the_new_place_has_a_row_already(moved, filled):
     """As a run of 0.14.0 adopted it, and with the SHA-256 a verify filled in."""

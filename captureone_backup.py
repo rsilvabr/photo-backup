@@ -654,7 +654,7 @@ def run_backup(args, log, stamp):
             f"up to date {sb._num(len(statuses) - len(to_copy) - len(unasked))}; "
             f"copy {sb._gb(needed)}")
     for status in unasked:
-        log.out(f"NOT ASKED {status.planned.rel}: {status.unasked}; left as it is")
+        log.out(f"NOT LOOKED AT {status.planned.rel}: {status.unasked}; left as it is")
     log.out(f"Space:     free {sb._gb(free)}, margin {sb._gb(margin)} -> "
             + ("fits" if fits else "DOES NOT FIT"))
     for path, message in plan.errors:
@@ -776,7 +776,7 @@ def run_backup(args, log, stamp):
                 f"files are in the backup; run the backup again to write it")
     if unasked:
         log.out(f"  NOT BACKED UP: {sb._num(len(unasked))} files: their place in the backup could "
-                f"not be asked (NOT ASKED above); nothing was written there")
+                f"not be looked at (NOT LOOKED AT above); nothing was written there")
     return 1 if failed or plan.errors or write_errors or unasked else 0
 
 

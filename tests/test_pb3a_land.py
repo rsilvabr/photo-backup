@@ -743,8 +743,8 @@ def test_p05_a_place_that_cannot_be_asked_is_left_alone(shoot, way, monkeypatch,
         assert run(shoot, *extra) == 1
     out = capsys.readouterr().out
     assert at(shoot).read_bytes() == STRANGER and rows(shoot) == before
-    assert "cannot be asked in the backup: left as they are" in out and "NOT BACKED UP: 1 " in out
-    assert "NOT ASKED " in log(shoot) and "SKIP CHANGED" not in log(shoot)
+    assert "could not be looked at in the backup: left as they are" in out and "NOT BACKED UP: 1 " in out
+    assert "NOT LOOKED AT " in log(shoot) and "SKIP CHANGED" not in log(shoot)
 
 
 def test_p05_in_the_mirror(shoot, monkeypatch):
@@ -771,7 +771,7 @@ def test_p05_in_capture_ones_backup(capture_one, monkeypatch, capsys):
                       lambda folder: {key: value for key, value in (real_list(folder) or {}).items()
                                       if key != path.name})
         assert backup() == 1
-    assert stored().read_bytes() == STRANGER and "NOT ASKED" in capsys.readouterr().out
+    assert stored().read_bytes() == STRANGER and "NOT LOOKED AT" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize("state", ["denied", "gone", "held"])

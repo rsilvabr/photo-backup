@@ -361,6 +361,10 @@ from the command line. A future job (e.g. a full mirror) is a new
   saw go by `--allow-undated @FILE`, because the copy step reads more than the dry run).
   `follow` / `_follow_source` = a new date, the same bytes: rows first, then the copy's date.
   `_clear_moved_rows` = the row of a move that a hard stop cut.
+  **After the check of PB-3a:** a file kept as JXL can have its newest sound version in its PLAIN copy
+  (`by_copy` in `_convert_status`: the group broken, or older than the copy): then the copy's row is
+  what the source is compared with, before `broken` is looked at. Such a copy with another date is
+  read like any plain one (`_settle_copies`).
 - `manifest_backup.py` — per-folder modes, read from `backup_manifest.csv`
   (gitignored; `backup_manifest.example.csv` is versioned) and
   `backup_modes.csv` (versioned, UTF-8; `--modes` reads another). The code
@@ -573,7 +577,8 @@ from the command line. A future job (e.g. a full mirror) is a new
   purged, exit 1, never a traceback (SF6); the mirror's `remove()` then
   removes nothing (`catalog_failed`) and `_run_backup` shows its box
   (`finish(..., stopped=, todo=)`, `MIRROR STOPPED`; final review, SF2). Never in a dry-run, `--verify` or `--analyze`; never
-  without a person for (b)/(c) (`--yes` stops, exit 2, nothing changed; the
+  without a person for (b)/(c) (`--yes` leaves those files, `_leave_deletes`, exit 1, since v0.14.1: the new
+  ones are copied; in the mirror it stops, exit 2, nothing changed; the
   mirror: `--unattended`); never through a link (`_store_problem` over every
   folder of `CATALOG_FOLDER` a real run writes into, before the first byte: the
   stores, `ORPHANS_FOLDER` with `--move-orphans`, `TOOLS_FOLDER` with
@@ -758,7 +763,7 @@ from the command line. A future job (e.g. a full mirror) is a new
   without either version. A new keeper of old copies returns its `_OldCopy`, and one that
   deletes honours `replacing`.
 - **"Cannot be asked" is an answer of its own (v0.14.1).** `FileStatus.unasked` (+ `held`): not
-  new, not changed, not damaged; nothing is written there, `NOT ASKED`, exit 1. Never catch
+  new, not changed, not damaged; nothing is written there, `NOT LOOKED AT`, exit 1. Never catch
   `OSError` as "not there": `FileNotFoundError` alone, with proof where it deletes a row.
 - **No sound old copy is replaced without an answer, and exit 0 means that a person said so
   (v0.14.1, plan `_AI_tools/photo-backup/261222_PB3_plan.md`).** "Sound" = the bytes its row

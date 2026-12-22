@@ -28,7 +28,8 @@ current one. Every release in detail: [version_history.md](version_history.md).
 - It reads some of your photos: those that changed less than 26 hours before they were backed up (the backup cannot know otherwise). The rest is noted without reading, and the screen counts both. A library that was edited elsewhere and carried in by a Windows copy *after* its backup: run one `--verify full`.
 - The backup may grow: more TIFFs and more originals come along (the dry-run says how many).
 - A nightly task whose preset never answered the question: its result is `0x1` as soon as one changed photo waits. The same files are copied as before.
-- A JPEG beside a Leica `.rwl` (or another of the new RAW kinds) is now the JPEG of a RAW and stays out with `Originals=raw`; in a mirror's `selection` line it goes to the trash.
+- What lies beside one of the new RAW kinds (`.rwl .rwz .fff .mos .gpr .arq .mef .cap .eip`) under the same name is now the copy of a RAW: with `Originals=raw` the JPEG, but also the TIFF, PSD, PNG, HEIC and JXL stay out; in a mirror's `selection` line they go to the trash. Look at it if you keep `.fff` scans with their TIFFs: the dry-run names them.
+- `VERSIONS_KEEP_DAYS = 0`: a nightly run no longer stops with result 2 when an old copy would have to be deleted. It copies the new photos and leaves those, named, result 1.
 - A plan saved by v0.14.0 for `--resume` is refused: run the backup in full.
 
 ## v0.14.0

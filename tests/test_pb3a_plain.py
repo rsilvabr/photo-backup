@@ -213,7 +213,7 @@ def test_p08_the_source_cannot_be_read(backup, monkeypatch, capsys):
     with monkeypatch.context() as patch:
         patch.setattr(sb, "_sha256_file", locked)
         assert run(backup, "--update-changed") == 1
-    assert "NOT ASKED " in log(backup) and at(backup).read_bytes() == OLD
+    assert "NOT LOOKED AT " in log(backup) and at(backup).read_bytes() == OLD
     assert date_of(at(backup)) == 5 and set_aside(backup) == {}
 
 
@@ -231,7 +231,7 @@ def test_p07_a_copy_that_cannot_be_read_is_said(backup, monkeypatch, capsys):
         capsys.readouterr()
         assert run(backup, "--update-changed") == 1
     out = capsys.readouterr().out
-    assert row_count(out, "cannot be asked in the backup: left as they are") == "1"
+    assert row_count(out, "could not be looked at in the backup: left as they are") == "1"
     assert at(backup).read_bytes() == BAD
 
 

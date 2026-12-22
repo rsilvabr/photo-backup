@@ -175,7 +175,7 @@ def test_never_and_none_are_the_same(plain):
 def test_the_backup_deletes_its_run_folders_past_their_days(plain, monkeypatch, days, gone):
     """(star) N: a run folder older than N days is deleted by the first real
     run on or after its day; never: none; 0: every one there, but only after
-    the typed number (--yes stops, nothing changed: SF1 of the review). A
+    the typed number (--yes deletes nothing and says so, exit 1: v0.14.1). A
     folder not named like a run, and a file loose in the store, are never
     touched."""
     old = make_run(plain.dest, "versions", 40, {"2025/day/a.NEF": 10})
@@ -189,9 +189,8 @@ def test_the_backup_deletes_its_run_folders_past_their_days(plain, monkeypatch, 
     assert backup(plain, "--dry-run", "--versions-keep-days", days) == 0
     assert old.exists() and new.exists()                   # a dry-run deletes nothing
     if days == "0":
-        before = snapshot(plain.dest)
-        assert backup(plain, "--yes", "--versions-keep-days", days) == 2
-        assert snapshot(plain.dest) == before
+        assert backup(plain, "--yes", "--versions-keep-days", days) == 1
+        assert old.exists() and new.exists()
         answers(monkeypatch, "2", "y")                      # the typed number, then Proceed
         assert backup(plain, "--versions-keep-days", days) == 0
     else:
@@ -269,17 +268,18 @@ def test_a_store_that_is_a_junction_stops_a_real_run(plain, tmp_path):
 
 
 # ---- 3. 0 days: deleted at once, after the typed number ------------------------------------------
-def test_zero_days_with_yes_stops_and_changes_nothing(plain, monkeypatch, capsys):
+def test_zero_days_with_yes_deletes_nothing(plain, monkeypatch, capsys):
     """(star) VERSIONS_KEEP_DAYS = 0 and a changed file to replace: the old
-    copy would be deleted at once, which needs a person; --yes stops (exit 2)
-    and nothing changes."""
+    copy would be deleted at once, which needs a person; --yes leaves that file, named, exit 1
+    (v0.14.1; it was exit 2 and the new files were not copied either)."""
     monkeypatch.setattr(sb, "VERSIONS_KEEP_DAYS", 0)
     edit(plain)
-    before = snapshot(plain.dest)
+    before = (plain.dest / "2025/day/DSC_0001.NEF").read_bytes()
     capsys.readouterr()
-    assert backup(plain, "--yes", "--update-changed") == 2
-    assert "needs a person who types the number" in capsys.readouterr().err
-    assert snapshot(plain.dest) == before
+    assert backup(plain, "--yes", "--update-changed") == 1
+    assert "needs a person who types the number" in capsys.readouterr().out
+    assert (plain.dest / "2025/day/DSC_0001.NEF").read_bytes() == before
+    assert not files_under(Path(plain.dest, sb.CATALOG_FOLDER, "versions"))
 
 
 def test_zero_days_with_a_person_deletes_at_once(plain, monkeypatch, photobackup_log_dir):

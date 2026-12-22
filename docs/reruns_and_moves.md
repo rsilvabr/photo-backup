@@ -31,8 +31,8 @@ On every run, each planned file is compared against the destination:
     runs.
   - **no record** (another program's copy, unlike the source): asked about, with a line of
     its own.
-  - **it cannot be asked or read** (access denied, a share that does not answer): nothing is
-    written there, `NOT ASKED` in the log, exit 1.
+  - **it could not be looked at** (access denied, a share that does not answer): nothing is
+    written there, `NOT LOOKED AT` in the log, exit 1.
 - **`--update-changed`** replaces all that changed too, and more: a JXL of another
   profile is made again, and an older JXL beside a current copy is set aside.
 - **Now EMPTY, or less than half of what the backup holds:** the backup's copy may be the

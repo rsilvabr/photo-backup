@@ -383,8 +383,8 @@ in the middle of a replacement leaves, and a JXL deleted by hand.
 - A JXL whose bytes are right and only its date is another (a backup copied to a
   new disk by a program that does not keep dates) is read once, its date goes to
   the catalog, and nothing is made again.
-- A file that cannot be asked or read (access denied, a share that does not answer) is
-  not damaged: it is left as it is, `NOT ASKED` in the log, exit 1 *(v0.14.1)*.
+- A file that could not be looked at (access denied, a share that does not answer) is
+  not damaged: it is left as it is, `NOT LOOKED AT` in the log, exit 1 *(v0.14.1)*.
 - **The limit**: a JXL with other bytes and the same size and date is not seen by
   a normal run, which reads no JXL. `--verify full` finds it; delete that JXL and
   run the backup: it is made again.
@@ -438,7 +438,8 @@ run copied, its row's, or the backup file read) must be the one the JXL was made
 source had another size, or the bytes of the source -- copied by this run, adopted,
 or our row -- differ) is the old copy of a changed file: with `--update-changed` (the
 mirror: always), or when its photo is replaced, it goes to `versions\` as an old version
-(`UNDONE (older version)`), else it waits (`UNDO WAITS`; the summary: *JXL of an older version: waits for
+(`UNDONE (older version)`), else it waits (`UNDO WAITS`, which names what sets it aside: a
+photo that is now under half of it needs `--allow-smaller` too; the summary: *JXL of an older version: waits for
 --update-changed*). A copy that failed, a changed copy that waits for
 an answer, or a plain copy of another program with other bytes (no proof of
 which one is current) keeps the JXL (`UNDO SKIPPED` in the log; its JXL is never an

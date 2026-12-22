@@ -1070,7 +1070,7 @@ def test_g9_a_jxl_that_cannot_be_asked_is_not_broken(bk, monkeypatch, where):
         assert run(bk, "jxl") == 1
         log = latest_log(bk.logs)
         assert "DAMAGED" not in log and "SKIP CHANGED" not in log
-        assert "NOT ASKED" in log
+        assert "NOT LOOKED AT" in log
     assert len(calls_of(bk, PHOTO)) == before
     assert set(snapshot(bk.dest / "2019")) == set(tree)
     mended(bk, PHOTO, 1, converted_again=0)
@@ -1319,11 +1319,11 @@ def test_n8_zero_days_does_not_count_a_file_that_is_not_there(bk, monkeypatch, c
 def test_n8_zero_days_counts_the_sound_page(bk, monkeypatch, capsys):
     broken(bk, GROUP2, "gone")
     monkeypatch.setattr(sb, "VERSIONS_KEEP_DAYS", 0)
-    before = snapshot(bk.dest)
+    sound = [rel for rel in group_rels(bk, GROUP2) if (bk.dest / rel).exists()]
     capsys.readouterr()
-    assert run(bk, "jxl") == 2                          # one real file: a person types it
-    assert "1 files would be deleted at once" in capsys.readouterr().err
-    assert snapshot(bk.dest) == before
+    assert run(bk, "jxl") == 1                          # one real file: it is left for a person
+    assert "NOT REPLACED (0 days): 1 file as they are" in capsys.readouterr().out
+    assert len(sound) == 1 and (bk.dest / sound[0]).exists()
 
 
 def mirror(bk, how="jxl"):

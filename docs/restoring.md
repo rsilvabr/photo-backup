@@ -147,7 +147,8 @@ The restore gives one of them and names the other:
 After a stop, the next backup run puts this in order: run it once more when you
 can. An older JXL that **waits** (a file that changed, its line now `copy`) is
 another matter: it stays, and every restore ends with exit 1, until a run replaces
-its photo, or a run with `--update-changed` (the mirror: any run), sets it aside.
+its photo, or a run with `--update-changed` (the mirror: any run), sets it aside; when the photo is
+now under half of its size, with `--allow-smaller` too (`UNDO WAITS` in the log names it).
 
 A restored file gets the date its copy has in the backup. When that date is
 the catalog's within `MTIME_TOLERANCE_S` (a backup disk in FAT/exFAT keeps

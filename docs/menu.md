@@ -61,6 +61,10 @@ Replace them? [y/N, Enter = no; list = all names; always / never = remember it]
 - **Enter is yes only when every name is on the screen** (20 or fewer) and nothing is suspicious. It
   is **no** when a photo is now empty or far smaller, when the old versions would be deleted
   (`VERSIONS_KEEP_DAYS = 0`; the backup then asks for their number too), or without room for the new ones.
+- With `VERSIONS_KEEP_DAYS = 0` an unattended run deletes nothing: it copies the new photos and leaves
+  the changed ones for you, named, result 1, also after `always`.
+- **The source is the OLDER one** (another disk, or put back from an old copy): a line of its own, and
+  Enter is no. The newer version is the backup's.
 - **Now EMPTY, or less than half of what the backup holds:** a crash or a full disk leaves such
   files, and then the backup has the good one. A TIFF that you cropped or exported again in 8 bits
   looks the same: then type `y`. A yes covers those on the screen (`all` when there are more than 20). They are asked about
