@@ -377,7 +377,9 @@ from the command line. A future job (e.g. a full mirror) is a new
   was never there), because without any `_nothing_since` vouches for an edit with an old change time;
   `_clear_moved_rows` keeps the old row's `copied_at` (the copy was read there, not the source);
   "the same bytes" of a new date is said only after the backup's copy was read too
-  (`_copies_to_read`); `captureone_backup._row_read_again`. A conversion that fails while the work disk
+  (`_copies_to_read`); a JXL and a plain copy of one file can have the same source size and date and be
+  of two versions (`twins` in `_quiet_edits`): the JXL retires no copy until the source was read;
+  `captureone_backup._row_read_again`. A conversion that fails while the work disk
   is short of room (`_short_of_room`) never counts towards `CONVERT_GIVE_UP_AFTER`.
 - `manifest_backup.py` — per-folder modes, read from `backup_manifest.csv`
   (gitignored; `backup_manifest.example.csv` is versioned) and
