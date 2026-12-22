@@ -42,9 +42,15 @@ proof of anything gone; a mirror folder that cannot be read is left as it is;
 an old file that cannot be deleted keeps its photo's new copy for the next
 run; the copies and the state are on the disk before they get their names,
 and state.json.bak keeps the state of the last finished run.
+
+v0.1.5: a copy never takes the name of a file that appeared there meanwhile; a file of
+the mirror is this job's only with the size AND the date it was given (another date: its
+bytes are compared with the source's, and the same bytes get their date back); exiftool
+gets its list on its input, so a temp folder of any name will do.
 """
 
 import argparse
+import filecmp
 import json
 import os
 import re
@@ -52,10 +58,9 @@ import shutil
 import stat
 import subprocess
 import sys
-import tempfile
 import time
 
-__version__ = "0.1.4"
+__version__ = "0.1.5"
 
 # ---- Sources and destination ---------------------------------------------------
 SOURCES = ""                        # ';'-separated default for --source (e.g. r"G:\2024;G:\2025;G:\2026")
@@ -303,24 +308,20 @@ def read_shot_times(paths, log=None):
     paths = list(paths)
     for start in range(0, len(paths), EXIFTOOL_BATCH):
         batch = paths[start:start + EXIFTOOL_BATCH]
-        fd, argfile = tempfile.mkstemp(suffix=".args")
         try:
-            with os.fdopen(fd, "w", encoding="utf-8") as handle:
-                handle.write("\n".join(["-charset", "filename=utf8", "-j", "-fast",
-                                        "-DateTimeOriginal", "-SubSecTimeOriginal"] + batch) + "\n")
-            proc = subprocess.run([EXIFTOOL, "-@", argfile], capture_output=True,
-                                  timeout=EXIFTOOL_TIMEOUT)
+            # on its input (v0.1.5): exiftool could not open a list in a temp folder with a
+            # Japanese name, and without an input of its own it did not start at all in a
+            # program without a console
+            lines = "\n".join(["-charset", "filename=utf8", "-j", "-fast",
+                               "-DateTimeOriginal", "-SubSecTimeOriginal"] + batch) + "\n"
+            proc = subprocess.run([EXIFTOOL, "-@", "-"], input=lines.encode("utf-8"),
+                                  capture_output=True, timeout=EXIFTOOL_TIMEOUT)
             text = proc.stdout.decode("utf-8", errors="replace").strip()
             records = json.loads(text) if text else []
         except (OSError, subprocess.TimeoutExpired, ValueError) as exc:
             if log:
                 log.out(f"WARNING exiftool failed on {len(batch)} file(s): {exc}")
             records = []
-        finally:
-            try:
-                os.unlink(argfile)
-            except OSError:
-                pass
         by_path = {os.path.normcase(os.path.abspath(r.get("SourceFile", ""))): r for r in records}
         for path in batch:
             record = by_path.get(os.path.normcase(os.path.abspath(path)))
@@ -671,7 +672,20 @@ def plan(photos, stats, shots, state, dest, run_roots=None, links=()):
         is that photo's, and is not deleted in the name of `source`."""
         return any(other != source and other in desired for other in holders.get(rel.lower(), ()))
 
+    judged = {}
+
+    def ours(source):
+        """Whether the mirror file of a state entry is still the one we wrote (_is_ours)."""
+        if source not in judged:
+            rec = state[source]
+            good, redate = _is_ours(os.path.join(dest, rec["dest"]), rec, source, stats.get(source))
+            judged[source] = good
+            if redate:
+                actions["redate"].append((rec["dest"], rec["mtime_ns"]))
+        return judged[source]
+
     actions = {"copy": [], "rename": [], "delete": [], "keep": [], "conflict": [], "kept_changed": [],
+               "redate": [],
                "elsewhere": [], "forget": [], "behind_link": [], "unreadable": []}
 
     blocked = set()
@@ -681,7 +695,7 @@ def plan(photos, stats, shots, state, dest, run_roots=None, links=()):
             continue
         owner = tracked.get(rel_dest.lower())
         # a file we did not write, or one of ours that was changed since: never overwrite it
-        if owner is None or size_there != state[owner]["size"]:
+        if owner is None or size_there != state[owner]["size"] or not ours(owner):
             blocked.add(photos[source])
         # nor a photo of a source this run was not given (or did not walk)
         elif owner not in photos and not_this_run(owner):
@@ -695,7 +709,7 @@ def plan(photos, stats, shots, state, dest, run_roots=None, links=()):
         size, mtime_ns = stats[source]
         rec = state.get(source)
         current_size = mirror_stat(rec["dest"])[0] if rec else None
-        current_ok = bool(rec) and current_size == rec["size"] and \
+        current_ok = bool(rec) and current_size == rec["size"] and ours(source) and \
             not held_by_another(source, rec["dest"])    # whose file it is cannot be told: copy again
         unchanged = bool(rec) and rec["size"] == size and rec["mtime_ns"] == mtime_ns
         # the same name in another case is the same file of the mirror (a
@@ -732,13 +746,38 @@ def plan(photos, stats, shots, state, dest, run_roots=None, links=()):
         if held_by_another(source, rec["dest"]):
             actions["forget"].append(source)        # that file is the other photo's: never deleted
             continue
-        if current_size != rec["size"]:
+        if current_size != rec["size"] or not ours(source):
             actions["kept_changed"].append(rec["dest"])   # not the file we wrote: leave it
             continue
         actions["delete"].append((source, rec["dest"]))
     if unreadable:
         _leave_unreadable_albums(actions, state, unreadable)
     return actions
+
+
+def _same_date(first_ns, second_ns):
+    """Within FAT's 2 seconds; or one hour off, which FAT shows between summer and winter."""
+    seconds = abs(first_ns - second_ns) / 1e9
+    return seconds <= 2 or abs(seconds - 3600) <= 2
+
+
+def _is_ours(path, rec, source, now):
+    """(whether the mirror file is the one the state's `rec` describes, whether it needs its
+    date back). Its size alone is no proof (v0.1.5): a photo edited in the mirror can keep it.
+    Another date and the same size (a mirror copied to another card): the source decides, when
+    it is still the recorded one (`now`: its (size, mtime_ns), or None): the same bytes are
+    ours. Else nobody can say, and it is left alone."""
+    try:
+        there = os.stat(_io(path))
+        if there.st_size != rec["size"]:
+            return False, False
+        if _same_date(there.st_mtime_ns, rec["mtime_ns"]):
+            return True, False
+        if now is None or tuple(now) != (rec["size"], rec["mtime_ns"]):
+            return False, False
+        return (True, True) if filecmp.cmp(_io(path), _io(source), shallow=False) else (False, False)
+    except (OSError, KeyError, TypeError):
+        return False, False
 
 
 def _leave_unreadable_albums(actions, state, unreadable):
@@ -808,8 +847,18 @@ def _rename_free(old, new):
     os.rename(_io(old), _io(new))
 
 
+def _there(path):
+    try:
+        found = os.lstat(_io(path))
+        return found.st_size, found.st_mtime_ns, found.st_ino
+    except FileNotFoundError:
+        return None
+
+
 def _copy(source, target):
-    """Copy `source` to `target` through a temp file next to it. Returns the
+    """The file at `target` is replaced only while it is the one that was there at the
+    beginning (our old copy: execute looked), and one that appears stays (FileExistsError,
+    v0.1.5). Copy `source` to `target` through a temp file next to it. Returns the
     (size, mtime_ns) the source had WHILE ITS BYTES WERE READ: that is what the
     state must record, not what the scan saw minutes earlier (a photo exported
     again in between left the album skipped for good). A source that changes
@@ -819,6 +868,7 @@ def _copy(source, target):
     with other bytes would never be copied again."""
     os.makedirs(_io(os.path.dirname(target)), exist_ok=True)
     tmp = target + TEMP_SUFFIX
+    old = _there(target)
     try:
         with open(_io(source), "rb") as reader:
             before = os.fstat(reader.fileno())
@@ -832,7 +882,12 @@ def _copy(source, target):
                 (after.st_size, after.st_mtime_ns) != (before.st_size, before.st_mtime_ns):
             raise OSError(f"changed while it was copied: {source}")
         os.utime(_io(tmp), ns=(before.st_atime_ns, before.st_mtime_ns))
-        os.replace(_io(tmp), _io(target))
+        if old is None:
+            _rename_free(tmp, target)
+        elif _there(target) != old:
+            raise FileExistsError(f"a file is in the way (not the copy this job wrote): {target}")
+        else:
+            os.replace(_io(tmp), _io(target))
     except BaseException:
         try:
             _unlink_ours(tmp)
@@ -891,6 +946,12 @@ def execute(actions, photos, stats, shots, state, dest, log, unread=frozenset(),
         if state.pop(source, None) is not None:
             forgotten += 1
             log.log(f"FORGET {source}")
+    for rel, mtime_ns in actions.get("redate", ()):     # ours by its bytes: judged by its date again
+        try:
+            os.utime(_io(os.path.join(dest, rel)), ns=(mtime_ns, mtime_ns))
+            log.log(f"DATE PUT BACK {rel}")
+        except OSError as exc:          # read again by the next run
+            log.log(f"DATE NOT PUT BACK {rel}: {exc}")
     # 1. renames, step one: every renamed file leaves its old name first
     moving = []
     for source, old, new in actions["rename"]:
@@ -953,6 +1014,9 @@ def execute(actions, photos, stats, shots, state, dest, log, unread=frozenset(),
             if old and os.path.normcase(old["dest"]) == os.path.normcase(rel_dest) and \
                     _is_read_only(target) and os.path.getsize(_io(target)) == old["size"]:
                 _writable(target)   # our own read-only copy of this photo, about to be replaced
+            if (os.path.lexists(_io(target)) and not (
+                    old and os.path.normcase(old["dest"]) == os.path.normcase(rel_dest))):
+                raise FileExistsError(f"a file is in the way: {target}")
             result = _copy(source, target)
         except OSError as exc:
             log.out(f"ERROR copy {source}: {exc}")

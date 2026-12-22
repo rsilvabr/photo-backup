@@ -914,6 +914,7 @@ A separate script with its own version: it mirrors the phone-size
 
 | Version | Date | Highlights |
 |---------|------|------------|
+| 0.1.5 | 2026-12-23 | A copy never takes the name of a file that appeared there; its own file is judged by size and date, not by size alone; ExifTool gets its list on its input (a temp folder with a Japanese name works) |
 | 0.1.4 | 2026-11-12 | One run at a time; a run that would empty a large part of the mirror changes nothing without `--allow-mass-delete`; links in the sources are not followed; an unreadable mirror folder is left alone; a failed delete keeps the new copy for the next run; copies and state on the disk before their names, `state.json.bak` |
 | 0.1.3 | 2026-11-11 | A photo exported again during a run no longer leaves its album skipped; the album never depends on `--source`; read-only photos, a source typed in another case and a destination that is not connected are handled |
 | 0.1.2 | 2026-11-11 | Deletes only with proof: never a photo of a source not given in this run, nothing when a source folder could not be read; an exiftool failure is read again next time instead of becoming "no date"; the state is saved more often |

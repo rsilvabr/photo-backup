@@ -920,6 +920,10 @@ from the command line. A future job (e.g. a full mirror) is a new
   proves ours; the album never depends on `--source` (`album_folder` searches
   up to the drive; a partial album is numbered with the state's other photos,
   counted only).
+- **`mobile_backup.py` 0.1.5.** `_copy` replaces only our own old copy (`ours`), any other name is
+  taken only while it is free. A mirror file is ours by size AND date (`_is_ours`; 2 s, or the hour
+  FAT shows between summer and winter); another date = the source's bytes decide, only while the
+  source is the recorded one. ExifTool: `-@ -`, the lines on its input (UTF-8).
 - **`mobile_backup.py` 0.1.4.** One run at a time: `take_lock` creates
   `run.lock` with O_CREAT|O_EXCL (PID + process start time); a live holder =
   exit 2, nothing changed; a dead one (or a reused PID) is taken over and

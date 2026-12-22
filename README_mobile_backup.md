@@ -22,8 +22,6 @@ Then sync the mirror to the phone with FreeFileSync (or anything else).
 `EXIFTOOL` at the top of the script): it reads the shot time of each photo.
 Without it, or when it fails or times out for a file, that file is numbered by
 name for now, the run exits 1, and the next run reads it again *(v0.1.2)*.
-Keep your temp folder (`TMP`) on a path of plain Latin letters: on a Japanese one
-ExifTool never gets its list, so no shot time is read, in any run.
 
 ## Usage
 
@@ -144,9 +142,11 @@ Only files this job wrote are ever renamed or deleted. It records them in
 `<dest>\.mobile_backup\state.json`. Anything else in an album folder is
 left alone. If a new number would land on such a file, the whole album is
 skipped and reported. The same happens when one of our files was modified on
-the destination so that its size changed; a change that keeps the size is not
-seen, and that file is renamed, replaced or deleted as ours. The sources are only
-read.
+the destination: it is ours only with the size and the date it was given
+*(v0.1.5)*. With another date and the same size (a mirror copied to another card)
+its bytes are compared with the source's; the same bytes get their date back. A file
+that appears at a new photo's name during the run stays *(v0.1.5)*, exit 1. The
+sources are only read.
 
 What the state records *(v0.1.3)*:
 
@@ -243,4 +243,4 @@ A renumbered photo shows up there as delete + new file. That is cheap for
 | `EXIFTOOL_TIMEOUT` | `600` | seconds per batch |
 | `LOG_DIR` | `Logs\` next to the script | where `<stamp>_mobile.log` goes (or `PHOTOBACKUP_LOG_DIR`) |
 
-This page describes `mobile_backup.py` 0.1.4.
+This page describes `mobile_backup.py` 0.1.5.

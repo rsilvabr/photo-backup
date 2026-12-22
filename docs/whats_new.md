@@ -19,6 +19,7 @@ current one. Every release in detail: [version_history.md](version_history.md).
 - **A JXL pushes its TIFF out of the backup only when it stands for the whole photo** (`jxl>tif>jpg`): a small copy whose master is gone, an empty or cut JXL, or one whose marks cannot be read brings the TIFF along. [How](how_it_selects.md#export-formats)
 - **More kinds of originals**: `.rwl .rwz .fff .mos .gpr .arq .mef .cap .eip` are RAW, `.psb .webp .avif .bmp` are photos, and the only original of an exported photo is copied whatever its kind. What is left out is named by kind.
 - **Smaller things**: `--move-orphans` asks for the number when more than 20 % of the backup would leave its folders, and moves nothing without a person; the next run clears up after a move that a power cut stopped; the restore says how many files are in `orphans\`; a file that never converts no longer ends every run with 1; a junction inside the Capture One backup stops it; a `TMP` that is too long is named instead of hanging the menu; jxl-photo's own words when it does not start.
+- `mobile_backup.py` 0.1.5: a new copy never takes the name of a file that appeared there; its own files are known by size and date; ExifTool works with any temp folder.
 - **`--verify full` records a file without a record only when it has proven it** to be the source's.
 
 ### The first run after the update
