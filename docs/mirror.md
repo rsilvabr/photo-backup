@@ -1,15 +1,15 @@
 # The mirror (`mirror_backup.py`)
 
-A normal backup only adds: a file that changed on the source is reported (or
-moved to `versions\` with `--update-changed`), and a file that is gone from the
-source stays in the backup as an orphan. The mirror makes the backup **follow**
-the source: what changed is replaced, and what is gone **leaves the backup** —
-first into a trash inside the backup, where it stays `MIRROR_KEEP_DAYS` (30)
-days before it is deleted for good.
+A normal backup does not follow the source: a photo that changed there is not
+copied again (only with `--update-changed`, the old copy to `versions\`), and a
+file that is gone from the source stays in the backup as an orphan. The mirror
+makes the backup **follow** the source: what changed is replaced, and what is
+gone **leaves the backup** — first into a trash inside the backup, where it
+stays `MIRROR_KEEP_DAYS` (30) days before it is deleted for good.
 
-It is the one backup script of this project that removes files from its
-destination, so it removes only what it wrote itself, only with proof, and it
-always says what it is about to do before it does it.
+It is the one backup script of this project that removes from the backup what is
+gone from the source, so it removes only what it wrote itself, only with proof,
+and it always says what it is about to do before it does it.
 
 ```console
 python mirror_backup.py --manifest backup_manifest.csv --dest "H:\BACKUP" --dry-run
@@ -23,16 +23,24 @@ From the menu: `[8] Mirror` ([menu.md](menu.md)).
 
 Read this first if a photo is missing and a mirror may have run since.
 
-1. **Do not empty the trash.** Everything the mirror removed from the backup or
-   replaced in it is in the backup's trash for `MIRROR_KEEP_DAYS` days. No run
-   deletes it before its date (only `--empty-trash`, or the space question
-   below, after you type a number).
+1. **Do not empty the trash.** What the mirror took out is in one of three
+   folders of `H:\BACKUP\_photo_backup\`, 30 days in each unless you changed it:
+   - `trash\`: files gone from the source, or no longer selected;
+   - `trash_versions\`: the old copy of a photo that changed;
+   - `trash_originals\`: a TIFF now kept as JXL.
+
+   No run deletes them before their date (only `--empty-trash`, the space
+   question below or a folder set to `0` days, each after you type a number).
+   Two more places: a file the mirror did not write goes to `versions\`, and a
+   JPEG now kept as JXL is in the backup as that JXL, which gives the same bytes
+   back (step 4).
 2. **Look at the trash:** `python photo_backup.py` → `[8] Mirror` → `[3] What
    is in the trash`, or `python mirror_backup.py --dest "H:\BACKUP"
    --show-trash`. It lists each run (when its files were taken out, until when
    they stay, how many), the folders they came from, and the folder of each run.
-3. **Copy the file back** from `H:\BACKUP\_photo_backup\trash\<run>\`: inside,
-   the folders are the same as in the backup (`2024\Trip\DSC_0001.NEF`). The
+3. **Copy the file back** from the folder of its run, `<run>\` inside one of the
+   three: the folders in it are the same as in the backup
+   (`trash\<run>\2024\Trip\DSC_0001.NEF`). The
    list of every file of a run, with where it was and why it left, is
    `Logs\<run>_mirror_actions.csv` (`<run>` is the folder's name, the time the
    run started).
@@ -40,7 +48,7 @@ Read this first if a photo is missing and a mirror may have run since.
    with `restore_backup.py` ([restoring.md](restoring.md)).
 
 A file deleted from the source by mistake leaves the backup at the next mirror
-(into the trash): from then on its `MIRROR_KEEP_DAYS` days count.
+(into `trash\`): from then on its `MIRROR_KEEP_DAYS` days count.
 
 ## What it does
 
@@ -95,7 +103,7 @@ And in every mode:
   by the backup* / *changed in the backup by hand*). A file that already
   matched its source when a backup first saw it was adopted into the catalog
   then, and counts as written by the backup.
-- **A changed file** is replaced. Its old copy goes to the trash when the
+- **A changed file** is replaced. Its old copy goes to `trash_versions\` when the
   backup wrote it, and to `versions\` (as in a normal backup) when it did not.
   An old copy identical byte for byte to the new one is not kept.
 - **A JXL the manifest no longer wants** (the line's `Tiff` or `Jpeg` says copy
@@ -148,8 +156,9 @@ is on the screen when the question is asked. Its first lines say what matters:
   Where the files to remove are (the folders with the most):
     2024\Viagem a Sao Luis\Dia 2                          250      12.0 GB
 
-  Removed and replaced files can be copied back from this folder until 2026-12-19:
-    H:\BACKUP\_photo_backup\trash\261119_221500
+  Removed and replaced files can be copied back from these folders:
+    H:\BACKUP\_photo_backup\trash\261119_221500   (until 2026-12-19)
+    H:\BACKUP\_photo_backup\trash_versions\261119_221500   (until 2026-12-19)
 
   The list of every file and what happens to it:
     261119_221500_mirror_actions.csv

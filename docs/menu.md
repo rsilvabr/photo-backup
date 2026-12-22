@@ -23,7 +23,7 @@ python photo_backup.py
   [0] Exit
 ```
 
-- **[1] Back up** asks for the folders to back up, the destination (it lists the connected drives with their free space), the export formats, the subfolders to skip and the other options (every `--unselected` value the backend accepts; whether to copy the Capture One cache, the jxl-photo derivatives and Capture One's own files) — then runs a **dry-run** with those choices, "replace what changed" included *(v0.13.1: the plan you confirm counts the changed files that the copy will replace)*. The command line it runs always names each choice, also a "no" (`--no-c1-cache`, `--no-derivatives`), so a default changed at the top of `selective_backup.py` never turns what the menu showed into something else. You read what would be copied, what would not, and whether it fits; only then it asks **"copy now?"**. If some folders could not be read, it says so and asks again before copying the rest.
+- **[1] Back up** asks for the folders to back up, the destination (it lists the connected drives with their free space), the export formats, the subfolders to skip and the other options (every `--unselected` value the backend accepts; whether to copy the Capture One cache, the jxl-photo derivatives and Capture One's own files) — then runs a **dry-run** with those choices, "replace what changed" included *(v0.13.1)*. **"Replace originals/exports that changed since the last backup (old copy kept in versions)?"** is *no* until you answer yes: with *no* a changed RAW, JPEG, TIFF or export is not copied, although the summary counts it under `replace` ([changed files](reruns_and_moves.md#re-runs-changed-files-and-the-versions-folder)). The command line it runs always names each choice, also a "no" (`--no-c1-cache`, `--no-derivatives`), so a default changed at the top of `selective_backup.py` never turns what the menu showed into something else. You read what would be copied, what would not, and whether it fits; only then it asks **"copy now?"**. If some folders could not be read, it says so and asks again before copying the rest.
 - Your choices are remembered: the next time, it shows them and asks **"Use these settings?"** — Enter, and the dry-run starts.
 - **[2] Verify** runs `--verify quick` or `--verify full` on a backup. With `full` it also asks **"Max GB to verify in this run (0 = everything)"** — see [Rolling verify](verifying.md#rolling-verify). Its question "Also verify Capture One's own files?" is remembered apart from the backup's: a "no" here does not turn off the Capture One step of the next backup.
 - **[3] Presets**: after a backup the menu offers to save its settings (and the backup's ID) under a name. A preset runs from the menu (dry-run first) or unattended; if the drive letter changed, the menu finds the backup by its ID ([backup ID](verifying.md#which-disk-is-this-backup-id)).
@@ -44,7 +44,7 @@ python photo_backup.py --list-presets
 python photo_backup.py --run-preset "NIGHTLY"
 ```
 
-`--run-preset` runs a saved preset without questions and without the dry-run step; `selective_backup.py` still refuses to start when the destination drive is missing or too full (exit 2). For the Task Scheduler, run it through `cmd /c`: the window closes when the run ends, and the task's **Last Run Result** is the backup's own exit code (see [Exit codes](commands_and_settings.md#exit-codes)); what happened is in the log and the CSVs of `Logs\`.
+`--run-preset` runs a saved preset without questions and without the dry-run step; `selective_backup.py` still refuses to start when the destination drive is missing or too full (exit 2). For the Task Scheduler, run it through `cmd /c`: the window closes when the run ends, and the task's **Last Run Result** is the backup's own exit code (see [Exit codes](commands_and_settings.md#exit-codes)); what happened is in the log and the CSVs of `Logs\`. `0` is also the answer when changed photos were not copied because the preset does not replace them (`SKIP CHANGED` in the log).
 
 ```
 Program:   cmd
@@ -71,8 +71,9 @@ cd /d C:\path\to\photo-backup
 py photo_backup.py --run-preset "NIGHTLY"
 ```
 
-In the Task Scheduler, use `cmd /k` with that `.cmd` so the window stays open
-with the result. Nothing here edits your existing scheduled tasks.
+In the Task Scheduler, run that `.cmd` through `cmd /c`, never `cmd /k`
+([why](#unattended-runs-task-scheduler)); the result is in `Logs\`. Nothing
+here edits your existing scheduled tasks.
 
 ## Settings of the menu
 

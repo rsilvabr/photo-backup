@@ -173,7 +173,11 @@ A failure counts only with proof that it is the file's, not the computer's:
 - only in a run that converted at least one other file of its kind (a JPEG for
   a JPEG, a TIFF for a TIFF): jxl-photo, cjxl and djxl work there. A run where
   every conversion fails (cjxl gone from PATH, the work disk full) counts
-  nothing; the log says `NOT COUNTED: N JPEG conversions failed and none worked`;
+  nothing; the log says `NOT COUNTED: N JPEG conversions failed and none worked`.
+  So a file that never converts, when nothing else of its kind is left to convert,
+  is tried again by every run, and every run ends with 1 (the file is in the
+  backup, as it is). Most Motion Photos (more than about 4 MB of video) and 4:1:1
+  JPEGs are such files;
 - never a failure that says nothing of the file: a source that cannot be read
   or that changed while it was converted, a converter that could not be
   started, Ctrl+C, a work folder that cannot be made, a JXL that could not be
@@ -189,8 +193,9 @@ say; in the menu: `[4] Settings` → "Try them again in the next backup"),
 as it is leaves as above.
 
 Its source edited later is a **changed file**, as any other original: the
-summary counts it under "replace (changed)", and only `--update-changed` (the
-mirror always) converts the new version or copies it as it is; the old copy
+summary counts it under "replace (changed)", but only `--update-changed` (the
+mirror always) converts the new version or copies it as it is; without it the
+backup keeps the old version and the run ends with 0. The old copy
 keeps its name until the new one is on the disk, then goes to `originals\` (a
 TIFF, converted or not; a JPEG: `versions\`; the mirror: its trash).
 
@@ -413,8 +418,8 @@ another one does not touch it. To make them again with the new one, once:
   JXL had already left: the TIFF is copied as it is`, exit 1); the next run
   converts it again. If the copy as it is fails too (a disk that stopped
   taking writes), the TIFF has no copy in the backup's tree until the next run:
-  the old JXL is in `versions\` (a mirror: its trash; a mirror with no trash,
-  `MIRROR_KEEP_DAYS = 0`, deleted it).
+  the old JXL is in `versions\` (a mirror: its trash), or deleted when that folder
+  keeps nothing (`VERSIONS_KEEP_DAYS = 0`; a mirror: `MIRROR_VERSIONS_KEEP_DAYS = 0`).
 - A JPEG's JXL is never made again: it gives the same bytes back, whoever made it.
 - A jxl-photo this program refuses (older than the minimum, or one that does not say
   its version) is exit 2 before anything is written. Not with `--no-convert`.
@@ -597,6 +602,8 @@ master's EXIF exactly (an f/2.83 stays f/2.83). A JXL kept as it is:
 `RESTORED_AS_JXL`. Every file gets the original's date and never replaces a
 file that is there.
 
+- **Do not write metadata into a `photo.jpg.jxl`** (ExifTool, a tagging program):
+  the JPEG may no longer come back byte for byte.
 - jxl-photo comes from `--jxlphoto` / `JXLPHOTO`; when that is empty or not
   found, the restore uses the newest one kept in the backup (below) and says
   so. The restore runs a jxl-photo from 2.30.0 on
@@ -615,9 +622,9 @@ file that is there.
 
 ## Verify
 
-A `--verify` checks a JXL as it checks any copy (size, date; `full`: its
-SHA-256), and its source against the TIFF or JPEG the catalog recorded
-(`full`: its SHA-256). For a TIFF, `full` also reads the JXL's mark: a JXL that
+A `--verify` checks a JXL as it checks any copy (its size; `full`: its
+SHA-256), and its source against the TIFF or JPEG the catalog recorded (size and
+date; `full`: its SHA-256). For a TIFF, `full` also reads the JXL's mark: a JXL that
 does not say it came from that TIFF is `DEST_NOT_FROM_SOURCE`
 ([verifying.md](verifying.md)). A JPEG's JXL has no mark to read: it was proven
 byte for byte when it was made.
@@ -648,9 +655,13 @@ computer needs:
 Each folder is written as `<name>.pbtmp` and renamed when whole. Nothing there
 is ever replaced or deleted: a new version gets a folder of its own, and a
 `KEEP_TOOLS_EXTRA` file whose name is taken by another size gets ` (2)`. A
-problem here is a warning, never the end of the backup. jxl-photo itself needs
-Python 3.12 with libjxl's `cjxl` / `djxl` and ExifTool on the other computer
-(jxl-photo-exe brings its own).
+problem here is a warning, never the end of the backup.
+
+On the other computer, jxl-photo needs Python 3.12 with its packages (`pip install
+tifffile numpy pillow imagecodecs`), libjxl's `cjxl` / `djxl` and ExifTool.
+Without the packages a restore says that jxl-photo `did not say its version`, and
+its TIFFs are `NEEDS_JXLPHOTO` (a JPEG needs only `djxl`). Or give
+`--jxlphoto` a `jxl-photo.exe` (jxl-photo-exe), which brings all of this.
 
 ## Options and settings
 
@@ -685,7 +696,7 @@ At the top of `selective_backup.py`:
 | `JXLPHOTO_SERVE` | `True` | one jxl-photo process per worker converts file after file (its `--serve` mode, 2.31.0-rc3 and newer; [above](#how-the-conversions-run-serve-mode)); `False` = one per file, as up to rc6 *(rc7)* |
 | `CONVERT_GIVE_UP_AFTER` | `2` | a TIFF or JPEG jxl-photo could not convert in this many runs in a row (same file, jxl-photo and settings) stays the copy as it is, not tried again and not a failure; `0` = always try again ([above](#a-file-jxl-photo-cannot-convert)) |
 | `CONVERT_COMMIT_S` | `2.0` | the catalog is written after a JXL is put in place once this many seconds passed since the last write (and every `FLUSH_BATCH_FILES` files); `0` = after every file *(v0.14.0-rc10; [after a hard stop](#a-second-run))* |
-| `JXL_WORK_DIR` | `""` | where the conversions run, each in a folder of its own, jxl-photo's temp files too; `""` = the system's temp folder (an SSD on most computers). `--work-dir` sets it for one run, and the menu remembers one per computer (`[4] Settings`). The work folder is never inside or above a source or the backup (refused, exit 2: a source that holds the temp folder needs another `JXL_WORK_DIR`). On another volume than the backup, each JXL is copied into it and checked; on the same one, renamed (a rename the system refuses as "another device" — two disks with one serial number, a cloned disk — sends that JXL and the rest of the run the copy way, said once, *rc9*). A path with a `%` in it is refused (exit 2, before anything is read): ExifTool reads a `%` in a file name as a format code, and jxl-photo keeps its temp files there ([JP-22](jxlphoto_contract.md#jp-22--the-temp-folder-never-has-a-)). So is a work folder so deep that jxl-photo's temp folders in it would be 240 characters or more (about 220 for the folder itself): Windows hangs a program whose temp folder has 260 when it starts another one *(rc6)* |
+| `JXL_WORK_DIR` | `""` | where the conversions run, each in a folder of its own, jxl-photo's temp files too; `""` = the system's temp folder (an SSD on most computers). `--work-dir` sets it for one run, and the menu remembers one per computer (`[4] Settings`). The work folder is never inside or above a source or the backup (refused, exit 2: a source that holds the temp folder needs another `JXL_WORK_DIR`). On another volume than the backup, each JXL is copied into it and checked; on the same one, renamed (a rename the system refuses as "another device" — two disks with one serial number, a cloned disk — sends that JXL and the rest of the run the copy way, said once, *rc9*). A path with a `%` in it is refused (exit 2, before anything is read): ExifTool reads a `%` in a file name as a format code, and jxl-photo keeps its temp files there ([JP-22](jxlphoto_contract.md#jp-22--the-temp-folder-never-has-a-)). So is a work folder so deep that jxl-photo's temp folders in it would be 240 characters or more (about 220 for the folder itself): Windows hangs a program whose temp folder has 261 or more when it starts another one *(rc6)* |
 | `JXL_WORK_FOLDER` | `"pbconv"` | photo-backup's folder inside `JXL_WORK_DIR` (one plain name): one folder per running backup, named by its process number and holding a mark file, removed at the end; a later run removes the marked ones of a backup that no longer runs |
 | `KEEP_TOOLS_IN_BACKUP` | `True` | keep photo-backup, jxl-photo and `KEEP_TOOLS_EXTRA` in the backup |
 | `KEEP_TOOLS_EXTRA` | `()` | more files or folders kept there |

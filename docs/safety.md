@@ -26,11 +26,16 @@ added the newer parts. The restore has its own guarantees
   mirror's trash folders are the mirror's: the normal backup lists them and
   never deletes in them. Every run shows what is set aside and when it goes
   ([what the backup sets aside](reruns_and_moves.md#what-the-backup-sets-aside-and-for-how-long)).
-- **Otherwise nothing on the destination is deleted.** A file whose source changed
-  is reported; with `--update-changed` the old copy is MOVED to the versions
-  folder first, never overwritten in place. The one exception is a new file
-  identical byte for byte to the old one, which takes its place: nothing is
-  lost, and the versions folder only holds real old versions. The only file the
+- **Otherwise nothing on the destination is deleted.** A file whose source
+  changed is NOT copied without `--update-changed`: the backup keeps the old
+  version
+  ([how the run says it](reruns_and_moves.md#re-runs-changed-files-and-the-versions-folder)).
+  With the option, the old copy is MOVED to the versions folder first, never
+  overwritten in place. The one exception is a new file identical byte for byte
+  to the old one, which takes its place: nothing is lost, and the versions
+  folder only holds real old versions. Do not let another program write into the
+  backup while a run works: a file it puts at the place of a NEW copy after the
+  plan is replaced by that copy. The only file the
   tool removes is its own temp file (`*` + `.pbtmp`): after a failed copy or a
   crash, and the one it writes to test that the destination still takes
   writes (`DEST_CHECK_AFTER_ERRORS`). Nothing already in the versions or the
@@ -38,8 +43,8 @@ added the newer parts. The restore has its own guarantees
   in the same second) gets ` (2)` *(v0.13.2)*, and a moved file never lands
   on a file that is already at its new place. The backup ID file is written
   once and never replaced, also when it cannot be read for a moment
-  *(v0.13.2)*. The one folder the tool removes is one left empty by its own
-  move inside the backup ([reruns_and_moves.md](reruns_and_moves.md#moved-and-renamed-folders)).
+  *(v0.13.2)*. Outside `_photo_backup`, the one folder the tool removes is one left
+  empty by its own move inside the backup ([reruns_and_moves.md](reruns_and_moves.md#moved-and-renamed-folders)).
   A JXL group the manifest no longer wants (`Tiff` / `Jpeg` say copy now) goes
   to the versions folder (the mirror: its trash) only after the plain copy of
   the same file is in the backup (UP_TO_DATE, or recorded by this run) and
@@ -134,7 +139,7 @@ added the newer parts. The restore has its own guarantees
   back whole, and the TIFF did not change meanwhile. Anything else copies the
   TIFF as it is (exit 1): nothing is ever left without a copy. A TIFF copy
   already in the backup leaves only after its JXL is in the backup and in the
-  catalog, to `versions\` (the mirror: its trash). A TIFF export is never
+  catalog, to `originals\` (the mirror: `trash_originals\`). A TIFF export is never
   converted ([tiff_to_jxl.md](tiff_to_jxl.md)). *(rc6)* A copy as it is that a
   new copy as it is replaces keeps its name until the new one is written, on
   the disk and checked, as every changed file; a source edited since its copy as
@@ -145,9 +150,10 @@ added the newer parts. The restore has its own guarantees
   *(rc11)* A TIFF whose JXL would leave part of it out (jxl-photo's
   `jxlphoto-leftout:` mark or its answer:
   [JP-25](jxlphoto_contract.md#jp-25--a-jxl-says-what-it-leaves-out)) is kept as
-  the TIFF only, never as that JXL (exit 0); in an `a>b>c` export selection such
-  a JXL, or one jxl-photo set aside (`_jxlphoto-error.jxl`), never takes its
-  TIFF's place ([how_it_selects.md](how_it_selects.md#export-formats)).
+  the TIFF only, never as that JXL (exit 0); in an `a>b>c` export selection a
+  JXL with that mark, or one jxl-photo set aside (`_jxlphoto-error.jxl`), never
+  takes its TIFF's place; one without a readable mark does
+  ([how_it_selects.md](how_it_selects.md#export-formats)).
 - **The conversions never run inside the backup or a source** *(v0.14.0-rc4)*:
   each one has a folder of its own in `JXL_WORK_DIR` (or `--work-dir`,
   *rc5*) + `JXL_WORK_FOLDER` (the system's temp folder by default; a work
@@ -169,7 +175,7 @@ added the newer parts. The restore has its own guarantees
   in the work folder's path is refused before anything is read, exit 2: jxl-photo
   cannot keep its temp files there (JP-22); so is a work folder so deep that
   jxl-photo's temp folders would be 240 characters or more (Windows hangs a
-  program whose temp folder has 260 when it starts another one).
+  program whose temp folder has 261 or more when it starts another one).
 - **Ctrl+C stops at a safe point, in seconds, and says so** *(v0.14.0-rc5)*:
   at once `Ctrl+C: stopping at a safe point...`; the conversions running are
   ended (with what jxl-photo started), never waited for — their result would be
@@ -178,8 +184,11 @@ added the newer parts. The restore has its own guarantees
   that takes longer says `still stopping: ...` every few seconds. The last line,
   `Stopped (Ctrl+C) ... the disk can be removed`, comes only once the catalog
   is closed. A second Ctrl+C stops waiting (the next run removes what is left
-  in the work folder). A window closed or a power cut loses nothing either: the
-  next run finishes or redoes what was half done. During the conversions the
+  in the work folder). After a window closed or a power cut, the
+  next run finishes or redoes what was half done. **After any stop, run the
+  backup once more before you restore from that disk**: until then the last
+  files copied may lack their catalog row, and a restore neither gives those
+  back nor names them ([restoring.md](restoring.md#after-a-stopped-run)). During the conversions the
   catalog is written after a JXL is put in place once `CONVERT_COMMIT_S` seconds
   passed since the last write, so a hard stop redoes at most that much *(rc10)*.
 - **A resume finishes the saved plan's work, with proof, and nothing else**
@@ -212,7 +221,9 @@ added the newer parts. The restore has its own guarantees
   as it is. The restore checks that SHA-256 again before the JPEG takes its
   name.
 - A copy is written to a temp file next to its final name, verified, then
-  `os.replace`d — a crash never leaves a half file under the final name.
+  `os.replace`d — a crash never leaves a half file under the final name. It
+  keeps the file's date and read-only mark; a hidden mark and side streams
+  (NTFS) are not copied.
 - **A destination that stops taking writes stops the backup** *(v0.12.1)*.
   After `DEST_CHECK_AFTER_ERRORS` failed copies in a row (a USB disk pulled
   out, a full disk) the tool writes and removes a test file of its own on the
@@ -228,8 +239,8 @@ added the newer parts. The restore has its own guarantees
 
 ## The mirror (`mirror_backup.py`)
 
-The mirror removes from the backup what is gone from the source — the one
-exception to "nothing on the destination is ever deleted". Every rule in full:
+The mirror removes from the backup what is gone from the source, which the
+normal backup never does (`--move-orphans` only sets it aside). Every rule in full:
 [mirror.md](mirror.md).
 
 - **Only what it wrote itself:** a file with a catalog row that still has that

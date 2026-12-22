@@ -546,7 +546,7 @@ changing the encoder.
   jxl-photo a folder of its own in the system's temp folder when its own
   folder, next to the target, has a `%`. The same paths also keep the temp
   folder under 240 characters (`_JXL_TEMP_MAX_CHARS`, photo-backup's own rule,
-  not jxl-photo's): Windows hangs a program whose temp folder has 260 when it
+  not jxl-photo's): Windows hangs a program whose temp folder has 261 or more when it
   starts another one (measured, build 26300).
 - **jxl-photo (since 2.31.0-rc3):** every backend checks its effective temp
   folder at the start and exits 2 before touching any file (argparse's usage

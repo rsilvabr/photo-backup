@@ -1,6 +1,6 @@
 # photo-backup — selective backup for photo archives
 
-Backs up the photos you kept, found through the exports you already make: each exported photo with its RAW, camera JPEG, edited TIFF and sidecars, plus its Capture One and NX Studio edits, in the same folder tree. **Read-only on the source, never deletes on the destination** (only the optional mirror does, through a trash), **and checks every copy with SHA-256**, right after it is made and on any later day. Per-folder modes decide how much of the rest comes along. Tested on a 9 TB archive of Capture One, Lightroom and NX Studio sessions from 1991 to 2026.
+Backs up the photos you kept, found through the exports you already make: each exported photo with its RAW, camera JPEG, edited TIFF and sidecars, plus its Capture One and NX Studio edits, in the same folder tree. **Read-only on the source, deletes in the backup only what [a short list](#safety-guarantees) allows, and checks every copy with SHA-256**, right after it is made and on any later day. Per-folder modes decide how much of the rest comes along. Tested on a 9 TB archive of Capture One, Lightroom and NX Studio sessions from 1991 to 2026.
 
 Also keeps **Capture One itself**: the ICC profiles, film curves and styles your edits name, with your presets and workspaces, and a double-click restore for a new computer. [Details](docs/captureone.md).
 
@@ -72,7 +72,7 @@ A `--dry-run` on one of your folders shows what it would take before anything is
 - **One export format per photo**: `jxl>tif>jpg` keeps a photo's JXL; its TIFF when it has no JXL; its JPEG when it has neither ([formats](docs/how_it_selects.md#export-formats)).
 - **Your edits come along**: Capture One `Settings*` and NX Studio `NKSC_PARAM`. Changed `.xmp`, `.cos` and `.nksc` files are updated on every run, the previous version kept in a `versions\` folder ([re-runs](docs/reruns_and_moves.md)).
 - **Different rules per folder, in one run**: a manifest gives each folder its own mode, and `--analyze` shows how many TB each mode would take first ([modes](docs/per_folder_modes.md)).
-- **Never loses anything**: the source is read-only, nothing on the destination is deleted or overwritten in place (the mirror aside), and each copy goes to a temp file, is verified, then renamed ([safety](docs/safety.md)).
+- **Careful with every file**: the source is read-only, the backup deletes only what [a short list](#safety-guarantees) allows, and each copy goes to a temp file, is verified, then renamed ([safety](docs/safety.md)).
 - **A mirror when you want one**: `mirror_backup.py` makes the backup follow a manifest — what is gone from the source leaves the backup too, kept 30 days in a trash first ([mirror](docs/mirror.md)).
 - **TIFF and JPEG on the computer, JPEG XL in the backup**: a developed TIFF, a film scan or any JPEG can be kept as JXL, made by [jxl-photo](https://github.com/rsilvabr/jxl-photo) and proven before it counts; the restore gives the original format back — a JPEG byte for byte ([smaller with jxl-photo](#smaller-with-jxl-photo)).
 - **Checks the space before the first byte**: a run that does not fit stops before copying anything.
@@ -134,7 +134,7 @@ cd photo-backup
 python photo_backup.py
 ```
 
-Windows only: all file I/O uses extended-length `\\?\` paths, so paths longer than 260 characters (Japanese folder names, deep sessions) work. Optional: `python -m pip install rich` gives the menu colours. `mobile_backup.py` also needs [ExifTool](https://exiftool.org/).
+Windows only: all file I/O uses extended-length `\\?\` paths, so paths longer than 260 characters (Japanese folder names, deep sessions) work. Optional: `python -m pip install rich` gives the menu colours. `mobile_backup.py` also needs [ExifTool](https://exiftool.org/). A menu that stops after your choices without a message: a `TMP` path of 261 characters or more blocks it.
 
 ---
 
@@ -154,14 +154,13 @@ python photo_backup.py
   [6] Capture One only (back up, restore, force, undo)
   [7] Manifest (each folder with its own mode)
   [8] Mirror (the backup follows a manifest; removes what is gone, through a trash)
+  [9] Backup space (what is set aside, when it is deleted)
   [0] Exit
 ```
 
 **[1] Back up** asks for the folders, the destination (it lists the connected drives with their free space), the export formats and a few options, then runs a **dry-run**: you read what would be copied, what would not, and whether it fits; only then it asks **"copy now?"**. The next time it shows your choices and asks **"Use these settings?"**: Enter, and the dry-run starts. After a backup it offers to save the settings as a **preset**. The value in `[brackets]` is the default: press Enter to accept it. Every item of the menu: [docs/menu.md](docs/menu.md).
 
 **Unattended (Task Scheduler):** `python photo_backup.py --list-presets` lists the presets, and `python photo_backup.py --run-preset "NIGHTLY"` runs one without questions and without the dry-run step. The backup still refuses to start when the destination drive is missing or too full (exit 2). [How to schedule it](docs/menu.md#unattended-runs-task-scheduler), also [right after jxl-photo](docs/menu.md#run-it-after-jxl-photo).
-
-The menu never copies anything itself: it runs the scripts above with the options you confirmed, so every safety guarantee holds either way.
 
 ---
 
@@ -213,7 +212,7 @@ Modes `1+` to `5+` also copy whole every folder not exported yet. A bigger mode 
 One line each; every rule in full: [docs/safety.md](docs/safety.md).
 
 - **The source is read-only.** Nothing under a `--source` is opened for writing, renamed, deleted, touched or changed.
-- **Nothing on the destination is ever deleted** — except by the mirror (`mirror_backup.py`): only what it wrote itself, and through a trash. A file whose source changed is reported; with `--update-changed` the old copy is moved to the versions folder first, never overwritten in place.
+- **What a backup deletes on the destination:** old versions and TIFF originals past the days you set (default: never) or that you chose, after you type the number of files; and a JPEG copy whose JXL is proven to give its very bytes back. The mirror (`mirror_backup.py`) also removes what is gone from the source: only what it wrote itself, through a trash it empties after 30 days.
 - **Fail closed.** Not enough space, a missing drive, a damaged catalog, a destination inside a source (also through a junction or a `subst` letter), a junction inside the backup: the run stops before the first byte is copied, exit 2.
 - **Nothing is skipped silently.** Every file under a source is in the plan or counted in the summary's `Not copied` table; a folder or file that cannot be read makes the run exit 1.
 - **A copy is never half a file.** It is written to a temp file, verified and put on the disk, and only then given its final name.
@@ -226,15 +225,14 @@ One line each; every rule in full: [docs/safety.md](docs/safety.md).
 
 One line each; the detail is behind each link.
 
-- **Changed originals need `--update-changed`.** Edit settings and sidecars (`.xmp`, `.cos`, `.nksc`, ...) are updated on their own; a changed RAW, JPEG, TIFF or export is reported and left as it is. [More](docs/reruns_and_moves.md#re-runs-changed-files-and-the-versions-folder)
+- **A changed photo is copied again only with `--update-changed`** (menu: "Replace originals/exports that changed since the last backup?", default no). Without it the backup **keeps the old version**, although the summary counts the photo under `replace` and the run ends with 0. Sidecars and edit settings (`.xmp`, `.cos`, ...) are updated on their own. A change that keeps size and date is seen only by [`--verify full`](docs/verifying.md#an-edit-that-keeps-size-and-date). [More](docs/reruns_and_moves.md#re-runs-changed-files-and-the-versions-folder)
 - **Orphans are only reported** (`_orphans.csv`); `--move-orphans` parks those whose original is proven gone in `_photo_backup\orphans\`, which only grows. Old versions (`versions\`) and TIFF originals (`originals\`) are kept until `VERSIONS_KEEP_DAYS` / `ORIGINALS_KEEP_DAYS` (default never; only when space is short); `[9] Backup space` shows them. [More](docs/reruns_and_moves.md#what-the-backup-sets-aside-and-for-how-long)
 - **The check right after each copy reads from Windows' cache**, not from the disk: the real check of the media is a `--verify full` after the backup disk was reconnected or the computer restarted. [More](docs/verifying.md#the-check-right-after-each-copy)
-- **A damaged catalog** stops every run (exit 2): move `_photo_backup\catalog.sqlite` aside and run the backup again; nothing is copied twice. [More](docs/verifying.md#a-damaged-catalog)
+- **A damaged catalog** stops every run (exit 2): move `_photo_backup\catalog.sqlite` aside and run the backup again. Plain copies are not copied again; files kept as JXL are made again, the old JXL go to `versions\`. [More](docs/verifying.md#a-damaged-catalog)
 - **A TIFF or JPEG kept as JXL needs jxl-photo to come back in its format**; the backup keeps a copy of jxl-photo and of photo-backup in `_photo_backup\tools\`, and `--convert-back none` gives the JXL as it is. [More](docs/tiff_to_jxl.md#restoring)
 - **Each backup knows which disk it is**: a preset finds it again when the drive letter changed, and `--expect-backup-id` refuses the wrong disk. [More](docs/verifying.md#which-disk-is-this-backup-id)
 - **The command-line scripts do not keep Capture One's own files**; the menu does. From the command line, also run `captureone_backup.py --dest`. [More](docs/captureone.md)
-- **A folder skipped by its name** (`$RECYCLE.BIN`, `System Volume Information`, `--exclude-folders`) is not read, so it is named in the summary, not counted file by file. [More](docs/safety.md)
-- **Links and junctions are not followed**; they are counted and logged, so you know what is not in the backup. [More](docs/safety.md)
+- **A folder skipped by its name** (`$RECYCLE.BIN`, `System Volume Information`, `--exclude-folders`) is not read: the summary names it. **Links and junctions are not followed**: they are counted and logged. [More](docs/safety.md)
 - **Nothing in `Logs\` is ever removed**, and the big CSVs list only what changed by default. [More](docs/commands_and_settings.md#short-or-full-lists-in-the-csvs-v0131)
 - **Settings live at the top of each script**: edit `selective_backup.py` and the menu follows. [Every setting](docs/commands_and_settings.md#settings)
 
@@ -248,7 +246,7 @@ One line each; the detail is behind each link.
 | [docs/per_folder_modes.md](docs/per_folder_modes.md) | `manifest_backup.py`: the manifest, the modes table column by column, the shipped modes, `--analyze` |
 | [docs/mirror.md](docs/mirror.md) | `mirror_backup.py`: getting a file back, the two modes, what leaves the backup and what never does, the trash, the locks |
 | [docs/tiff_to_jxl.md](docs/tiff_to_jxl.md) | A TIFF, a scan or a JPEG kept as JXL in the backup: profiles, the proof, the restore's choice of formats, moving from FreeFileSync, the programs kept in the backup |
-| [docs/jxlphoto_contract.md](docs/jxlphoto_contract.md) | What jxl-photo must keep doing for photo-backup (仕様書, JP-1 to JP-24), the minimum version, the contract test |
+| [docs/jxlphoto_contract.md](docs/jxlphoto_contract.md) | What jxl-photo must keep doing for photo-backup (仕様書, JP-1 to JP-26), the minimum version, the contract test |
 | [docs/menu.md](docs/menu.md) | The interactive menu item by item, unattended runs, running after jxl-photo, the menu's settings |
 | [docs/commands_and_settings.md](docs/commands_and_settings.md) | Every option and setting of `selective_backup.py`, the logs and CSVs, exit codes |
 | [docs/safety.md](docs/safety.md) | Every safety guarantee in full |
@@ -273,7 +271,7 @@ One line each; the detail is behind each link.
 - **TIFF and JPEG as JPEG XL in the backup** (`Tiff`, `Jpeg` columns): a JPEG comes back byte for byte, every TIFF page is checked, a layered TIFF stays a TIFF. [tiff_to_jxl.md](docs/tiff_to_jxl.md)
 - **Pause and resume**: Ctrl+C stops in seconds, `--resume` goes on without reading the sources again; after a power cut the next run puts the backup in order.
 - **The backup follows the manifest**: a line set back to `copy` gets its plain copies back; what is set aside is kept as long as you say, and when space is short you choose what to delete.
-- **The export selection reads what jxl-photo says**: a JXL that is not the whole photo never takes the place of its TIFF, JPEG or PNG.
+- **The export selection reads what jxl-photo says**: a JXL it marks as not the whole photo brings the photo's TIFF along (or its JPEG and PNG); one without a readable mark still stands for the TIFF ([more](docs/how_it_selects.md#export-formats)).
 - **The Capture One restore checks where it writes**: it refuses to run where Windows would hide its files from Capture One. [captureone.md](docs/captureone.md)
 - A backup made with v0.14.0-rc9 or rc10: one run with `--reconvert-older` makes its layered TIFFs TIFF again.
 

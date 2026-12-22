@@ -1,7 +1,8 @@
 # Verifying a backup
 
-`--verify quick` checks that each catalogued file still exists with the
-recorded size and mtime; `--verify full` additionally hashes the destination
+`--verify quick` checks that each copy exists with its recorded size, and that
+its original still has the recorded size and date (the date of the copy itself is
+not looked at); `--verify full` additionally hashes the destination
 (and the source when needed) and detects content corruption. Verify never
 copies, never asks for confirmation and never creates the destination
 (destination or catalog missing → exit 2). Use the same selection flags you
@@ -28,8 +29,8 @@ v0.13.1: also when it gave an error while it was read)*, `SOURCE_CHANGED`,
 changed without changing size or mtime — the most important to report),
 `DEST_NOT_FROM_SOURCE` *(v0.14.0-rc2: a TIFF kept as JXL whose JXL does not say
 it was made from the TIFF the catalog recorded; `--verify full` only)*. A TIFF
-or a JPEG kept as JXL is checked as its JXL (size, date, SHA-256) against the
-file the conversion recorded; a JPEG's JXL has no mark to read, it was proven
+or a JPEG kept as JXL is checked as its JXL (size, SHA-256), its original against
+the file the conversion recorded; a JPEG's JXL has no mark to read, it was proven
 byte for byte when it was made ([tiff_to_jxl.md](tiff_to_jxl.md#verify)). The
 counts go to the console; `_verify.csv` lists every file that is not `OK`
 (`VERIFY_CSV_OK = True` lists the `OK` ones too), and the log gets each of
@@ -40,6 +41,18 @@ With `--verify full`, the backup copy is judged **before** the source: when
 the original was deleted or changed, the copy may be the only one left. A corrupted copy is `DEST_CORRUPT` even if the original is gone; an
 intact one is `SOURCE_MISSING` / `SOURCE_CHANGED` with the detail "backup
 copy hash verified".
+
+### An edit that keeps size and date
+
+Some metadata tools keep a file's date (`exiftool -P`), and the size can stay the
+same too: a scan's date corrected, for example. No backup run and no mirror sees
+such a change, and the backup keeps the old file. `--verify full` names it
+`SOURCE_CORRUPT_SUSPECT` (or `DEST_DIFFERS`, when the catalog has no hash of it).
+If the change was yours, give the file a new date and back up again with
+`--update-changed`. If it was not, do not: with `SOURCE_CORRUPT_SUSPECT` the copy
+in the backup still holds the bytes of the day it was made.
+
+### What is checked
 
 Only the catalog rows under the given sources are checked. The others are
 counted *(v0.12.1)*, without changing the exit code:
@@ -103,9 +116,10 @@ row; a damaged or forged catalog made the restore read a file from outside
 the backup and write it outside `--to`, and `--move-orphans` could have moved
 a file of another folder. The copied files are not touched by this. To go on: move
 `_photo_backup\catalog.sqlite` to another name and run the backup again. The
-files already on the destination are adopted by their size and date (nothing
-is copied again) and the next `--verify full` records their hashes again from
-the originals. What is lost is the old hashes: until that verify, a copy
+plain copies already on the destination are adopted by their size and date (not
+copied again) and the next `--verify full` records their hashes again from
+the originals. Files kept as JXL are converted again: the new catalog does not
+know what the old JXL were made from, and those go to `versions\`. What is lost is the old hashes: until that verify, a copy
 damaged earlier cannot be told from a good one.
 
 ## Rolling verify

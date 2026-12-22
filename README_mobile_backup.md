@@ -22,6 +22,8 @@ Then sync the mirror to the phone with FreeFileSync (or anything else).
 `EXIFTOOL` at the top of the script): it reads the shot time of each photo.
 Without it, or when it fails or times out for a file, that file is numbered by
 name for now, the run exits 1, and the next run reads it again *(v0.1.2)*.
+Keep your temp folder (`TMP`) on a path of plain Latin letters: on a Japanese one
+ExifTool never gets its list, so no shot time is read, in any run.
 
 ## Usage
 
@@ -80,8 +82,8 @@ read, so a drive that is not connected costs nothing *(v0.1.3)*.
 
 ## Sync rules
 
-The destination is a **mirror**, unlike `selective_backup.py`, which never
-deletes: every phone file can be made again from the archive.
+The destination is a **mirror**, unlike `selective_backup.py`, which keeps what
+is gone from the source: every phone file can be made again from the archive.
 
 - new photo → copied (temp file + size check + rename into place). The copy
   keeps the photo's date and never its read-only attribute. A photo that
@@ -142,7 +144,9 @@ Only files this job wrote are ever renamed or deleted. It records them in
 `<dest>\.mobile_backup\state.json`. Anything else in an album folder is
 left alone. If a new number would land on such a file, the whole album is
 skipped and reported. The same happens when one of our files was modified on
-the destination. The sources are only read.
+the destination so that its size changed; a change that keeps the size is not
+seen, and that file is renamed, replaced or deleted as ours. The sources are only
+read.
 
 What the state records *(v0.1.3)*:
 

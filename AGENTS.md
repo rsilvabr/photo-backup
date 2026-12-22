@@ -155,7 +155,7 @@ from the command line. A future job (e.g. a full mirror) is a new
   `_record_not_converted` at the end of `_convert_all`, only for a kind (JPEG,
   TIFF) this run converted at least one of (`NOT COUNTED` else); jxl-photo's
   temp folder stays under `_JXL_TEMP_MAX_CHARS` (240: Windows hangs a program
-  whose TEMP is 260+ characters when it starts a child) — `_work_dir_errors`
+  whose TMP is 261+ characters when it starts a child) — `_work_dir_errors`
   / `_work_root` refuse a work folder that deep, the restore takes its own
   temp folder beside a deep target (since jxl-photo 2.31.0-rc4 jxl-photo
   refuses a TMP of 261+ itself, exit 2: contract item JP-24, a second guard
@@ -568,7 +568,8 @@ from the command line. A future job (e.g. a full mirror) is a new
   neither changed since (`_apply_hash_adoptions`). Its bytes are never written;
   a read-only one whose date would have to change is left as it is in that run
   (`held`: not adopted, not replaced, never made writable). A file whose source changed
-  is reported; with `--update-changed` the old copy is MOVED to the versions
+  is not copied without `--update-changed` (`SKIP CHANGED` in the log; the summary
+  counts it under `replace` all the same, exit 0); with it the old copy is MOVED to the versions
   folder first, never overwritten in place. A new file identical byte for byte
   to the old copy takes its place instead: `_handle_old_copy` compares the old
   copy with the hash of the bytes really copied (`before_final`, the last step
@@ -579,9 +580,9 @@ from the command line. A future job (e.g. a full mirror) is a new
   `_dest_accepts_writes` writes in `CATALOG_FOLDER` to test the destination
   after `DEST_CHECK_AFTER_ERRORS` failed copies in a row (a test that fails
   stops the copy and the reading, exit 1). The one
-  exception: a folder left empty by one of our own moves (a detected
-  move/rename, or `--move-orphans`) is removed with `os.rmdir` — never a
-  file, and never anything inside `CATALOG_FOLDER`. Nothing already in
+  folder removed outside `CATALOG_FOLDER` is one left empty by one of our own
+  moves (a detected move/rename, or `--move-orphans`), with `os.rmdir` — never a
+  file there (the run folders past their days are above). Nothing already in
   `versions\` or `orphans\` is replaced either: `_move_aside` renames with
   `_rename_no_clobber` and takes ` (2)`, ` (3)`, ... when a name is taken (two
   runs started in the same second share a stamp); a detected move uses

@@ -14,10 +14,16 @@ On every run, each planned file is compared against the destination:
   FreeFileSync or Explorer), a row with
   `sha256 = NULL` is added; `--verify full` fills the hash later. A row whose
   size/mtime no longer match is refreshed the same way.
-- otherwise → `CHANGED`: reported and NOT copied, unless `--update-changed`
-  is given. With `--update-changed`, the old copy is moved to
+- otherwise → `CHANGED`: **NOT copied, unless `--update-changed` is given** (menu:
+  "Replace originals/exports that changed since the last backup?", default no).
+  The backup then keeps the old version, run after run. The summary counts the
+  file under `replace (changed; ...)` all the same, and the run ends with 0;
+  `SKIP CHANGED <file>` in the log says that it was not copied. With
+  `--update-changed`, the old copy is moved to
   `<dest>\_photo_backup\versions\<YYMMDD_HHMMSS>\<rel>` and the new file is
-  copied. Nothing in the destination is ever overwritten in place.
+  copied. An old copy is never overwritten in place.
+- A change that keeps the size and the date is not seen by any backup run
+  ([what to do](verifying.md#an-edit-that-keeps-size-and-date)).
 - **Same bytes, new date.** Capture One rewrites every `.cos` of a folder it
   opens, without changing them. Such a file is still copied, but when the bytes
   copied are identical to the old copy, the old copy is not kept in the versions
@@ -128,8 +134,15 @@ was read, is whole and was made from the very bytes the row recorded. Any other 
 without a file stays, is named as before, and the log says why (`ROW KEPT`): the
 source changed before the next run, the row never had a SHA-256 (a copy adopted
 and never verified: run `--verify full` once before a big migration), a JXL that is
-damaged or cannot be read, a file no longer planned. Ctrl+C leaves none of this:
+damaged or cannot be read, a TIFF's JXL made by a jxl-photo older than 2.31.2-dev2
+(`--reconvert-older` makes it again). The row of a file no longer planned stays
+too, without a `ROW KEPT` line. Ctrl+C leaves none of this:
 stop a migration with it, not by closing the window.
+
+**Plain copies.** Their rows are written every `FLUSH_BATCH_FILES` (50) files: a
+hard stop leaves the last ones without a row, Ctrl+C sometimes the last one. The
+next run records them; before it, a restore leaves them out
+([after a stopped run](restoring.md#after-a-stopped-run)).
 
 ## What the backup sets aside, and for how long
 
@@ -230,8 +243,9 @@ everything again and leaving the old copy behind, the tool:
    moves (`MOVE old\path -> new\path`);
 3. moves it into the new place, updates the catalog and removes the folders
    that the move left empty — up to (not including) the destination root.
-   This is the **only** case where the tool removes a folder on the
-   destination, and it never removes a file; anything that does not match is
+   Moves like this one (`--move-orphans` and the mirror's removals too) are the
+   **only** case where the tool removes a folder outside `_photo_backup`, and
+   only an empty one; anything that does not match is
    copied as new (`MOVE REJECTED ...: content differs`).
 
 `--no-detect-moves` turns the whole detection off (everything is copied
@@ -249,8 +263,8 @@ everything is then copied again.
 A folder half copied by FreeFileSync, or by hand, holds files this backup did not write:
 no catalog row. Today a file there with the source's size and date is adopted (a row
 without a hash, `--verify full` fills it); the same size with another date is a
-changed file (reported, or moved to `versions\` and copied again with
-`--update-changed`).
+changed file (left as it is; with `--update-changed` moved to `versions\` and
+copied again).
 
 `--adopt-by-hash` (or `ADOPT_BY_HASH = True` at the top of `selective_backup.py`) asks
 for proof instead: for every such file the source and the backup file are both read

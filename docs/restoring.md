@@ -29,7 +29,7 @@ A target folder with a `%` in its path, or one so deep that jxl-photo's temp
 folder beside it would be 240 characters or more: jxl-photo's temp files go to
 a folder of their own in the system's temp folder, removed after
 (*v0.14.0-rc6*). ExifTool reads a `%` in a file name as a format code (JP-22),
-and Windows hangs a program whose temp folder has 260 characters when it
+and Windows hangs a program whose temp folder has 261 characters or more when it
 starts another one: a TIFF there waited `JXL_TIMEOUT_MIN` and failed.
 
 *(v0.14.0-rc7)* With jxl-photo 2.31.0-rc3 or newer (and `JXLPHOTO_SERVE`) the
@@ -92,6 +92,15 @@ the console, in the log and in `<log>_restore.csv`:
   or a folder that is a junction or a link into the backup, *v0.13.2*), or
   another error; all exit 1;
 - an `--only` that matches nothing also makes the run exit 1.
+
+### After a stopped run
+
+Run the backup once more before you restore. The restore gives back the files that
+have a row in the catalog, and a run that was stopped can leave files without one:
+Ctrl+C sometimes the last file, a hard stop (a power cut, a window closed) those
+copied since the catalog was last written (every 50 files). They are not restored
+and **not named**, and the exit code can be 0. The next backup run puts it right. If
+the source is gone, copy them out of the backup by hand: the folders are the same.
 
 ### One file in the backup twice
 

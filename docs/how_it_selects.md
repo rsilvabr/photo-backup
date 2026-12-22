@@ -81,7 +81,7 @@ What they cannot do is the choice in the session above: `DSC_9360.NEF` and `DSC_
 
 - **The originals of what you exported.** Each export is matched to the real file names beside the export folder: `DSC_9360_ProPhoto-g22_v1.jxl` → `DSC_9360.NEF`, `.JPG`, `.xmp`. Nikon's `DSC_` and `_DSC`, Canon's `IMG_`, film scans and phone names all work; a name is never cut at the first underscore. [How a photo is selected](#how-a-photo-is-selected).
 - **One export format per photo.** `jxl>tif>jpg` keeps a photo's JXL; its TIFF when it has no JXL; its JPEG when it has neither — per photo, not per folder. [Export formats](#export-formats).
-- **No camera photo left without a copy.** When the photos you did not export come along too, a manifest's `Originals=raw` keeps every RAW with its sidecars, and a JPEG, TIFF, PNG, HEIC or PSD only when no RAW of the same photo is beside it: a JPEG-only or TIFF-only photo is kept, the JPEG twin of a RAW or a TIFF developed from it is not. [Originals that were not exported](#originals-that-were-not-exported---unselected).
+- **No camera photo left without a copy.** When the photos you did not export come along too, a manifest's `Originals=raw` keeps every RAW with its sidecars, and a JPEG, TIFF, PNG, HEIC or PSD only when no RAW of the same photo is beside it: a JPEG-only or TIFF-only photo is kept, the JPEG twin of a RAW or a TIFF developed from it is not. Kinds the script does not know (`.psb`, `.rwl`, `.fff`, videos) are only counted. [Originals that were not exported](#originals-that-were-not-exported---unselected).
 - **A checksum from the day of the copy.** The catalog keeps the SHA-256 of every file copied, so `--verify full` tells a damaged backup copy from an original that changed without changing its date (bit rot). Comparing the two sides only says that they differ. [Verifying a backup](verifying.md).
 
 **Different rules per folder, in one run.** A manifest CSV gives each folder its own mode — old years whole, recent years with their exports and originals — and every mode starts from the export selection above, then adds the originals that were not exported, `_OUTTAKES_KEEP`, `_OUTTAKES` or the whole folder. `--analyze` shows how many TB each mode would take before you choose. [Per-folder modes](per_folder_modes.md).
@@ -137,7 +137,11 @@ right before a separator (`_`, `-`, `.`, space, `(`) and equals an anchor:
 
 The keys of an export file that has no matching original are recorded as
 `?<stem>` and listed in `_unmatched.csv`; such files are still copied (film
-scans renamed on export end up there).
+scans renamed on export end up there). So is the export of a photo whose only
+original is of a kind not in `ANCHOR_EXTENSIONS` (Leica's `.rwl`, a `.psb`): the
+export is copied, **the original is not**, only counted under *unselected
+originals*. Add the extension to `RAW_EXTENSIONS` at the top of
+`selective_backup.py` and it is found.
 
 A direct file of the session is copied as category `source` when any prefix
 of its stem matches a selected key. This also covers `DSC_9360.NEF.xmp`
@@ -162,7 +166,7 @@ all 6. Mixing `>` and `+`, an unknown group name or an empty spec is a usage
 error (exit 2). Files dropped by the filter (or by
 `--exclude-export-subfolders`) are counted in the summary and the log.
 
-**A JXL that is not the whole photo never stands in for what it was made from** *(v0.14.0-rc11)*.
+**A JXL jxl-photo marks as not the whole photo never stands in for what it was made from** *(v0.14.0-rc11)*.
 With `a>b>c`, two kinds of JXL do not count as "the photo's JXL":
 
 - **A JXL jxl-photo set aside**, `<name>_jxlphoto-error.jxl` (its pixels failed
@@ -195,6 +199,10 @@ With `a>b>c`, two kinds of JXL do not count as "the photo's JXL":
   photo has no TIFF to bring, every JPEG and PNG of it comes along. A mark for
   metadata only (`jxlphoto-leftout:metadata:...`) brings no JPEG: one comment
   would double every phone export.
+- **A JXL without a readable mark stands in for the TIFF**, whatever it is: an
+  empty or damaged JXL, one whose mark is in a compressed (`brob`) box (`cjxl` run
+  on a JXL, or ExifTool with `-api Compress=1`), or a small copy (sRGB, mobile)
+  whose master is gone. The TIFF is then counted under *export files filtered*.
 - **A limit:** a TIFF beside a JXL **without** a mark is not selected. That is
   the right choice for a TIFF converted in place, but it also leaves out an
   original jxl-photo copied beside an older JXL when the photo was exported
@@ -260,8 +268,9 @@ left out: `jxl-photo derivatives (their master is copied ...)`.
   prefix matches an unselected RAW of that folder.
 - `raw_or_jpeg`: `raw`, plus every JPEG (`.jpg`, `.jpeg`), TIFF, PNG, HEIC
   (`.heic`, `.heif`, `.hif`) or PSD that has no RAW of the same photo beside
-  it, and the sidecars of those photos — no photo is left without a copy
-  *(v0.12.1: the TIFF, PNG, HEIC and PSD too)*. "The same photo" is the rule of
+  it, and the sidecars of those photos *(v0.12.1: the TIFF, PNG, HEIC and PSD
+  too)*. No photo of these kinds is left without a copy; a kind not in
+  `ANCHOR_EXTENSIONS` (`.psb`, `.rwl`, `.fff`, videos) is not copied, only counted. "The same photo" is the rule of
   the photo key: `DSC_4321_NXstudio.TIF` beside `DSC_4321.NEF`, or
   `P1010099.tif` beside `P1010099.ORF`, is that RAW's photo and stays out;
   `X (2).tif` is another file, not a variant of `X.NEF`, and is kept.

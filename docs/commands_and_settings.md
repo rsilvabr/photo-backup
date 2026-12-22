@@ -45,7 +45,7 @@ selective_backup.py --source PATH [--source PATH ...] --dest PATH [options]
 | `--no-derivatives` | skip those JXLs, whatever `COPY_JXLPHOTO_DERIVATIVES` says *(v0.12.1; the menu always passes one of the two)* |
 | `--exclude-folders NAMES` | `;`-separated folder names skipped anywhere |
 | `--verify-copy {none,size,hash}` | verification of each copy (default `hash`; [what it catches](verifying.md#the-check-right-after-each-copy)) |
-| `--update-changed` | move a changed destination file to the versions folder before copying the new one ([re-runs](reruns_and_moves.md)) |
+| `--update-changed` | copy again what changed on the source, the old copy moved to the versions folder first. Without it a changed RAW, JPEG, TIFF or export is not copied ([re-runs](reruns_and_moves.md)) |
 | `--no-auto-update` | do not update changed edit settings/sidecars (`AUTO_UPDATE_EXTENSIONS`) unless `--update-changed` is given |
 | `--no-detect-moves` | copy a moved/renamed file again instead of moving its backup copy |
 | `--move-orphans` | move backup files whose source is proven gone into `_photo_backup\orphans\<stamp>` (real copies only; nothing in a run with an error in its plan, or one the destination stopped; see [Orphans](reruns_and_moves.md#orphans)) |
@@ -278,7 +278,7 @@ manifest still writes its 83 MB every time.
 
 | Code | Meaning |
 |---|---|
-| 0 | everything fine (also a dry-run without read errors) |
+| 0 | everything fine (also a dry-run without read errors). Also when changed files were not copied because `--update-changed` was not given (`SKIP CHANGED` in the log) |
 | 1 | finished with file errors or unreadable folders (a dry-run too; a `--resume` of a plan whose run had unreadable folders too, *v0.14.0-rc10*), the destination stopped taking writes, or verify found a problem |
 | 2 | aborted before copying: usage error (a `--space-margin-gb` or `--max-gb` that is not a number, *v0.13.2*), not enough space, destination not available, a destination that is really inside a source (a junction or a `subst` letter, *v0.13.2*), no confirmation, bad or damaged catalog (a row leading outside the backup too, *v0.13.2*), a plan that would write into `_photo_backup`; 2 also when the Python is older than 3.12 (the message names the Python that ran); a `--resume` that is refused (no saved plan, nothing to resume, a plan that does not match), *v0.14.0-rc10* |
 | 130 | interrupted with Ctrl+C (partial summary; the temp file is removed; a verify keeps what it had checked). Since *v0.14.0-rc5* it says so at once, ends the conversions running instead of waiting for them, writes the catalog and ends with `Stopped (Ctrl+C) ... the disk can be removed` ([safety.md](safety.md)) |
