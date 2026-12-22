@@ -38,7 +38,7 @@ def test_changed_skipped_then_versioned(tmp_path):
     assert dest_nef.exists()
     make_tree(tmp_path, {"G/2025/shoot/_DSC6489.NEF": 500})
     old_content = dest_nef.read_bytes()
-    assert selective_backup.main(argv_for(source, dest, tmp_path, "--yes")) == 0
+    assert selective_backup.main(argv_for(source, dest, tmp_path, "--yes")) == 1    # and said
     assert dest_nef.read_bytes() == old_content
     assert "SKIP CHANGED" in latest_log(tmp_path / "logs")
     assert selective_backup.main(argv_for(source, dest, tmp_path, "--yes", "--update-changed")) == 0

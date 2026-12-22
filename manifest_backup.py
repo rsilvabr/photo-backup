@@ -405,6 +405,12 @@ def _backend_args(parsed, rows, dest):
                  getattr(parsed, "originals_keep_days", sb.ORIGINALS_KEEP_DAYS))]
     if parsed.update_changed:
         argv.append("--update-changed")
+    if getattr(parsed, "changed", None):    # the mirror's args have none of these three
+        argv += ["--changed", parsed.changed]
+    if getattr(parsed, "allow_mass_change", False):
+        argv.append("--allow-mass-change")
+    if getattr(parsed, "changed_report", None):
+        argv += ["--changed-report", parsed.changed_report]
     if getattr(parsed, "no_convert", False):
         argv.append("--no-convert")
     if getattr(parsed, "retry_conversions", False):
@@ -639,7 +645,21 @@ def build_parser():
                              "options must be the plan's; no orphans, moves or deletions; "
                              "refused, exit 2, when the plan does not match")
     parser.add_argument("--update-changed", action="store_true",
-                        help="move a changed destination file to the versions folder first")
+                        help="replace every changed file, the old copy to versions\\; also makes "
+                             "again a JXL of another profile, and sets older JXL aside (more than "
+                             "--changed replace)")
+    parser.add_argument("--changed", choices=sb.CHANGED_ANSWERS, default=None,
+                        help="the photos that changed on the source since they were backed up: "
+                             "replace, keep (exit 0) or ask (also with --yes). Not given: a "
+                             "person is asked; with --yes they stay, are named, and the exit "
+                             "code is 1")
+    parser.add_argument("--allow-mass-change", action="store_true",
+                        help="replace the changed photos also when they are more than "
+                             "CHANGED_ODD_MIN and more than CHANGED_ODD_PERCENT of the files "
+                             "compared, without typing their number")
+    parser.add_argument("--changed-report", default=None, metavar="FILE",
+                        help="write what this run knows about the changed photos to this file "
+                             "(JSON; for the menu)")
     parser.add_argument("--no-auto-update", dest="auto_update", action="store_false",
                         default=sb.AUTO_UPDATE,
                         help="do not update changed edit settings/sidecars "

@@ -836,7 +836,7 @@ def test_g0_stopped_before_the_old_files_leave(bk, monkeypatch, name, change):
     code, said, _detail = restore(bk)
     assert code == 0 and got(bk, name) == 1, said
     before = len(calls_of(bk, name))
-    assert run(bk, "jxl") == 0
+    assert run(bk, "jxl") == (1 if change == "changed" else 0)      # it waits for an answer
     assert "DAMAGED" not in latest_log(bk.logs) and len(calls_of(bk, name)) == before
 
 
@@ -1409,7 +1409,7 @@ def test_i5_a_sound_old_jxl_still_waits_for_update_changed(bk):
         write(bk, name, 2)
     tree = snapshot(bk.dest / "2019")
     shift_dates(bk, *[rel for rel in rows(bk) if rel.endswith(".jxl")])     # a clone, too
-    assert run(bk, "jxl") == 0
+    assert run(bk, "jxl") == 1
     log = latest_log(bk.logs)
     assert log.count("SKIP CHANGED") == 3 and "DAMAGED" not in log
     assert {rel: item[2] for rel, item in snapshot(bk.dest / "2019").items()} == {

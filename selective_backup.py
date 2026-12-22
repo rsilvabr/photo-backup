@@ -115,6 +115,10 @@ VERIFY_COPY = "hash"                # default --verify-copy: none | size | hash
 ADOPT_BY_HASH = False               # default --adopt-by-hash: adopt a backup file that has no row only when its
                                     # bytes are the source's (both are read); same size, other date: adopted, its
                                     # date set to the source's (a backup made by another program)
+CHANGED_ODD_MIN = 500               # backup: more changed photos than this, and more than CHANGED_ODD_PERCENT of
+CHANGED_ODD_PERCENT = 20            # the files compared, are no normal day (a clock, a cloned disk, a program that
+                                    # damaged or encrypted them): a person types their number, and a run without
+                                    # one leaves them, whatever was answered before (--allow-mass-change)
 CHECK_MAX_GB = 50                   # backup: files whose date in the backup is not the one it recorded are read,
                                     # to tell a new date from a damaged file: at most this much a run
                                     # (--check-gb); the next runs go on; 0 = no limit
@@ -923,6 +927,9 @@ class FileStatus:
                                 # there" nor for "changed"; left as it is (`held` too), exit 1 (v0.14.1)
     unread: bool = False        # its date in the backup is not the recorded one, and it was not read in
                                 # this run (CHECK_MAX_GB, a dry run): left as it is (`held` too)
+    stored: tuple = None        # a changed photo: (size, mtime_ns) of the version the backup holds, or None
+                                # when that is not known (_mark_changed)
+    unrecorded: bool = False    # ... the backup never recorded it: another program's copy
     dated: tuple = None         # a sound plain copy whose date somebody changed: (its (size, date) when
                                 # it was read, the date it gets back, None or what a row without a
                                 # SHA-256 gets: _source_now)
@@ -1832,6 +1839,12 @@ def _validate_usage(args):
         errors.append("--verify cannot be combined with --dry-run")
     if args.verify and args.update_changed:
         errors.append("--verify cannot be combined with --update-changed")
+    answer = getattr(args, "changed", None)
+    if args.verify and answer:
+        errors.append("--verify cannot be combined with --changed")
+    if answer == "keep" and args.update_changed:
+        errors.append("--changed keep cannot be combined with --update-changed: one leaves the "
+                      "changed photos, the other replaces them")
     if args.verify and args.move_orphans:
         errors.append("--move-orphans cannot be combined with --verify")
     if getattr(args, "resume", False):
@@ -2274,6 +2287,252 @@ def _put_dates_back(statuses, args, catalog, log):
                    else ""))
 
 
+# ---- Changed photos: what is said, what is asked (v0.14.1) -------------------------------
+_CHANGED_SHOWN = 5              # names in the question itself
+_CHANGED_LISTED = 50            # ... after `list`; all of them are in _changed.csv
+_CHANGED_REPORT = "photo-backup changed photos"     # the "tool" of --changed-report's file
+
+
+@dataclass
+class _Changed:
+    """What a run knows about the photos that changed on the source."""
+    photos: list                # their statuses (_changed_photos)
+    compared: int               # the files that could have changed: not new, no sidecar
+    odd: bool = False           # far too many (CHANGED_ODD_MIN, CHANGED_ODD_PERCENT)
+    same_size: int = 0
+    shift: str = ""             # nine in ten differ by the same time: "9 h 0 min later"
+    csv: str = None
+
+    @property
+    def count(self):
+        return len(self.photos)
+
+    @property
+    def nbytes(self):
+        return sum(status.planned.size for status in self.photos)
+
+    def noun(self, count=None):
+        """`photos`, or `files` when some of them are sidecars (--no-auto-update)."""
+        word = "file" if any(os.path.splitext(status.planned.rel)[1].casefold()
+                             in AUTO_UPDATE_EXTENSIONS for status in self.photos) else "photo"
+        return word if (self.count if count is None else count) == 1 else word + "s"
+
+
+def _own_rel(planned):
+    """The file's own name in the backup: without the .jxl of one kept as JXL."""
+    return planned.rel[:-len(".jxl")] if planned.convert else planned.rel
+
+
+def _mark_changed(statuses, groups, rows_by_key, args):
+    """The statuses with what is known of the backup's version of each changed photo
+    (`stored`, `unrecorded`): from its row, its JXL group's source, else the file."""
+    result = list(statuses)
+    marked = {id(status) for status in _changed_photos(statuses, args)}
+    for index, status in enumerate(statuses):
+        if id(status) not in marked:
+            continue
+        key = _own_rel(status.planned).casefold()
+        group = groups.get(key) if status.planned.convert else None
+        row = rows_by_key.get(key)
+        if group:
+            stored = group[0].source_size, group[0].source_mtime_ns
+        elif row is not None:
+            stored = row.size, row.mtime_ns
+        else:
+            stored = _listed_or_stat(status.dst[:-len(".jxl")] if status.planned.convert
+                                     else status.dst, None)
+        result[index] = _replace_fields(status, stored=stored,
+                                        unrecorded=not group and row is None)
+    return result
+
+
+def _changed_facts(statuses, args):
+    photos = _changed_photos(statuses, args)
+    compared = sum(1 for status in statuses if status.status != ST_NEW and os.path.splitext(
+        status.planned.rel)[1].casefold() not in AUTO_UPDATE_EXTENSIONS)
+    facts = _Changed(photos, compared)
+    if not photos:
+        return facts
+    facts.odd = (len(photos) > CHANGED_ODD_MIN
+                 and len(photos) * 100 > CHANGED_ODD_PERCENT * max(compared, 1))
+    facts.same_size = sum(1 for status in photos
+                          if status.stored and status.stored[0] == status.planned.size)
+    minutes = collections.Counter(
+        round((status.planned.mtime_ns - status.stored[1]) / 60e9)
+        for status in photos if status.stored)
+    if minutes:
+        shift, times = minutes.most_common(1)[0]
+        if shift and times * 10 >= 9 * len(photos):
+            hours, rest = divmod(abs(shift), 60)
+            facts.shift = f"{_num(hours)} h {rest} min {'later' if shift > 0 else 'earlier'}"
+    return facts
+
+
+def _changed_dates(status):
+    """"now 2026-12-20, in the backup 2026-12-04"; with the time when it is the same day, and
+    the size when it is the same minute."""
+    planned, stored = status.planned, status.stored
+    now = _csv_date(planned.mtime_ns)
+    if stored is None:
+        return f"now {now[:10]}, in the backup: not known"
+    then = _csv_date(stored[1])
+    if now[:10] != then[:10]:
+        return f"now {now[:10]}, in the backup {then[:10]}"
+    if now[:16] != then[:16]:
+        return f"now {now[:16]}, in the backup {then[:16]}"
+    return f"now {_num(planned.size)} bytes, in the backup {_num(stored[0])}"
+
+
+def _changed_names_lines(photos, most):
+    lines = [f"    {_own_rel(status.planned):<48} {_changed_dates(status)}"
+             for status in photos[:most]]
+    if len(photos) > most:
+        lines.append(f"    ... and {_num(len(photos) - most)} more")
+    return lines
+
+
+def _changed_lines(facts, days, room=""):
+    """The text above the question. `days`: VERSIONS_KEEP_DAYS of this run; `room`: a
+    sentence when a yes needs more space than there is."""
+    count, one = _num(facts.count), facts.count == 1
+    size = _gb(facts.nbytes)
+    if facts.odd:
+        percent = facts.count * 100 // max(facts.compared, 1)
+        lines = [f"!! {count} of {_num(facts.compared)} {facts.noun()} look changed ({percent} %). "
+                 f"That is not a normal day."]
+        facts_said = []
+        if facts.same_size:
+            facts_said.append(f"{_num(facts.same_size)} have the same size: perhaps only their "
+                              f"date is new.")
+        if facts.shift:
+            facts_said.append(f"Nearly all are {facts.shift}.")
+        if facts_said:
+            lines.append("   " + " ".join(facts_said))
+        lines += ["   Usual causes: the photos were copied or restored to another disk, a clock or "
+                  "a time zone changed, or a",
+                  "   program touched every date. Look at a few of them first. Saying no loses "
+                  "nothing."]
+        if days == 0:
+            lines.append("   Their old versions would be DELETED (VERSIONS_KEEP_DAYS = 0).")
+        return lines + ([f"   {room}"] if room else [])
+    lines = [f"{count} {facts.noun()} changed on the source since {'it was' if one else 'they were'} "
+             f"backed up ({size}).",
+             f"The backup still holds {'its' if one else 'their'} OLD version:"]
+    lines += _changed_names_lines(facts.photos, _CHANGED_SHOWN)
+    copied = "it is copied, and the old version" if one else "they are copied, and the old versions"
+    if days == 0:
+        lines.append(f"Yes: {copied} {'is' if one else 'are'} DELETED (VERSIONS_KEEP_DAYS = 0); "
+                     f"you type {'its' if one else 'their'} number.")
+    else:
+        kept = ("until the disk is short of space" if days is None
+                else f"for {_num(days)} day{'' if days == 1 else 's'}")
+        lines.append(f"Yes: {copied} go{'es' if one else ''} to versions\\, kept {kept}.")
+    lines.append(f"No:  the backup keeps the old version{'' if one else 's'}, and asks again next "
+                 f"time.")
+    return lines + ([room] if room else [])
+
+
+def _changed_prompt(count, nbytes, odd, enter_yes, remember=False):
+    """The last line of the question; `remember`: the menu's, which stores always / never."""
+    if odd:
+        return (f"To replace them all ({_gb(nbytes)} are written again), type {count}. "
+                f"Enter leaves them; new photos are copied")
+    hint = "Y/n, Enter = yes" if enter_yes else "y/N, Enter = no"
+    return (f"Replace {'it' if count == 1 else 'them'}? [{hint}; list = all names"
+            + ("; always / never = remember it" if remember else "") + "]")
+
+
+def _read_changed_answer(text, count, odd, enter_yes, remember=False):
+    """What was typed: "replace", "keep", "list", (with `remember`) "always" / "never", or
+    None = not understood. Far too many changes: only their number replaces them."""
+    text = text.strip().casefold()
+    if text in ("l", "list"):
+        return "list"
+    if odd:
+        if re.sub(r"[\s.,]", "", text) == str(count):
+            return "replace"
+        return "keep" if text in ("", "n", "no", "nao", "não") else None
+    if not text:
+        return "replace" if enter_yes else "keep"
+    if text in ("y", "yes", "s", "sim"):
+        return "replace"
+    if text in ("n", "no", "nao", "não"):
+        return "keep"
+    return text if remember and text in ("always", "never") else None
+
+
+def _ask_changed(facts, args, log):
+    """The question about the changed photos, on the console. "replace", "keep", or None = no
+    answer at all (a closed console, Ctrl+C): the run stops, nothing changed."""
+    days = getattr(args, "versions_keep_days", None)
+    enter_yes = not facts.odd and days != 0
+    log.out("")
+    for line in _changed_lines(facts, days):
+        log.out(line)
+    while True:
+        try:
+            typed = input(_changed_prompt(facts.count, facts.nbytes, facts.odd, enter_yes) + ": ")
+        except (EOFError, KeyboardInterrupt) as exc:
+            print("Aborted.")
+            log.log("Aborted (no answer)" if isinstance(exc, EOFError) else "Aborted (interrupted)")
+            return None
+        answer = _read_changed_answer(typed, facts.count, facts.odd, enter_yes)
+        if answer == "list":
+            for line in _changed_names_lines(facts.photos, _CHANGED_LISTED):
+                print(line)
+            print(f"All of them: {facts.csv}")
+        elif answer is None:
+            print(f"  Type {facts.count} to replace them, or press Enter to leave them." if facts.odd
+                  else "  Answer y or n (or list).")
+        else:
+            log.log(f"CHANGED PHOTOS: the answer is {answer} ({facts.count})")
+            return answer
+
+
+def _write_changed_csv(facts, args, log):
+    facts.csv = log.csv(
+        "_changed.csv", ["what", "rel", "size_now", "date_now", "size_backup", "date_backup",
+                         "recorded", "src"],
+        [("replaced" if _will_copy(status, args) else "waits", _own_rel(status.planned),
+          status.planned.size, _csv_date(status.planned.mtime_ns),
+          status.stored[0] if status.stored else "",
+          _csv_date(status.stored[1]) if status.stored else "",
+          "no" if status.unrecorded else "yes", status.planned.src)
+         for status in facts.photos])
+
+
+def _write_changed_report(path, log, **values):
+    """--changed-report: what this run knows about the changed photos, as JSON, for the menu.
+    Only into a new or an empty file, or over a report of ours: never over another file."""
+    try:
+        with contextlib.suppress(FileNotFoundError):
+            if os.path.getsize(_io(path)):
+                with open(_io(path), encoding="utf-8") as handle:
+                    if json.load(handle).get("tool") != _CHANGED_REPORT:
+                        raise ValueError("another program's file")
+        with open(_io(path), "w", encoding="utf-8") as handle:
+            json.dump({"tool": _CHANGED_REPORT, "version": __version__, **values}, handle)
+    except (OSError, ValueError, AttributeError) as exc:
+        log.log(f"WARNING --changed-report {path} was not written: {exc}")
+
+
+def _changed_after(waiting, facts, args):
+    """The line a run ends with when changed photos keep their old version, or None."""
+    if not waiting:
+        return None
+    count, answer = _num(len(waiting)), getattr(args, "changed", None)
+    one = len(waiting) == 1
+    if answer == _CHANGED_ODD:
+        return (f"LOOKS WRONG: {count} of {_num(facts.compared)} {facts.noun()} look changed; none was "
+                f"replaced, the new ones were copied. Look, then run it from the menu.")
+    if answer == "keep":
+        return (f"{count} changed {facts.noun(len(waiting))} keep{'s' if one else ''} "
+                f"{'its' if one else 'their'} old version in the backup, as you chose.")
+    return (f"NOT UP TO DATE: {count} changed {facts.noun(len(waiting))} "
+            f"{'was' if one else 'were'} NOT copied: the backup holds {'its' if one else 'their'} "
+            f"OLD version. Run it from the menu, or with --changed replace.")
+
+
 def _without_conversion(statuses, dest):
     """--no-convert (v0.14.0-rc5: a trip with a slow computer): nothing is
     converted, and nothing already kept as JXL is undone. A JXL group that is
@@ -2675,7 +2934,7 @@ def _put_back_originals(statuses, dest, catalog, log, copied_keys, info):
 
 
 def _retire_undone(statuses, copied_keys, dest, stamp, catalog, log, keep_old_file, info,
-                   update_changed=False):
+                   args):
     """After the copies: the JXL group of a file whose plain copy is in the
     backup (UP_TO_DATE, or recorded by this run: `copied_keys`, {key: the
     SHA-256 of the bytes copied}) leaves -- `keep_old_file` (versions\\, or the
@@ -2684,7 +2943,8 @@ def _retire_undone(statuses, copied_keys, dest, stamp, catalog, log, keep_old_fi
     `source_sha256` (_undo_proof; review 261126, S2). A group of ANOTHER
     version of the file (`undo_older`, or a SHA-256 of the source's bytes --
     copied by this run, adopted, or our row -- that differs) is the old copy of
-    a changed file (final review 261126, SF1): with `update_changed` it leaves
+    a changed file (final review 261126, SF1): with --update-changed, or when its
+    photo itself is replaced in this run (_older_leaves, v0.14.1), it leaves
     as an old version (`UNDONE (older version)`), else it waits (`UNDO
     WAITS`). No proof -- no SHA-256 of the group's source, a copy that cannot
     be read, a file of another program with other bytes -- keeps the group
@@ -2722,7 +2982,7 @@ def _retire_undone(statuses, copied_keys, dest, stamp, catalog, log, keep_old_fi
         if why is not None:
             log.log(f"UNDO SKIPPED {status.planned.rel}: {why}; its JXL stays")
             continue
-        if older and not update_changed:
+        if older and not _older_leaves(status, args):
             info["undo_waits"] += 1
             log.log(f"UNDO WAITS {status.planned.rel}: the JXL is of an older version of the "
                     f"file; --update-changed sets it aside")
@@ -4343,7 +4603,6 @@ def _set_aside_counts(statuses, args, dest=None):
     (rc14): of a group made again it is known (`gone`), of one undone the disk is
     asked when `dest` is given (else counted)."""
     counts = collections.Counter()
-    update_changed = bool(getattr(args, "update_changed", False))
     for status in statuses:
         copying = _will_copy(status, args)
         if status.status == ST_CHANGED and copying and not status.planned.convert:
@@ -4351,7 +4610,7 @@ def _set_aside_counts(statuses, args, dest=None):
         if status.planned.convert and copying:
             counts["versions"] += len(status.old_outputs) - len(status.gone)
         if status.undoes and _plain_copy_coming(status, args):
-            if not status.undo_older or update_changed:
+            if not status.undo_older or _older_leaves(status, args):
                 counts["versions"] += sum(
                     1 for rel in status.undoes if dest is None
                     or _group_file_state(os.path.join(dest, rel)) != "gone")
@@ -4880,8 +5139,52 @@ def _will_copy(status, args):
     if status.status == ST_CHANGED and getattr(status, "reconvert", False):
         return True                     # --reconvert-older is the owner's consent
     if status.status == ST_CHANGED and getattr(status, "broken", None):
-        return True                     # a JXL gone or not its row's: nothing sound to protect
-    return status.status == ST_CHANGED and (args.update_changed or _auto_updated(status, args))
+        return True                     # gone, or not its row's: nothing sound to protect
+    return status.status == ST_CHANGED and (_answered_yes(status, args)
+                                            or _auto_updated(status, args))
+
+
+# args.changed: the answer about the photos that changed on the source (v0.14.1). None =
+# nobody said; "odd" is never given: far too many changed, and no person was there
+CHANGED_ANSWERS = ("ask", "replace", "keep")
+_CHANGED_ODD = "odd"
+
+
+def _answered_yes(status, args):
+    """Whether a CHANGED file may be replaced in this run. `--changed replace` (what a "yes"
+    means) covers what changed on the source, and nothing else: a JXL whose photo is the same
+    and only the profile differs (`settings_only`) is made again by --update-changed alone,
+    and a "yes, replace my 12 photos" never makes thousands of TIFFs again. A "no", or far
+    too many changes with nobody there, holds against --update-changed too."""
+    if status.settings_only:
+        return args.update_changed
+    answer = getattr(args, "changed", None)
+    if answer in ("keep", _CHANGED_ODD):
+        return False
+    return args.update_changed or answer == "replace"
+
+
+def _older_leaves(status, args):
+    """Whether an older JXL (`undo_older`) of this file leaves in this run: with
+    --update-changed, or with its own photo, which this run replaces."""
+    return args.update_changed or (status.status == ST_CHANGED and _will_copy(status, args)
+                                   and _answered_yes(status, args))
+
+
+def _changed_photos(statuses, args):
+    """The files whose SOURCE changed since they were backed up: what the question, the
+    rows, the log, the CSV, the menu's report and the exit code are about -- one list for all
+    of them (v0.14.1). Not one that is damaged in the backup, cannot be asked or read, is
+    held, waits only because its profile differs, or updates itself (a sidecar)."""
+    return [status for status in statuses
+            if status.status == ST_CHANGED and not status.held and not status.broken
+            and not status.unasked and not status.settings_only and not status.reconvert
+            and not status.from_original and not _auto_updated(status, args)]
+
+
+def _waiting(statuses, args):
+    """Those of _changed_photos that this run leaves: the backup keeps their old version."""
+    return [status for status in _changed_photos(statuses, args) if not _will_copy(status, args)]
 
 
 def _adopt_rows(catalog, statuses):
@@ -8039,8 +8342,7 @@ def _copy_all(args, statuses, dest, stamp, catalog, log, stop_info=None, old_cop
             for name in ("undone", "errors"):
                 convert_info.setdefault(name, 0)
             _retire_undone(statuses, copied_keys, dest, stamp, catalog, log,
-                           keep_old_file or _keep_old_file, convert_info,
-                           bool(getattr(args, "update_changed", False)))
+                           keep_old_file or _keep_old_file, convert_info, args)
             if _convert_all(args, statuses, dest, stamp, catalog, log, keep_old_file,
                             convert_info, planned_keys):
                 raise KeyboardInterrupt
@@ -8144,11 +8446,30 @@ def _summary_lines(args, planned, statuses, needed, free, margin, fits, log_path
         if selected:
             lines.append(_summary_row(f"  {label}", len(selected),
                                       sum(s.planned.size for s in selected)))
+    replaced = [status for status in changed if _will_copy(status, args)]
     lines.append(_summary_row(
-        replace_label or "replace (changed; the old copy to versions\\)", len(changed),
-        sum(s.planned.size for s in changed) if changed else None,
+        replace_label or "replace (changed; the old copy to versions\\)", len(replaced),
+        sum(s.planned.size for s in replaced) if replaced else None,
         f"{_num(len(auto))} of them edit settings/sidecars, updated by themselves" if auto
         else ""))
+    waiting = _waiting(statuses, args)
+    if waiting:
+        lines.append(_summary_row(
+            "changed on the source, NOT copied", len(waiting),
+            sum(s.planned.size for s in waiting), "the backup keeps their OLD version"
+            + ("; a real run asks" if args.dry_run and getattr(args, "changed", None) in
+               (None, _CHANGED_ODD) else "")))
+        strangers = [status for status in waiting if status.unrecorded]
+        if strangers:
+            lines.append(_summary_row("  of them never recorded by this backup", len(strangers),
+                                      sum(s.planned.size for s in strangers),
+                                      "another program's copies"))
+    profile = [status for status in changed if status.settings_only
+               and not _will_copy(status, args)]
+    if profile:
+        lines.append(_summary_row("kept as JXL with another profile: stay as they are",
+                                  len(profile), sum(s.planned.size for s in profile),
+                                  "--update-changed makes them again"))
     plain_broken = [status for status in broken if not status.planned.convert]
     broken = [status for status in broken if status.planned.convert]
     if plain_broken:
@@ -8283,7 +8604,7 @@ _RESUME_FORMAT = 1
 _RESUME_KEY_OPTIONS = ("source", "base", "export_formats", "exclude_export_subfolders",
                        "export_name_contains", "exclude_export_names", "unselected", "unexported",
                        "c1_cache", "derivatives", "exclude_folders", "tiff", "jpeg",
-                       "update_changed", "auto_update", "no_convert", "retry_conversions",
+                       "update_changed", "changed", "auto_update", "no_convert", "retry_conversions",
                        "reconvert_older", "adopt_by_hash")
 _RESUME_FREE_SETTINGS = frozenset({
     "SPACE_MARGIN_GB", "COPY_CHUNK_MB", "READ_AHEAD_MB", "SMALL_FILE_KB", "FLUSH_BATCH_FILES",
@@ -8291,7 +8612,7 @@ _RESUME_FREE_SETTINGS = frozenset({
     "PROGRESS_EVERY_S", "PROGRESS_RECENT_S", "VERIFY_COPY", "VERIFY_MAX_GB", "VERIFY_PARALLEL",
     "VERIFY_COMMIT_S", "VERIFY_QUICK_USES_PLAN", "SUMMARY_FOLDER_LINES", "SUMMARY_INSIDE_NAMES",
     "JXLPHOTO", "JXLPHOTO_RESTORE_MIN_VERSION", "JXL_WORKERS", "JXL_TIFF_WORKERS", "DJXL",
-    "CHECK_MAX_GB", "JXL_TIMEOUT_MIN", "JXLPHOTO_SERVE", "JXL_WORK_DIR", "JXL_WORK_FOLDER",
+    "CHECK_MAX_GB", "CHANGED_ODD_MIN", "CHANGED_ODD_PERCENT", "JXL_TIMEOUT_MIN", "JXLPHOTO_SERVE", "JXL_WORK_DIR", "JXL_WORK_FOLDER",
     "KEEP_TOOLS_IN_BACKUP", "KEEP_TOOLS_EXTRA", "LOG_DIR", "PLAN_CSV_UP_TO_DATE",
     "VERIFY_CSV_OK", "CONVERT_COMMIT_S", "RESUME_MAX_DAYS", "SAVE_RESUME_PLAN"})
 _SETTING_NAME = re.compile(r"[A-Z][A-Z0-9_]*")
@@ -8605,6 +8926,8 @@ def _plan_header_problem(header):
     for key in ("options", "settings", "extra"):
         if not isinstance(header.get(key), dict):
             return f"has no {key}"
+    if header["options"].get("changed") not in (None, "replace", "keep", _CHANGED_ODD):
+        return "has an answer about changed photos that is none"
     sources = header.get("sources")
     if (not isinstance(sources, list) or not sources
             or any(not isinstance(pair, list) or len(pair) != 2
@@ -8776,6 +9099,8 @@ def _resume_load(args, dest, plan_extra, log):
     meta = _catalog_resume_meta(dest)
     catalog_at = time.monotonic()
     started = datetime.fromisoformat(header["started"])
+    if args.changed is None:            # the answer that was given to the run that planned
+        args.changed = header["options"].get("changed")
     why = _resume_mismatch(header, sha256, meta, args, dest, plan_extra)
     if why == _RESUME_NOTHING:
         raise _PlanRefused(f"Nothing to resume: the plan of {started:%Y-%m-%d %H:%M} was "
@@ -8957,6 +9282,11 @@ def _run_backup(args, log, stamp, plan_fn=None, mirror=None, plan_extra=None):
     run_started = datetime.now()
     timing_started = time.monotonic()
     resuming = bool(getattr(args, "resume", False))
+    # --changed ask: a person is there although --yes was given (the menu, which asked
+    # "copy now?" itself). The answer itself is not known yet
+    asked_to_ask = getattr(args, "changed", None) == "ask"
+    if asked_to_ask or not hasattr(args, "changed"):
+        args.changed = None
     kind = _plan_kind(plan_extra)
     if resuming and mirror is not None:
         message = ("--resume: the mirror never resumes (it removes files only after a review "
@@ -9096,6 +9426,27 @@ def _run_backup(args, log, stamp, plan_fn=None, mirror=None, plan_extra=None):
     adopt_report = {}
     if getattr(args, "adopt_by_hash", False):
         statuses = _adopt_by_hash(statuses, set(rows_by_key), dest, log, adopt_report)
+    # the photos that changed on the source (v0.14.1): a person answers before the summary,
+    # so that the summary and "Proceed?" show the real plan. The mirror always replaces, and
+    # asks in its own box; a resume has its plan's answer
+    changed = _Changed([], 0)
+    if mirror is None:
+        statuses = _mark_changed(statuses, groups, rows_by_key, args)
+        changed = _changed_facts(statuses, args)
+        changed.odd = changed.odd and resume is None
+        if changed.photos:
+            _write_changed_csv(changed, args, log)
+        person = (not args.yes or asked_to_ask) and not args.dry_run and resume is None
+        if (changed.odd and args.changed != "keep" and not getattr(args, "allow_mass_change", False)
+                or changed.photos and args.changed is None and not args.update_changed):
+            if person:
+                args.changed = _ask_changed(changed, args, log)
+                if args.changed is None:
+                    return 2
+            elif changed.odd:
+                args.changed = _CHANGED_ODD
+        if changed.photos:              # with what happens to each of them now
+            _write_changed_csv(changed, args, log)
     status_at = time.monotonic()
     to_copy = [status for status in statuses if _will_copy(status, args)]
     needed =sum(status.planned.size for status in to_copy)
@@ -9286,15 +9637,16 @@ def _run_backup(args, log, stamp, plan_fn=None, mirror=None, plan_extra=None):
             sum(rows_by_key[key].size for status in undoing for key in
                 (rel.casefold() for rel in status.undoes) if key in rows_by_key)))
     # ... and those of an older version of the file: old copies (SF1)
-    older = [status for status in statuses if status.undoes and status.undo_older
-             and _plain_copy_coming(status, args)]
-    if older:
-        label = (f"JXL of an older version (to {versions_where})" if args.update_changed
-                 else "JXL of an older version: waits for --update-changed")
-        extra_lines.append(_summary_row(
-            label, sum(len(status.undoes) for status in older),
-            sum(rows_by_key[key].size for status in older for key in
-                (rel.casefold() for rel in status.undoes) if key in rows_by_key)))
+    all_older = [status for status in statuses if status.undoes and status.undo_older
+                 and _plain_copy_coming(status, args)]
+    for leaves, label in ((True, f"JXL of an older version (to {versions_where})"),
+                          (False, "JXL of an older version: waits for --update-changed")):
+        older = [status for status in all_older if _older_leaves(status, args) == leaves]
+        if older:
+            extra_lines.append(_summary_row(
+                label, sum(len(status.undoes) for status in older),
+                sum(rows_by_key[key].size for status in older for key in
+                    (rel.casefold() for rel in status.undoes) if key in rows_by_key)))
     if getattr(args, "adopt_by_hash", False):
         adopting = [status for status in statuses if status.adopt_sha256 is not None]
         dated = [status for status in adopting
@@ -9341,6 +9693,8 @@ def _run_backup(args, log, stamp, plan_fn=None, mirror=None, plan_extra=None):
                                              len(elsewhere), sum(row.size for row in elsewhere)))
         if tentative_orphans:
             lists.append((os.path.basename(log_paths["orphans_csv"]), "the orphans"))
+    if changed.csv:
+        lists.append((os.path.basename(changed.csv), "the photos that changed on the source"))
     if planned.inside:
         lists.append((os.path.basename(log_paths["inside"]),
                       "the subfolders left out inside sessions"))
@@ -9432,7 +9786,31 @@ def _run_backup(args, log, stamp, plan_fn=None, mirror=None, plan_extra=None):
         if status.unasked:
             log.log(f"NOT ASKED {status.planned.rel}: {status.unasked}; left as it is")
         elif status.status == ST_CHANGED and not status.unread and not _will_copy(status, args):
-            log.log(f"SKIP CHANGED {status.planned.rel}")
+            stored = status.stored
+            log.log(f"SKIP CHANGED {status.planned.rel}"
+                    + (f": now {_csv_date(status.planned.mtime_ns)}, {_num(status.planned.size)} "
+                       f"bytes, in the backup {_csv_date(stored[1])}, {_num(stored[0])} bytes"
+                       if stored else ""))
+    report_path = getattr(args, "changed_report", None)
+    if report_path and mirror is None and args.dry_run:
+        # for the menu, which asks before "copy now?": everything its question says
+        waits = sum(status.planned.size for status in _waiting(statuses, args))
+        days = getattr(args, "versions_keep_days", None)
+        room = free + freed - margin
+        fits_with = needed + waits <= room
+        no_room = "" if fits_with or dest_error else (
+            f"!! NO ROOM for {'it' if changed.count == 1 else 'them'}: "
+            f"{_gb(needed + waits)} would be copied, and {_gb(max(room, 0))} are free beyond the "
+            f"margin. If they are replaced, the copy stops before the first byte.")
+        _write_changed_report(
+            report_path, log, count=changed.count, waiting=len(_waiting(statuses, args)),
+            bytes=changed.nbytes, odd=changed.odd, same_size=changed.same_size,
+            shift=changed.shift, noun=changed.noun(), days=days, needed=needed,
+            needed_with=needed + waits, fits_with=fits_with, csv=changed.csv,
+            enter_yes=not changed.odd and days != 0 and fits_with,
+            lines=_changed_lines(changed, days, no_room) if changed.photos else [],
+            room=[no_room] if no_room else [],
+            names=_changed_names_lines(changed.photos, _CHANGED_LISTED))
     if dest_error:
         message = f"Destination not available: {dest} ({dest_error})"
         if args.dry_run:
@@ -9659,11 +10037,11 @@ def _run_backup(args, log, stamp, plan_fn=None, mirror=None, plan_extra=None):
         if resume is not None:
             # the plan is still the catalog's, asked on the connection that writes
             # (another run of this backup between the check and now = stop)
-            changed = _resume_bound(catalog, resume)
-            if changed:
+            unbound = _resume_bound(catalog, resume)
+            if unbound:
                 # the catalog was opened to write (a journal rolled back, the
                 # writer recorded): nothing was copied, moved or deleted (N3)
-                message = (f"--resume refused: {changed}. Nothing was copied. Run the backup "
+                message = (f"--resume refused: {unbound}. Nothing was copied. Run the backup "
                            f"without --resume: it reads the sources again and saves a new plan.")
                 print(message, file=sys.stderr)
                 log.log(f"ERROR {message}")
@@ -9919,6 +10297,9 @@ def _run_backup(args, log, stamp, plan_fn=None, mirror=None, plan_extra=None):
                                             interrupted)
         if interrupted:
             return 130
+        left_changed = _waiting(statuses, args) if mirror is None else []
+        if left_changed:
+            log.out(_changed_after(left_changed, changed, args))
         if args.move_orphans and stop_info:
             log.out("--move-orphans: nothing moved: the destination no longer takes writes")
         elif args.move_orphans and planned.errors:
@@ -9960,9 +10341,15 @@ def _run_backup(args, log, stamp, plan_fn=None, mirror=None, plan_extra=None):
                 # before it: "the disk can be removed" stays the last line (S3)
                 _tell(_resume_hint(kind))
             _tell(STOPPED_SAYING)
-    return 1 if (error_count or move_errors or adopt_errors or planned.errors or stop_info
-                 or mirror_problems or convert_info.get("failed")
-                 or convert_info.get("errors") or purge_problems or unasked) else 0
+    problems = bool(error_count or move_errors or adopt_errors or planned.errors or stop_info
+                    or mirror_problems or convert_info.get("failed")
+                    or convert_info.get("errors") or purge_problems or unasked)
+    if report_path and mirror is None:
+        _write_changed_report(report_path, log, count=changed.count, waiting=len(left_changed),
+                              noun=changed.noun(len(left_changed)), problems=problems)
+    # exit 0 = no photo of the plan is in the backup in an older version, unless a person said
+    # so (now, or with an answer the menu keeps)
+    return 1 if problems or (left_changed and args.changed != "keep") else 0
 
 
 def _space_report(args):
@@ -10568,7 +10955,22 @@ def _build_parser():
     parser.add_argument("--verify-copy", choices=("none", "size", "hash"), default=VERIFY_COPY,
                         help="verification of each copy (default: %(default)s)")
     parser.add_argument("--update-changed", action="store_true",
-                        help="move a changed destination file to the versions folder first")
+                        help="replace every changed file, the old copy to versions\\; also makes "
+                             "again a JXL of another profile, and sets older JXL aside (more than "
+                             "--changed replace)")
+    parser.add_argument("--changed", choices=CHANGED_ANSWERS, default=None,
+                        help="the photos that changed on the source since they were backed up: "
+                             "replace = copy them, the old versions go to versions\\; keep = the "
+                             "backup keeps the old versions (exit 0); ask = ask, also with --yes. "
+                             "Not given: a person is asked; with --yes they stay, are named, and "
+                             "the exit code is 1")
+    parser.add_argument("--allow-mass-change", action="store_true",
+                        help="replace the changed photos also when they are more than "
+                             "CHANGED_ODD_MIN and more than CHANGED_ODD_PERCENT of the files "
+                             "compared, without typing their number")
+    parser.add_argument("--changed-report", default=None, metavar="FILE",
+                        help="write what this run knows about the changed photos to this file "
+                             "(JSON; for the menu)")
     parser.add_argument("--no-auto-update", dest="auto_update", action="store_false",
                         default=AUTO_UPDATE,
                         help="do not update changed edit settings/sidecars "

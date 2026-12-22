@@ -157,7 +157,7 @@ def test_edit_settings_and_sidecars_are_auto_updated(tmp_path):
         "G/2025/shoot/NKSC_PARAM/_DSC6491.NEF.nksc": "new curve",
         "G/2025/shoot/_DSC6489.NEF": 999,                         # a RAW is never auto-updated
     })
-    assert selective_backup.main(argv_for(source, dest, tmp_path, "--yes")) == 0
+    assert selective_backup.main(argv_for(source, dest, tmp_path, "--yes")) == 1    # the RAW waits
     out = dest / "G" / "2025" / "shoot"
     assert (out / "_DSC6489.xmp").read_text() == "rating 5"
     assert (out / "CaptureOne/Settings166/_DSC6489.NEF.cos").read_text() == "new crop"
@@ -175,8 +175,8 @@ def test_no_auto_update_flag(tmp_path, monkeypatch):
     dest = tmp_path / "out"
     assert selective_backup.main(argv_for(source, dest, tmp_path, "--yes")) == 0
     make_tree(tmp_path, {"G/2025/shoot/_DSC6489.xmp": "rating 5"})
-    assert selective_backup.main(argv_for(source, dest, tmp_path, "--yes", "--no-auto-update")) == 0
+    assert selective_backup.main(argv_for(source, dest, tmp_path, "--yes", "--no-auto-update")) == 1
     assert (dest / "G/2025/shoot/_DSC6489.xmp").read_text() != "rating 5"
     monkeypatch.setattr(selective_backup, "AUTO_UPDATE", False)        # the setting is read
-    assert selective_backup.main(argv_for(source, dest, tmp_path, "--yes")) == 0
+    assert selective_backup.main(argv_for(source, dest, tmp_path, "--yes")) == 1
     assert (dest / "G/2025/shoot/_DSC6489.xmp").read_text() != "rating 5"

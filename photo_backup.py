@@ -28,6 +28,7 @@ if sys.version_info[:2] < _MIN_PYTHON:
     raise SystemExit(2)
 
 import argparse
+import contextlib
 import datetime
 import importlib.util
 import json
@@ -36,6 +37,7 @@ import shutil
 import sqlite3
 import string
 import subprocess
+import tempfile
 
 __version__ = "0.14.0"
 
@@ -397,7 +399,8 @@ def default_session():
         "derivatives": bool(_setting("COPY_JXLPHOTO_DERIVATIVES")),
         "captureone": bool(COPY_CAPTUREONE_SETTINGS),
         "captureone_verify": bool(COPY_CAPTUREONE_SETTINGS),
-        "update_changed": False,
+        "update_changed": False,        # the old "yes": --update-changed (_changed_choice)
+        "changed_answer": "ask",        # ask | always | never (v0.14.1)
         "verify_mode": VERIFY_MODE,
         "max_gb": _setting("VERIFY_MAX_GB"),
     }
@@ -413,9 +416,147 @@ def session_from(saved):
     return session
 
 
+# ---- When a photo changed on the source (v0.14.1) --------------------------------------------
+_CHANGED_FLAGS = {"ask": [], "always": ["--changed", "replace"], "never": ["--changed", "keep"],
+                  "update": ["--update-changed"]}
+_CHANGED_TEXT = {"ask": "ask", "always": "always replace it (the old copy to versions)",
+                 "never": "never replace it (the backup keeps the old copy)",
+                 "update": "always replace it, and make again a JXL of another profile "
+                           "(--update-changed)"}
+
+
+def _changed_choice(saved, answer_key="changed_answer", old_key="update_changed"):
+    """What is stored for changed photos: ask, always, never, or `update` = the "yes" of
+    v0.14.0 (--update-changed). The answer has a key of its own: v0.14.0 would take the word
+    "never" in the old one for a yes. A "no" of v0.14.0, or nothing, was the default of its
+    question and not a decision: ask."""
+    if saved.get(old_key) is True:
+        return "update"
+    answer = saved.get(answer_key)
+    return answer if answer in ("always", "never") else "ask"
+
+
+def _store_changed_choice(saved, choice, answer_key="changed_answer", old_key="update_changed"):
+    saved[answer_key] = "ask" if choice == "update" else choice
+    saved[old_key] = choice == "update"
+
+
+def ask_changed_choice(current):
+    """What to do from now on when a photo changed. A "yes" is what it was in v0.14.0."""
+    say("  When a photo changed on the source since the last backup: ask = show how many and ask "
+        "each time;")
+    say("  always = replace it, the old copy goes to versions; never = the backup keeps the old "
+        "copy.")
+    if current == "update":
+        say(f"  update = {_CHANGED_TEXT['update']}.")
+    while True:
+        answer = ask("Changed photos (ask / always / never)", current).casefold()
+        if answer in ("ask", "always", "never", "update"):
+            return answer
+        if answer in ("n", "no", "nao", "não"):
+            return "ask"
+        if answer in ("y", "yes", "s", "sim"):
+            say(f"  Yes = {_CHANGED_TEXT['update']}.")
+            return "update"
+        say("  Type ask, always or never.", "yellow")
+
+
+@contextlib.contextmanager
+def _report_file():
+    """A small file for --changed-report, removed at the end; None when there can be none."""
+    path = None
+    try:
+        handle, path = tempfile.mkstemp(prefix="photo_backup_changed_", suffix=".json")
+        os.close(handle)
+    except OSError:
+        path = None
+    try:
+        yield path
+    finally:
+        if path is not None:
+            with contextlib.suppress(OSError):
+                os.remove(path)
+
+
+def _read_report(path, *keys):
+    """What a run wrote to --changed-report, or None when it is not there or not whole."""
+    try:
+        with open(path, encoding="utf-8") as handle:
+            report = json.load(handle)
+        whole = (report["tool"] == _backend()._CHANGED_REPORT and type(report["count"]) is int
+                 and type(report["waiting"]) is int and all(key in report for key in keys))
+        return report if whole else None
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def _changed_step(choice, report):
+    """After the dry-run, before "copy now?": the question about the changed photos, with what
+    the dry-run found. Returns (the copy step's options, whether it gets --yes, the choice to
+    remember or None). No report: nothing is asked here, the program asks (--changed ask).
+    With VERSIONS_KEEP_DAYS = 0 a yes deletes the old copies: the program asks for their
+    number itself, so it gets no --yes. Far too many changed photos are asked about whatever
+    is remembered."""
+    if report is None:
+        flags = [] if choice in ("always", "never") else list(_CHANGED_FLAGS[choice])
+        no_days = _keep_days_value("versions_keep_days", "backup", "VERSIONS_KEEP_DAYS") == "0"
+        if choice == "never":
+            return list(_CHANGED_FLAGS["never"]), True, None
+        return flags + ["--changed", "ask"], not no_days, None
+    count, odd = report["count"], bool(report["odd"])
+    said = f"{_backend()._num(count)} changed {report['noun']}"
+    if not count:
+        return list(_CHANGED_FLAGS[choice]), True, None
+    if choice == "never":
+        say(f"{said} {'keeps its' if count == 1 else 'keep their'} old version in the backup "
+            f"(remembered: never).", "yellow")
+        return list(_CHANGED_FLAGS[choice]), True, None
+    keeps_none = report["days"] == 0
+    replace = list(_CHANGED_FLAGS["update" if choice == "update" else "always"])
+    if choice != "ask" and not odd:
+        for line in report["room"]:
+            say(line, "yellow")
+        say(f"{said} {'is' if count == 1 else 'are'} replaced (remembered: always).")
+        return replace, not keeps_none, None
+    say()
+    for line in report["lines"]:
+        say(line, "yellow" if line.startswith("!!") else None)
+    prompt = _backend()._changed_prompt(count, report["bytes"], odd, report["enter_yes"], True)
+    while True:
+        answer = _backend()._read_changed_answer(ask(prompt), count, odd, report["enter_yes"], True)
+        if answer == "list":
+            for line in report["names"]:
+                say(line)
+            say(f"All of them: {report['csv']}")
+        elif answer is None:
+            say(f"  Type {count} to replace them, or press Enter to leave them." if odd
+                else "  Answer y, n, list, always or never.", "yellow")
+        elif answer in ("keep", "never"):
+            return (list(_CHANGED_FLAGS["never"]), True,
+                    "never" if answer == "never" else None)
+        else:
+            return (replace + (["--allow-mass-change"] if odd else []), not keeps_none,
+                    "always" if answer == "always" else None)
+
+
+def _say_end(what, rc, copy_rc, report):
+    """The last line of a backup of the menu. Photos left in their old version are never
+    "done" alone, whoever chose it."""
+    waiting = report["waiting"] if report else 0
+    if waiting and copy_rc == rc and (rc == 0 or rc == 1 and not report["problems"]):
+        say(f"{what}: done, but {_backend()._num(waiting)} changed {report['noun']} "
+            f"{'keeps its' if waiting == 1 else 'keep their'} old version.", "yellow")
+        return
+    say(f"{what}: {_EXIT_TEXT.get(rc, f'exit code {rc}')}.", "green" if rc == 0 else "yellow")
+    if waiting:
+        say(f"  {_backend()._num(waiting)} changed {report['noun']} "
+            f"{'keeps its' if waiting == 1 else 'keep their'} old version.", "yellow")
+
+
 # ---- Command line built from a session ------------------------------------------------------
-def build_argv(session, mode):
+def build_argv(session, mode, changed=None, yes=True):
     """mode: 'dry-run', 'copy' (adds --yes: the menu already asked) or 'verify'.
+    `changed`, `yes`: what _changed_step decided for the copy (default: what is stored).
     Every selection option is passed explicitly, with the value shown to the
     user, so what runs is exactly what was confirmed."""
     argv = []
@@ -435,11 +576,13 @@ def build_argv(session, mode):
         if session["verify_mode"] == "full":
             argv += ["--max-gb", str(session["max_gb"])]
     else:
-        argv.append("--dry-run" if mode == "dry-run" else "--yes")
+        if mode == "dry-run":
+            argv.append("--dry-run")
+        elif yes:
+            argv.append("--yes")
         # in the dry-run too: the plan the user confirms must count the changed
         # files that the copy will replace (and the space they take)
-        if session["update_changed"]:
-            argv.append("--update-changed")
+        argv += _CHANGED_FLAGS[_changed_choice(session)] if changed is None else changed
     return argv
 
 
@@ -451,8 +594,8 @@ def describe(session):
         "  Skip inside export: " + (session["exclude_export_subfolders"] or "(nothing)"),
         f"  Not exported originals: {session['unselected']}   "
         f"Folders without export: {session['unexported']}",
-        f"  Capture One cache: {'copy' if session['c1_cache'] else 'skip'}   "
-        f"Replace changed originals/exports: {'yes' if session['update_changed'] else 'no'}",
+        f"  Capture One cache: {'copy' if session['c1_cache'] else 'skip'}",
+        f"  When a photo changed: {_CHANGED_TEXT[_changed_choice(session)]}",
         "  jxl-photo derivatives of a copied master: "
         + _choice_text(session["derivatives"],
                        bool(_setting("COPY_JXLPHOTO_DERIVATIVES")), "COPY_JXLPHOTO_DERIVATIVES"),
@@ -617,9 +760,7 @@ def edit_session(session, verify=False):
         if session["verify_mode"] == "full":
             session["max_gb"] = ask_max_gb(session["max_gb"])
     else:
-        session["update_changed"] = yes_no(
-            "Replace originals/exports that changed since the last backup "
-            "(old copy kept in versions)?", session["update_changed"])
+        _store_changed_choice(session, ask_changed_choice(_changed_choice(session)))
     return session
 
 
@@ -630,6 +771,10 @@ _EXIT_TEXT = {
     2: "stopped before copying anything (see the message above)",
     130: "interrupted",
 }
+
+
+def _report_option(path):
+    return ["--changed-report", path] if path else []
 
 
 def _with_backup_id(argv, backup_id):
@@ -671,7 +816,11 @@ def backup_flow(config, session=None, preset_name=None, backup_id=None):
     save_config(config)
 
     title("Step 1/2 - what would be copied (dry-run, nothing is written)")
-    rc = run_backend(_with_backup_id(build_argv(session, "dry-run"), backup_id))
+    with _report_file() as path:
+        rc = run_backend(_with_backup_id(build_argv(session, "dry-run"), backup_id)
+                         + _report_option(path))
+        report = _read_report(path, "odd", "bytes", "noun", "days", "lines", "names", "csv",
+                              "enter_yes", "room")
     if rc == 2:
         say(f"Dry-run: {_EXIT_TEXT[2]}.", "red")
         return rc
@@ -682,14 +831,24 @@ def backup_flow(config, session=None, preset_name=None, backup_id=None):
         say("Some folders or files could not be read: they would NOT be backed up (see the log).", "yellow")
         if not yes_no("Copy the rest anyway?", False):
             return rc
+    changed, yes, remember = _changed_step(_changed_choice(session), report)
+    if remember:
+        _store_changed_choice(session, remember)
+        if preset_name in config["presets"]:        # what runs it unattended from now on
+            _store_changed_choice(config["presets"][preset_name], remember)
+        save_config(config)
+        say(f"  Remembered: {remember}.")
     if not yes_no("Step 2/2 - copy now?", True):
         say("Nothing copied.")
         return 0
     title("Copying")
-    rc = run_backend(_with_backup_id(build_argv(session, "copy"), backup_id))
+    with _report_file() as path:
+        rc = copy_rc = run_backend(_with_backup_id(
+            build_argv(session, "copy", changed, yes), backup_id) + _report_option(path))
+        report = _read_report(path, "noun", "problems")
     if rc in (0, 1):
         rc = max(rc, 1 if captureone_step(session, "copy") else 0)
-    say(f"Backup: {_EXIT_TEXT.get(rc, f'exit code {rc}')}.", "green" if rc == 0 else "yellow")
+    _say_end("Backup", rc, copy_rc, report)
     if preset_name is None and rc in (0, 1):
         offer_preset(config, session, KIND_BACKUP)
     return rc
@@ -973,11 +1132,16 @@ def manifest_flow(config):
             say(f"Verify: {_EXIT_TEXT.get(rc, f'exit code {rc}')}.", "red")
         return rc
     if choice == "4":
-        update_changed = yes_no("Replace originals/exports that changed since the last backup "
-                                "(old copy kept in versions)? (as in the run you continue)",
-                                bool(config.get("last_manifest_update_changed", False)))
-        config["last_manifest_update_changed"] = update_changed
-        save_config(config)
+        # the saved plan has the answer of the run it is of; only when it cannot be read (the
+        # backup then says why) is the old question asked
+        saved = _backend()._read_plan_header(_backend()._plan_path(dest))
+        options = saved.get("options") if isinstance(saved, dict) else None
+        if isinstance(options, dict):
+            update_changed = options.get("update_changed") is True
+        else:
+            update_changed = yes_no("Replace originals/exports that changed since the last backup "
+                                    "(old copy kept in versions)? (as in the run you continue)",
+                                    bool(config.get("last_manifest_update_changed", False)))
         title("Continuing the last backup (its saved plan)")
         # once, without --yes: the backup shows what is left and asks itself
         rc = run_manifest(["--manifest", manifest, "--dest", dest, "--resume"]
@@ -993,16 +1157,18 @@ def manifest_flow(config):
                                  "settings)?",
                                  bool(config.get("last_manifest_captureone",
                                                  COPY_CAPTUREONE_SETTINGS)))}
-    update_changed = yes_no("Replace originals/exports that changed since the last backup "
-                            "(old copy kept in versions)?",
-                            bool(config.get("last_manifest_update_changed", False)))
+    keys = ("last_manifest_changed_answer", "last_manifest_update_changed")
+    choice = ask_changed_choice(_changed_choice(config, *keys))
     config["last_manifest_captureone"] = step["captureone"]
-    config["last_manifest_update_changed"] = update_changed
+    _store_changed_choice(config, choice, *keys)
     save_config(config)
     title("Step 1/2 - what would be copied (dry-run, nothing is written)")
     # the same choices as the copy below: what is confirmed is what runs
-    update_argv = ["--update-changed"] if update_changed else []
-    rc = run_manifest(["--manifest", manifest, "--dest", dest, "--dry-run"] + update_argv)
+    with _report_file() as path:
+        rc = run_manifest(["--manifest", manifest, "--dest", dest, "--dry-run"]
+                          + _CHANGED_FLAGS[choice] + _report_option(path))
+        report = _read_report(path, "odd", "bytes", "noun", "days", "lines", "names", "csv",
+                              "enter_yes", "room")
     if rc == 2:
         say(f"Dry-run: {_EXIT_TEXT[2]}.", "red")
         return rc
@@ -1014,15 +1180,22 @@ def manifest_flow(config):
             "(see the log).", "yellow")
         if not yes_no("Copy the rest anyway?", False):
             return rc
+    changed, yes, remember = _changed_step(choice, report)
+    if remember:
+        _store_changed_choice(config, remember, *keys)
+        save_config(config)
+        say(f"  Remembered: {remember}.")
     if not yes_no("Step 2/2 - copy now?", True):
         say("Nothing copied.")
         return 0
     title("Copying")
-    rc = run_manifest(["--manifest", manifest, "--dest", dest, "--yes"] + update_argv)
+    with _report_file() as path:
+        rc = copy_rc = run_manifest(["--manifest", manifest, "--dest", dest]
+                                    + (["--yes"] if yes else []) + changed + _report_option(path))
+        report = _read_report(path, "noun", "problems")
     if rc in (0, 1):
         rc = max(rc, 1 if captureone_step(step, "copy") else 0)
-    say(f"Manifest backup: {_EXIT_TEXT.get(rc, f'exit code {rc}')}.",
-        "green" if rc == 0 else "yellow")
+    _say_end("Manifest backup", rc, copy_rc, report)
     return rc
 
 

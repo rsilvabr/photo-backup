@@ -146,11 +146,12 @@ def test_s3_a_changed_source_with_a_copy_as_is_waits_for_update_changed(env, mon
     copy = env.dest / "2025/scans/000037.tiff"
     old = copy.read_bytes()
     capsys.readouterr()
-    assert backup(env, "--tiff", "jxl") == 0
+    assert backup(env, "--tiff", "jxl") == 1
     out = capsys.readouterr().out
     assert copy.read_bytes() == old                              # reported, not replaced
     assert not under(env.dest, "versions")
-    assert row_count(out, "replace (changed; the old copy to versions\\)") == "1"
+    assert row_count(out, "replace (changed; the old copy to versions\\)") == "0"
+    assert row_count(out, "changed on the source, NOT copied") == "1"           # v0.14.1
     assert row_count(out, "copies their JXL replaces (to versions\\)") is None
     assert backup(env, "--tiff", "jxl", "--update-changed") == 0
     assert "2025/scans/000037.tiff.jxl" in backed(env.dest)

@@ -685,11 +685,11 @@ def test_o5_a_run_that_copies_lists_what_it_changes(tmp_path, monkeypatch, photo
     (source / "trip" / "F01.NEF").write_bytes(b"changed")
     assert sb.main(argv_for(source, dest, tmp_path, *COPY_ALL, "--dry-run")) == 0
     assert len(plan_actions(photobackup_log_dir)) == 6              # a dry-run lists every file
-    assert sb.main(argv_for(source, dest, tmp_path, *COPY_ALL, "--yes")) == 0
+    assert sb.main(argv_for(source, dest, tmp_path, *COPY_ALL, "--yes")) == 1    # F01 waits
     assert plan_actions(photobackup_log_dir) == [("F01.NEF", "CHANGED"), ("F99.NEF", "NEW")]
     assert "_plan.csv: 4 UP_TO_DATE files not listed" in latest_log(photobackup_log_dir)
     monkeypatch.setattr(sb, "PLAN_CSV_UP_TO_DATE", True)
-    assert sb.main(argv_for(source, dest, tmp_path, *COPY_ALL, "--yes")) == 0
+    assert sb.main(argv_for(source, dest, tmp_path, *COPY_ALL, "--yes")) == 1
     assert len(plan_actions(photobackup_log_dir)) == 6
 
 

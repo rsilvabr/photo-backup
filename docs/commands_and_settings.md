@@ -58,6 +58,9 @@ selective_backup.py --source PATH [--source PATH ...] --dest PATH [options]
 | `--no-convert` | the conversion off for this run (a slow computer, a trip): a TIFF or JPEG that `--tiff`/`--jpeg` would convert is copied as it is, not a failure; the JXL already in the backup stay unless their file changed; no jxl-photo needed *(v0.14.0-rc5; [the conversion off](tiff_to_jxl.md#the-conversion-off-a-trip-with-a-slow-computer))* |
 | `--work-dir PATH` | where the conversions of `--tiff` and `--jpeg` run, jxl-photo's temp files too (default `JXL_WORK_DIR`; empty = the system's temp folder); never inside or above a source or the backup, exit 2 *(v0.14.0-rc5)* |
 | `--expect-backup-id ID` | abort (exit 2) unless the destination holds this backup ID; also applies to `--verify` and `--dry-run` |
+| `--changed ANSWER` | the photos that changed on the source since they were backed up: `replace` = copy them, the old versions go to `versions\`; `keep` = the backup keeps the old versions (exit 0); `ask` = ask, also with `--yes`. Not given: a person is asked; with `--yes` they stay, are named, and the exit code is 1 (*v0.14.1*) |
+| `--allow-mass-change` | replace the changed photos also when they are far too many for a normal day (`CHANGED_ODD_MIN`, `CHANGED_ODD_PERCENT`), without typing their number (*v0.14.1*) |
+| `--changed-report FILE` | write what the run knows about the changed photos to this file (JSON; the menu reads it). Only a new or an empty file, or an earlier report (*v0.14.1*) |
 | `--check-gb N` | files whose date in the backup is not the one it recorded are read, to tell a new date from a damaged file: at most N GB a run (default `50`); the next runs go on; `0` = no limit, *v0.14.1* |
 | `--space-margin-gb N` | free space kept on the destination, in GB (default `20.0`) |
 | `--versions-keep-days N\|never` | days a run folder of `versions\` is kept, then deleted by the first real run on or after that day; `0` = not kept (deleted at once, the number of files is typed; `--yes` stops); `never` = only when space is short (default `VERSIONS_KEEP_DAYS`; [what the backup sets aside](reruns_and_moves.md#what-the-backup-sets-aside-and-for-how-long)) |
@@ -108,6 +111,7 @@ default everywhere — the menu reads them from there too.
 | `SYSTEM_SKIP_FOLDERS` | `$RECYCLE.BIN;System Volume Information` | always skipped |
 | `VERIFY_COPY` | `hash` | default `--verify-copy` |
 | `ADOPT_BY_HASH` | `False` | default `--adopt-by-hash`: adopt a backup file that has no row only when its bytes are the source's (both are read) |
+| `CHANGED_ODD_MIN` / `CHANGED_ODD_PERCENT` | `500` / `20` | more changed photos than the first, and more than that share of the files compared: a person types their number, and a run without one leaves them, whatever was answered before (*v0.14.1*) |
 | `CHECK_MAX_GB` | `50` | default for `--check-gb` (*v0.14.1*) |
 | `SPACE_MARGIN_GB` | `20.0` | free space kept on the destination |
 | `MTIME_TOLERANCE_S` | `2.0` | mtime tolerance (FAT/exFAT stores 2 s steps) |

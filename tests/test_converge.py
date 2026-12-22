@@ -117,7 +117,7 @@ def test_a4_a_changed_plain_copy_that_is_skipped_keeps_the_group(env, photobacku
     assert backup(env, "--jpeg", "jxl") == 0
     old = env.dest / EXPORT_JPG                         # a copy of another program, other bytes
     old.write_bytes(b"old bytes")
-    assert backup(env, "--jpeg", "copy") == 0           # CHANGED, no --update-changed: skipped
+    assert backup(env, "--jpeg", "copy") == 1           # CHANGED, no answer: skipped, and said
     assert old.read_bytes() == b"old bytes"
     assert EXPORT_JPG + ".jxl" in backed(env.dest)
     assert db(env.dest, "SELECT count(*) FROM converted") == [(1,)]
@@ -328,7 +328,7 @@ def test_c2_the_same_bytes_with_another_date_are_adopted_and_dated(env, photobac
     source, target = hand_copy(env)
     shift(target, DAY_NS)
     assert target.stat().st_mtime_ns != source.stat().st_mtime_ns
-    assert backup(env) == 0                             # without: CHANGED, skipped, as today
+    assert backup(env) == 1                             # without: CHANGED, skipped, and said
     assert target.stat().st_mtime_ns == source.stat().st_mtime_ns + DAY_NS
     assert "SKIP CHANGED " + os.path.join(*NOTES.split("/")) in latest_log(photobackup_log_dir)
     assert not file_row(env, NOTES)
@@ -350,7 +350,7 @@ def test_c3_the_same_size_and_date_with_other_bytes_is_changed(env, photobackup_
     info = target.stat()
     target.write_bytes(b"x" * info.st_size)             # other bytes, same size
     os.utime(target, ns=(info.st_atime_ns, info.st_mtime_ns))
-    assert backup(env, "--adopt-by-hash") == 0
+    assert backup(env, "--adopt-by-hash") == 1          # it waits for an answer (v0.14.1)
     out = capsys.readouterr().out
     assert "ADOPT REFUSED " + os.path.join(*NOTES.split("/")) in latest_log(photobackup_log_dir)
     assert row_count(out, "same size and date as the source, other bytes") == "1"
@@ -404,7 +404,7 @@ def test_c6_a_backup_file_that_changes_while_it_is_read_is_left(env, monkeypatch
             shift(target, 5 * DAY_NS)                   # the other program writes meanwhile
         return digest
     monkeypatch.setattr(sb, "_sha256_file", touching)
-    assert backup(env, "--adopt-by-hash") == 0
+    assert backup(env, "--adopt-by-hash") == 1          # it waits for an answer (v0.14.1)
     assert "the backup file changed while it was read" in latest_log(photobackup_log_dir)
     assert not file_row(env, NOTES)
     assert target.stat().st_mtime_ns == source.stat().st_mtime_ns + 6 * DAY_NS

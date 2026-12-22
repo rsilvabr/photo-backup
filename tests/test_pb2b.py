@@ -595,7 +595,7 @@ def test_s3_the_source_changed_and_waits(bk, monkeypatch, name):  # noqa: F811
     left(bk, monkeypatch, name)
     assert rc14_run(bk, monkeypatch) == 0
     write(bk, name, 2)
-    assert run(bk, "jxl") == 0
+    assert run(bk, "jxl") == 1
     assert "SKIP CHANGED" in latest_log(bk.logs)
     assert rel_of(name) not in rows(bk)
     code, _said, _detail = restore(bk)

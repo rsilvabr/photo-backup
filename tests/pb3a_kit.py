@@ -193,3 +193,88 @@ def child(env, hook, *argv_, main="selective_backup", timeout=120):
 
 def tree(root, spec):
     return make_tree(Path(root), spec)
+
+
+# ---- the menu, as a process of its own with its real children -------------------------------------
+def from_the_root(env):
+    """The same shoot as the menu backs it up: without --base, from the drive's root."""
+    source = env.src / "2025"
+    drive = Path(source.anchor)
+    return SimpleNamespace(**{**vars(env), "source": source, "src": drive,
+                              "rel": str((source.parent / env.rel).relative_to(drive))})
+
+
+def session(env, **more):
+    """What the menu stores for a backup of the shoot (no Capture One step)."""
+    return {"sources": [str(env.source)], "dest": str(env.dest), "export_formats": "all",
+            "exclude_export_subfolders": "", "unselected": "skip", "unexported": "copy",
+            "c1_cache": False, "derivatives": False, "captureone": False,
+            "captureone_verify": False, "verify_mode": "quick", "max_gb": 0.0, **more}
+
+
+def write_config(env, last=None, presets=None, **more):
+    import json
+    path = env.root / "menu.json"
+    path.write_text(json.dumps({"last": last or {}, "presets": presets or {}, **more},
+                               ensure_ascii=False), encoding="utf-8")
+    return path
+
+
+def read_config(env):
+    import json
+    return json.loads((env.root / "menu.json").read_text(encoding="utf-8"))
+
+
+def talk(env, *steps, argv_=(), hook="", timeout=120):
+    """photo_backup.py with a person who answers each question when it comes: `steps` =
+    (words of the prompt, the answer; None = the end of the input). Returns (exit code, all
+    that was on the screen). A question that is not in `steps` fails the test."""
+    here = os.path.dirname(sb.__file__)
+    code = (f"import sys\nsys.path.insert(0, {here!r})\nimport photo_backup as menu\n"
+            f"menu.list_drives = lambda: []\n{hook}\nsys.exit(menu.main({list(argv_)!r}))\n")
+    empty = env.root / "no_capture_one"
+    process = subprocess.Popen(
+        [sys.executable, "-u", "-c", code], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT, env={
+            **os.environ, "PHOTOBACKUP_CONFIG": str(env.root / "menu.json"),
+            "PHOTOBACKUP_LOG_DIR": str(env.logs), "PYTHONIOENCODING": "utf-8",
+            "PHOTOBACKUP_C1_LOCALAPPDATA": str(empty), "PHOTOBACKUP_C1_INSTALL": str(empty),
+            "PHOTOBACKUP_C1_WINDOWS_COLOR": str(empty)})
+    screen, grew = bytearray(), threading.Condition()
+
+    def read():
+        while True:
+            data = process.stdout.read1(4096)
+            with grew:
+                screen.extend(data)
+                grew.notify()
+            if not data:
+                return
+    reader = threading.Thread(target=read, daemon=True)
+    reader.start()
+    timer = threading.Timer(timeout, process.kill)
+    timer.start()
+    seen = 0
+    try:
+        for words, answer in steps:
+            wanted = words.encode("utf-8")
+            with grew:
+                came = grew.wait_for(lambda: wanted in screen[seen:] or not reader.is_alive(),
+                                     timeout)
+                text = bytes(screen).decode("utf-8", "replace")
+                assert came and wanted in screen[seen:], f"never asked {words!r}:\n{text}"
+                seen = screen.index(wanted, seen) + len(wanted)
+            if answer is None:
+                process.stdin.close()
+            else:
+                process.stdin.write(f"{answer}\n".encode("utf-8"))
+                process.stdin.flush()
+        reader.join(timeout)
+        code = process.wait(timeout)
+    finally:
+        timer.cancel()
+        process.kill()
+        process.wait()
+        with contextlib.suppress(OSError):
+            process.stdin.close()
+    return code, bytes(screen).decode("utf-8", "replace").replace("\r\n", "\n")

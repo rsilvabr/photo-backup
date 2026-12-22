@@ -232,7 +232,7 @@ def test_j3_rerun_changed_tiff_and_profile(env, monkeypatch, capsys, photobackup
     tiff.write_text(SCAN_B + "edited", encoding="utf-8")
     stat = tiff.stat()
     os.utime(tiff, ns=(stat.st_atime_ns, stat.st_mtime_ns + 10_000_000_000))
-    assert backup(env, "--tiff", "jxl") == 0            # reported, not replaced
+    assert backup(env, "--tiff", "jxl") == 1            # reported, not replaced
     assert len(encodes(env)) == 3
     assert backup(env, "--tiff", "jxl", "--update-changed") == 0
     assert len(encodes(env)) == 4
