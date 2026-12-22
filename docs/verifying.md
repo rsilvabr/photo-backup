@@ -70,13 +70,22 @@ time is not the one the backup noted is read and compared with its recorded SHA-
 **Not seen**, and then `--verify full` names it `SOURCE_CORRUPT_SUSPECT` (or `DEST_DIFFERS`):
 
 - a source on a disk without change times (exFAT, FAT, some network drives): the run says so;
-- a file recorded without a SHA-256 (adopted, not copied): counted on the screen;
+- a file recorded without a SHA-256 (adopted, not copied): counted on the screen. **An edit you
+  made with `exiftool -P` before the update to v0.14.1 is such a file**, when v0.14.0 has run after
+  it: it took the SHA-256 out of the record because the date came back a millionth of a second
+  beside;
 - a file that was edited elsewhere and carried in by a Windows copy, which keeps the old change
   time, before the backup's first look at it (the first run of v0.14.1): run one
   `--verify full` after the update if you did that;
 - an edit through another name of a hard link; a program that also sets the change time back;
 - bytes that rot: nothing wrote to the file;
 - the files of the Capture One backup.
+
+If `--verify full` names a photo so and **the change was yours**: give the file a new date (any
+program that saves it, or in PowerShell `(Get-Item -LiteralPath "D:\2025\DSC_1.NEF").LastWriteTime = Get-Date`), and
+back up again. It is a changed photo then, and a yes replaces the copy. If the change was not yours,
+do not: with `SOURCE_CORRUPT_SUSPECT` the copy in the backup still holds the bytes of the day it was
+made.
 
 ### What is checked
 

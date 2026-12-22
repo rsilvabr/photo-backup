@@ -3,7 +3,7 @@
 The short notes of each recent release, newest first; the README keeps the
 current one. Every release in detail: [version_history.md](version_history.md).
 
-## v0.14.1-rc2 (test version, not released yet)
+## v0.14.1-rc3 (test version, not released yet)
 
 2026-12-23. What the backup says is what it did, and an edit that keeps its date no longer goes unseen. Compared with [v0.14.0](#v0140); needs jxl-photo 2.31.2 (unchanged). The catalog gets one more table, which v0.14.0 ignores: v0.14.0 and v0.14.1 open each other's backups.
 
@@ -11,14 +11,14 @@ current one. Every release in detail: [version_history.md](version_history.md).
 - **A run without a person copies the new photos, leaves the changed ones, names them and exits 1.** Answer `always` or `never` once in the menu, and the nightly run is 0 again. On the command line: `--changed replace` or `--changed keep`.
 - **A photo that is now EMPTY, or less than half of what the backup holds, is never replaced by a stored answer**: the backup may have the good one. The menu shows both sizes and asks; a run without a person leaves it, named, exit 1 (`--allow-smaller` lets it through).
 - **An edit that keeps size and date is seen** (`exiftool -P`), on NTFS disks: the backup notes the time Windows keeps of the last change of any kind, and reads what was touched since (at most 50 GB a run, the newest first). Other bytes under the same date can be damage too: the menu asks about these by themselves, and no stored answer replaces them. [How, and what is still not seen](verifying.md#an-edit-that-keeps-size-and-date)
-- **A new date alone is no change**: a photo with a new date and the same size is read, and with the same bytes the backup takes the date and copies nothing (a time zone, a restored library).
+- **A new date alone is no change**: a photo with a new date and the same size is read, and its copy too; with the same bytes the backup takes the date and copies nothing (a time zone, a restored library).
 - **Far too many changed photos are no normal day** (more than 500, and more than 20 % or more than 5,000: a cloned disk, a clock, a program that damaged or encrypted them): you type their number, and a run without a person leaves them, exit 1, whatever was answered before. This also holds for `--update-changed --yes`, which replaced them all until now; a script that wants it adds `--allow-mass-change`.
 - **A copy that is damaged in the backup is copied again by itself**, the damaged file kept in `versions\`. A copy whose date alone was changed (a cloned backup disk) is read once and gets its date back (at most 50 GB a run: `--check-gb`). [How](reruns_and_moves.md#re-runs-changed-files-and-the-versions-folder)
 - **The restore names every file of the backup that has no record** (`UNRECORDED`, exit 1), such as those of a run stopped by a power cut. [How](restoring.md#files-without-a-record)
 - **The last step of a copy**: the old copy, the new name and the record go together. Ctrl+C leaves no file without its record and no `.pbtmp` file; a file another program holds is met while the old copy is still there; a file that appears at an empty place stays.
 - **A JXL pushes its TIFF out of the backup only when it stands for the whole photo** (`jxl>tif>jpg`): a small copy whose master is gone, an empty or cut JXL, or one whose marks cannot be read brings the TIFF along. [How](how_it_selects.md#export-formats)
 - **More kinds of originals**: `.rwl .rwz .fff .mos .gpr .arq .mef .cap .eip` are RAW, `.psb .webp .avif .bmp` are photos, and the only original of an exported photo is copied whatever its kind. What is left out is named by kind.
-- **Smaller things**: `--move-orphans` asks for the number when more than 20 % of the backup would leave its folders, and moves nothing without a person; the next run clears up after a move that a power cut stopped; the restore says how many files are in `orphans\`; a file that never converts no longer ends every run with 1; a junction inside the Capture One backup stops it; a `TMP` that is too long is named instead of hanging the menu; jxl-photo's own words when it does not start.
+- **Smaller things**: `--move-orphans` asks for the number when more than 20 % of the backup would leave its folders, and moves nothing without a person; the next run clears up after a move that a power cut stopped; the restore says how many files are in `orphans\`; a file that never converts no longer ends every run with 1 (one that failed because the work disk was short of room is tried again every time, and named); a junction inside the Capture One backup stops it; a `TMP` that is too long is named instead of hanging the menu; jxl-photo's own words when it does not start.
 - `mobile_backup.py` 0.1.5: a new copy never takes the name of a file that appeared there; its own files are known by size and date; ExifTool works with any temp folder.
 - **`--verify full` records a file without a record only when it has proven it** to be the source's.
 
@@ -26,6 +26,7 @@ current one. Every release in detail: [version_history.md](version_history.md).
 
 - **It can show a big number of changed photos**: all that waited in silence until now. Do a dry-run first.
 - It reads some of your photos: those that changed less than 26 hours before they were backed up (the backup cannot know otherwise). The rest is noted without reading, and the screen counts both. A library that was edited elsewhere and carried in by a Windows copy *after* its backup: run one `--verify full`.
+- **Edits you made with `exiftool -P` before the update are not found by themselves** once v0.14.0 has run after them: it did not see them, and it took the SHA-256 of these photos out of its catalog, so there is nothing left to compare them with (the screen counts them: *recorded without a SHA-256*). One `--verify full` names them (`DEST_DIFFERS`); give those photos a new date and back up again. [How](verifying.md#an-edit-that-keeps-size-and-date)
 - The backup may grow: more TIFFs and more originals come along (the dry-run says how many).
 - A nightly task whose preset never answered the question: its result is `0x1` as soon as one changed photo waits. The same files are copied as before.
 - What lies beside one of the new RAW kinds (`.rwl .rwz .fff .mos .gpr .arq .mef .cap .eip`) under the same name is now the copy of a RAW: with `Originals=raw` the JPEG, but also the TIFF, PSD, PNG, HEIC and JXL stay out; in a mirror's `selection` line they go to the trash. Look at it if you keep `.fff` scans with their TIFFs: the dry-run names them.

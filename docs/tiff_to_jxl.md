@@ -178,6 +178,10 @@ A failure counts only with proof that it is the file's, not the computer's:
   as the proof *(v0.14.1)*: after two runs the file stays the copy it is, and the run
   ends with 0. Most Motion Photos (more than about 4 MB of video) and 4:1:1 JPEGs are
   such files;
+- never while **the work disk is short of room** *(v0.14.1)*: jxl-photo says so, or less than twice
+  the file's size and 256 MB are free there when it fails. The file is copied as it is, named
+  (`WORK DISK SHORT OF ROOM`) and tried again in every run, exit 1 each time, until there is
+  room;
 - never a failure that says nothing of the file: a source that cannot be read
   or that changed while it was converted, a converter that could not be
   started, Ctrl+C, a work folder that cannot be made, a JXL that could not be
@@ -420,6 +424,10 @@ another one does not touch it. To make them again with the new one, once:
   taking writes), the TIFF has no copy in the backup's tree until the next run:
   the old JXL is in `versions\` (a mirror: its trash), or deleted when that folder
   keeps nothing (`VERSIONS_KEEP_DAYS = 0`; a mirror: `MIRROR_VERSIONS_KEEP_DAYS = 0`).
+- The TIFF is converted **as it is now**. One that was edited without a new date and not read yet
+  (more than `CHECK_MAX_GB` was touched) goes into the new JXL without a question; so it does when
+  `--update-changed` makes a JXL of another profile again. The old JXL, of the version before the edit, is in
+  `versions\` (a mirror: its trash).
 - A JPEG's JXL is never made again: it gives the same bytes back, whoever made it.
 - A jxl-photo this program refuses (older than the minimum, or one that does not say
   its version) is exit 2 before anything is written. Not with `--no-convert`.

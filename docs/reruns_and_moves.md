@@ -46,8 +46,9 @@ On every run, each planned file is compared against the destination:
   types their number, and a run without one leaves them, exit 1, whatever was answered
   before (`--allow-mass-change`).
 - **A new date and the same size** *(v0.14.1)*: the source is read before anything is
-  asked. The same bytes (a time zone, a restored library): the catalog and the copy take the
-  date, nothing is copied, no question. More than `CHECK_MAX_GB` (50) a run waits for the
+  asked, and its copy too. The same bytes (a time zone, a restored library): the catalog and the
+  copy take the date, nothing is copied, no question. A copy that holds other bytes than were
+  recorded is damaged: copied again, as above. More than `CHECK_MAX_GB` (50) a run waits for the
   next ones, counted, exit 0.
 - **An edit that keeps the size and the date** is seen on an NTFS disk, and asked about by
   itself: `always` and `--update-changed` do not cover it (`--allow-undated`)

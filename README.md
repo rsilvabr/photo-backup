@@ -4,7 +4,7 @@ Backs up the photos you kept, found through the exports you already make: each e
 
 Also keeps **Capture One itself**: the ICC profiles, film curves and styles your edits name, with your presets and workspaces, and a double-click restore for a new computer. [Details](docs/captureone.md).
 
-**Current version: v0.14.0** (2026-12-22) · [What's new](#whats-new-in-v0140) · [All releases](docs/version_history.md) · Test version: [v0.14.1-rc2](docs/whats_new.md#v0141-rc2-test-version-not-released-yet)
+**Current version: v0.14.0** (2026-12-22) · [What's new](#whats-new-in-v0140) · [All releases](docs/version_history.md) · Test version: [v0.14.1-rc3](docs/whats_new.md#v0141-rc3-test-version-not-released-yet)
 
 **Windows program, no Python needed:** [photo-backup-exe](https://github.com/rsilvabr/photo-backup-exe/releases/latest) — unzip and double-click.
 
@@ -223,7 +223,7 @@ One line each; every rule in full: [docs/safety.md](docs/safety.md).
 
 ## Good to know
 
-- **A photo that changed is asked about** (its old copy goes to `versions\`). Without a person it stays, named, exit 1, until you answer `always` or `never` in the menu (`--changed`). Sidecars and edit settings are updated on their own. So is [an edit that keeps size and date](docs/verifying.md#an-edit-that-keeps-size-and-date) (NTFS), on its own. [More](docs/reruns_and_moves.md#re-runs-changed-files-and-the-versions-folder)
+- **A photo that changed is asked about** (its old copy goes to `versions\`). Without a person it stays, named, exit 1, until you answer `always` or `never` in the menu (`--changed`). Sidecars and edit settings are updated on their own. [An edit that keeps size and date](docs/verifying.md#an-edit-that-keeps-size-and-date) is seen too (NTFS): the menu asks about it separately, and `always` does not cover it. [More](docs/reruns_and_moves.md#re-runs-changed-files-and-the-versions-folder)
 - **Orphans are only reported** (`_orphans.csv`); `--move-orphans` parks those whose original is proven gone in `_photo_backup\orphans\`, which only grows. Old versions (`versions\`) and TIFF originals (`originals\`) are kept until `VERSIONS_KEEP_DAYS` / `ORIGINALS_KEEP_DAYS` (default never; only when space is short); `[9] Backup space` shows them. [More](docs/reruns_and_moves.md#what-the-backup-sets-aside-and-for-how-long)
 - **The check right after each copy reads from Windows' cache**, not from the disk: the real check of the media is a `--verify full` after the backup disk was reconnected or the computer restarted. [More](docs/verifying.md#the-check-right-after-each-copy)
 - **A damaged catalog** stops every run (exit 2): move `_photo_backup\catalog.sqlite` aside and run the backup again. Plain copies are not copied again; files kept as JXL are made again, the old JXL go to `versions\`. [More](docs/verifying.md#a-damaged-catalog)
