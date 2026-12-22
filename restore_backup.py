@@ -91,6 +91,108 @@ class _JxlGroup:
         return sb._group_lossless(values)
 
 
+def _recorded_last(row, group):
+    """Whether the plain copy `row` is the newer of the two versions of one file
+    the backup holds: the one recorded last (`copied_at`; a file put back from an
+    older copy has an older date and is still the current one). The same moment, or
+    a copy the backup did not make itself (no `copied_at`): the later source date;
+    still equal: the plain copy."""
+    made = max((str(member.copied_at or "") for member, _conv in group.members), default="")
+    if row.copied_at and made and row.copied_at != made:
+        return row.copied_at > made
+    return row.mtime_ns >= group.conv.source_mtime_ns
+
+
+def _own_name(row):
+    """The name in the backup of a catalog row, or of a JXL group's first file (the
+    group's own `rel` is the name of the file it gives back)."""
+    return row.members[0][0].rel if isinstance(row, _JxlGroup) else row.rel
+
+
+class _Pair:
+    """One file the backup holds twice, as its plain copy and as its JXL group,
+    both going to the same target: what waits while the first choice comes back."""
+
+    def __init__(self, item, same, swapped=False):
+        self.item = item            # the second choice: (status, row or group, src, target)
+        self.same = same            # the two are the same bytes (else two versions of the file)
+        self.swapped = swapped      # it was the first choice, and is missing in the backup
+
+    def name(self):
+        """The second choice's own name in the backup."""
+        return _own_name(self.item[1])
+
+    def outcome(self, first):
+        """(status, detail, whether the run ends with exit 1) of the second choice once
+        the first one, `first` (its own name in the backup), is back."""
+        status, row, _src, _target = self.item
+        missing = status == "MISSING_IN_BACKUP"
+        if self.swapped:
+            return ("MISSING_IN_BACKUP", "backup file missing; " + (
+                f"the same file came back from {first} instead" if self.same else
+                f"it was the newer version: the older one came back from {first} instead"), True)
+        if self.same:
+            return "NOT_NEEDED", f"the same file as {first}, which was restored", False
+        detail = f"an older version of the file; the newer one, {first}, was restored"
+        if missing:
+            return "OTHER_VERSION", (f"{detail}. Part of this one has left already (the backup "
+                                     f"keeps old copies in {sb.CATALOG_FOLDER}\\versions)" if
+                                     isinstance(row, _JxlGroup) else
+                                     f"{detail}. The file of this one is not there"), True
+        # the plain copy and its JXL share the plain name: only without decoding do
+        # both come back, each under its own name
+        how = (f'--only "{self.name()}"' if isinstance(row, _JxlGroup)
+               else f'--only "{row.rel}" --convert-back none')
+        return "OTHER_VERSION", f"{detail}. {how} gives this one, into another folder (--to)", True
+
+
+def _pair_versions(items, backup):
+    """One file recorded twice (v0.14.0-rc14): its plain copy and its JXL group,
+    going to the same target. A stopped run leaves both, and so does a changed file
+    whose older JXL waits for --update-changed: whichever was written first won, the
+    other was a CONFLICT. Now one is the first choice: the plain copy when both are the
+    same bytes, else the version recorded last (_recorded_last); one that is missing in
+    the backup gives its place to the other. Returns (the items without the second
+    choices, {index of the first choice: _Pair}). A copy without a SHA-256 is read here,
+    when its size leaves the question open."""
+    plain, groups = {}, {}
+    for index, (status, row, _src, target) in enumerate(items):
+        if status == "REFUSED":
+            continue
+        if isinstance(row, _JxlGroup):
+            groups[os.path.normcase(target), row.conv.source_key] = index
+        else:
+            plain[os.path.normcase(target), row.key] = index
+    second = {}                         # the first choice's index -> (the other's, _Pair)
+    for key in plain.keys() & groups.keys():
+        copy, jxl = plain[key], groups[key]
+        copy_status, row, src, _target = items[copy]
+        group = items[jxl][1]
+        sha256 = row.sha256
+        if (sha256 is None and copy_status != "MISSING_IN_BACKUP"
+                and row.size == group.size):
+            try:
+                sha256 = sb._sha256_file(src)
+            except OSError:
+                sha256 = None
+        same = sha256 is not None and sha256 == group.sha256
+        first, other = ((copy, jxl) if same or _recorded_last(row, group) else (jxl, copy))
+        swapped = (items[first][0] == "MISSING_IN_BACKUP"
+                   and items[other][0] != "MISSING_IN_BACKUP")
+        if swapped:
+            first, other = other, first
+        second[first] = (other, _Pair(items[other], same, swapped))
+    left_out = {other for other, _pair in second.values()}
+    kept, pairs = [], {}
+    for index, item in enumerate(items):
+        if index in left_out:
+            continue
+        if index in second:
+            pairs[len(kept)] = second[index][1]
+        kept.append(item)
+    return kept, pairs
+
+
 def _drive_root(path):
     drive = os.path.splitdrive(os.path.abspath(path))[0]
     if drive:
@@ -607,6 +709,8 @@ def _main(argv):
             else:
                 row.fallback = "RESTORE"
         items.append((status, row, src, target))
+    # a file recorded twice is one file to restore: before the space and the counts
+    items, pairs = _pair_versions(items, backup)
     restores = [item for item in items if item[0] == "RESTORE"]
     by_drive = {}
     for _status, row, _src, target in restores:
@@ -662,6 +766,16 @@ def _main(argv):
         lines.append(f"Kept as JXL, back to their format ({convert_back}): "
                      f"{', '.join(f'{sb._num(count)} {kind}' for kind, count in sorted(kinds.items()))}"
                      + "".join(f" -- {text}" for text in how))
+    twice = sum(1 for pair in pairs.values() if pair.same)
+    if twice:
+        lines.append(f"In the backup twice, as a plain copy and as JXL: {sb._num(twice)} "
+                     f"{'file' if twice == 1 else 'files'} (the plain copy comes back; the JXL "
+                     f"is NOT_NEEDED)")
+    if len(pairs) > twice:
+        count = len(pairs) - twice
+        lines.append(f"In the backup in two versions: {sb._num(count)} "
+                     f"{'file' if count == 1 else 'files'} (the one recorded last comes back; "
+                     f"the other is named, OTHER_VERSION, and the restore ends with exit 1)")
     as_jxl = [row for _status, row, _src, _target in items
               if not isinstance(row, _JxlGroup) and row.key in converted]
     if as_jxl:
@@ -695,10 +809,17 @@ def _main(argv):
             return 2
         if args.dry_run:
             log.log("dry run: nothing restored")
+            waiting = []                # what a real run says of the second choices
+            for index, pair in pairs.items():
+                status, detail, wrong = pair.outcome(_own_name(items[index][1]))
+                waiting.append((status, pair.name(), pair.item[3], detail, wrong))
+                log.log(f"{status} {pair.name()}: {detail}")
             log.csv(".csv", ["status", "rel", "target", "detail"],
-                    [(status, row.rel, target, "") for status, row, _src, target in items])
-            bad = [item for item in items
-                   if item[0] in ("MISSING_IN_BACKUP", "REFUSED", "NEEDS_JXLPHOTO")]
+                    [(status, row.rel, target, "") for status, row, _src, target in items]
+                    + [item[:4] for item in waiting])
+            bad = ([item for item in items
+                    if item[0] in ("MISSING_IN_BACKUP", "REFUSED", "NEEDS_JXLPHOTO")]
+                   or [item for item in waiting if item[4]])
             return 1 if bad or unmatched else 0
         if not args.yes:
             try:
@@ -754,6 +875,8 @@ def _main(argv):
                 except OSError as exc:
                     log.log(f"jxl-photo serve not used: {exc}; one jxl-photo per file")
         pending = {}
+        todo = collections.deque(range(len(items)))     # what is left to do, by its index
+        instead = {}            # the index of a second choice in use -> why, for its detail
         # each group's future lands here when it is done: the main thread takes
         # the finished ones from the queue instead of asking every pending group
         # at every item (v0.14.0-rc6 review, S2: quadratic, 37 min of CPU for
@@ -782,6 +905,38 @@ def _main(argv):
                 bad = True
             results[index] = (status, row.rel, target, detail)
             log.log(f"{status} {row.rel}" + (f": {detail}" if detail else ""))
+            settle(index)
+
+        def settle(index):
+            """A first choice has its result (v0.14.0-rc14): back, or there already, its
+            second one is only named; anything else, the second one is worked on like
+            any other item. A second choice that came back says instead of what."""
+            nonlocal bad, total_bytes
+            if results[index] is None:
+                return                      # on a worker thread: collect() comes back here
+            status, rel, target, detail = results[index]
+            back = status.startswith("RESTORED") or status == "ALREADY_THERE"
+            if index in instead and back:
+                why = instead.pop(index)
+                results[index] = (status, rel, target, f"{detail}; {why}" if detail else why)
+                log.log(f"SECOND CHOICE {rel}: {why}")
+            pair = pairs.pop(index, None)
+            if pair is None:
+                return
+            if back:
+                other, why, wrong = pair.outcome(_own_name(items[index][1]))
+                extra_results.append((other, pair.name(), pair.item[3], why))
+                log.log(f"{other} {pair.name()}: {why}")
+                bad = bad or wrong
+                return
+            words = ("the same file" if pair.same else "another version of the file"
+                     if pair.swapped else "AN OLDER VERSION of the file")
+            instead[len(items)] = f"{words}, instead of {_own_name(items[index][1])} ({status})"
+            todo.append(len(items))
+            items.append(pair.item)
+            results.append(None)
+            if pair.item[0] == "RESTORE":
+                total_bytes += pair.item[1].size
 
         def collect_finished():
             while True:
@@ -858,9 +1013,24 @@ def _main(argv):
             return out
 
         try:
-            for index, (status, row, src, target) in enumerate(items):
+            settled = None              # the item before this one: its result is there now
+            while True:
+                if settled is not None:
+                    settle(settled)
+                    settled = None
                 collect_finished()
                 report()
+                if not todo:
+                    if not pending:
+                        break
+                    # a group may fail now, after the last plain file: its second
+                    # choice is then in `todo`, for the next turn
+                    for future in as_completed(list(pending)):
+                        collect(future)
+                        report()
+                    continue
+                index = settled = todo.popleft()
+                status, row, src, target = items[index]
                 if status == "MISSING_IN_BACKUP":
                     results[index] = (status, row.rel, target, "backup file missing")
                     bad = True
@@ -941,9 +1111,6 @@ def _main(argv):
                     bad = True
                 results[index] = (status, row.rel, target, detail)
                 log.log(f"{status} {row.rel}" + (f": {detail}" if detail else ""))
-            for future in as_completed(list(pending)):
-                collect(future)
-                report()
         except KeyboardInterrupt:
             # what came back before Ctrl+C is kept; the files being made now are
             # ended, not waited for, and leave nothing at their targets (v0.14.0-rc5)
@@ -961,6 +1128,8 @@ def _main(argv):
                 if (future.done() and not future.cancelled() and future.exception() is None
                         and future.result()[0].startswith("RESTORED")):
                     collect(future)
+            for index in list(pairs):       # a first choice back at that very moment
+                settle(index)
             print("Interrupted.", file=sys.stderr)
             log.log("Interrupted.")
             log.csv(".csv", ["status", "rel", "target", "detail"],

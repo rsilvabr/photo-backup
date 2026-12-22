@@ -104,13 +104,16 @@ def _kill_at(monkeypatch, name, page, after=False):
 
 
 def _copy_restores(pb, log_dir, name):
-    """The restore right after the stop: the TIFF byte for byte (its copy RESTORED),
-    MISSING_IN_BACKUP once, for the old group that had lost a page, exit 1."""
+    """The restore right after the stop: the TIFF byte for byte (its copy RESTORED). The
+    old group that had lost a page was made from the very same bytes: NOT_NEEDED, exit 0
+    (rc14, PB-2a state R5; until rc13 MISSING_IN_BACKUP and exit 1 for a photo that came
+    back whole)."""
     code, rows = _restore(pb, log_dir)
     assert sha(pb.out / tiff_rel(name)) == sha(pb.src / tiff_rel(name)), rows
     assert (tiff_rel(name), "RESTORED") in rows, rows
-    assert _missing(rows) == [tiff_rel(name)], rows
-    assert code == 1
+    assert not _missing(rows), rows
+    assert [rel for rel, status in rows if status == "NOT_NEEDED"] == [tiff_rel(name) + ".jxl"]
+    assert code == 0
 
 
 def verify(env, how="full"):
@@ -232,7 +235,9 @@ def test_m2_a_failed_conversion_of_a_changed_tiff_killed_between_pages(
     monkeypatch.delenv("FAKE_JXLPHOTO_FAIL")
     code, rows = _restore(pb, photobackup_log_dir)
     assert sha(pb.out / tiff_rel(MULTI)) == sha(path), rows
-    assert _missing(rows) == [tiff_rel(MULTI)] and code == 1, rows
+    # rc14 (PB-2a, state R5b): the old group is of the older version, part of it gone
+    assert not _missing(rows) and code == 1, rows
+    assert [rel for rel, status in rows if status == "OTHER_VERSION"] == [tiff_rel(MULTI) + ".jxl"]
     assert backup(pb, "--update-changed") == 0
     assert tiff_rel(MULTI) + ".jxl" in backed(pb.dest)
     code, rows = _restore(pb, photobackup_log_dir)
