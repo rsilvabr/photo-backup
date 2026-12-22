@@ -220,7 +220,7 @@ def test_k9_touched_not_read_yet_and_converted(copy_only, monkeypatch, answer):
     for name in (TIFF, JPEG):
         path = bk.src / rel_of(name)
         edit(path, path.read_bytes().upper())
-    monkeypatch.setattr(sb, "_choose_reading", lambda candidates, limit: [])
+    monkeypatch.setattr(sb, "_choose_reading", lambda candidates, limit, first=(): [])
     copy, jpeg = bk.copy, bk.dest / rel_of(JPEG)
     code = run_tiff(bk, "jxl", *answer)
     if answer:
