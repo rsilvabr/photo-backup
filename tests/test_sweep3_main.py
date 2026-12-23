@@ -370,8 +370,9 @@ def test_o1_a_source_listed_but_refused_shows_in_the_full_verify(tmp_path, monke
         "SOURCE_UNREADABLE"
 
 
-def test_o1_a_row_whose_source_is_another_path_is_still_asked(tmp_path, monkeypatch,
-                                                              photobackup_log_dir):
+def test_o1_a_photo_gone_from_its_recorded_place_is_checked_where_the_run_finds_it(
+        tmp_path, monkeypatch, photobackup_log_dir):
+    """Two copies of a library: which one is named as --source decides (v0.14.1)."""
     source, dest = backed_up(tmp_path)
     other = tmp_path / "G2"
     make_tree(other, {key.replace("G/", "", 1): value for key, value in SESSION.items()})
@@ -383,6 +384,9 @@ def test_o1_a_row_whose_source_is_another_path_is_still_asked(tmp_path, monkeypa
         os.utime(other / "2025" / "shoot" / "_EXPORT" / name,
                  ns=(stat.st_atime_ns, stat.st_mtime_ns))
     (source / "shoot" / "DSC_0001.NEF").unlink()        # the source the catalog names is gone
-    assert sb.main(argv_for(other / "2025", dest, other, "--verify", "quick")) == 1
+    assert sb.main(argv_for(source, dest, source.parent, "--verify", "quick")) == 1
     assert statuses_by_name(photobackup_log_dir, "_verify.csv")["DSC_0001.NEF"] == \
         "SOURCE_MISSING"
+    assert sb.main(argv_for(other / "2025", dest, other, "--verify", "quick")) == 0
+    (other / "2025" / "shoot" / "DSC_0001.NEF").unlink()                    # gone from both
+    assert sb.main(argv_for(other / "2025", dest, other, "--verify", "quick")) == 1

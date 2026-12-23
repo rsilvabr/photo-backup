@@ -391,7 +391,7 @@ from the command line. A future job (e.g. a full mirror) is a new
   the only trace of that version). **`files.source_path` stays the place a file was COPIED from, on purpose**: with
   the new place there, a photo deleted from a library that has moved turns from `other_source` (kept) to
   `source_missing`, and `--move-orphans` and the mirror take it out (`docs/reruns_and_moves.md` promises
-  that they do not). So `--verify` says `SOURCE_MISSING` for a library under another letter (`docs/verifying.md`). **CPU time is measured without `PYTHONDONTWRITEBYTECODE`**: with it,
+  that they do not). `--verify` checks such a file where its plan finds it (`_found_elsewhere`; nothing is written). **CPU time is measured without `PYTHONDONTWRITEBYTECODE`**: with it,
   `_mirror_stores` compiles `selective_backup.py` a second time in every run, and the size of the script
   looks like a slower run.
 - `manifest_backup.py` — per-folder modes, read from `backup_manifest.csv`

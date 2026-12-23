@@ -12534,6 +12534,23 @@ def _listed_sources(jobs, planned_files):
             job.source_listed = (planned_file.size, planned_file.mtime_ns)
 
 
+def _found_elsewhere(jobs, planned_files):
+    """A library under another letter or folder (v0.14.1): the catalog keeps the place a file was
+    copied from, on purpose (_find_orphans, the mirror), and every one was SOURCE_MISSING here.
+    A file that is not at that place, and that this run's plan finds elsewhere for the same
+    name in the backup, is checked there: its size, date and bytes decide, as ever. The place
+    in the catalog is not written. Returns how many."""
+    places = {_own_rel(item).casefold(): item.src for item in planned_files}
+    count = 0
+    for job in jobs:
+        src = places.get(job.converted.source_key if job.converted is not None else job.row.key)
+        if (src is not None and os.path.normcase(src) != os.path.normcase(job.row.source_path)
+                and _source_state(job.row.source_path) != SOURCE_PRESENT):
+            job.row = _replace_fields(job.row, source_path=src)
+            count += 1
+    return count
+
+
 def _run_verify(args, log, plan_fn=None):
     dest = os.path.abspath(args.dest)
     if not os.path.isdir(_io(dest)):
@@ -12633,6 +12650,10 @@ def _verify_catalog(args, log, plan_fn, dest, catalog, deep, reader):
             continue
         catalog_jobs.append(_VerifyJob(row, key in db_keys, converted=converted.get(key)))
         checked.add(key)
+    elsewhere = _found_elsewhere(catalog_jobs, planned.files)
+    if elsewhere:
+        log.out(f"{_num(elsewhere)} files are not where the catalog says they were copied from; this run "
+                f"found them at another place (a new drive letter or folder) and checks them there")
     budget = args.max_gb * 1e9 if deep and args.max_gb > 0 else None
     if budget is not None:
         catalog_jobs.sort(key=lambda job: (job.row.verified_at is not None,

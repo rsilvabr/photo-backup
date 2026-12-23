@@ -1,7 +1,9 @@
 """v0.14.1, round PB-3c (_AI_tools/photo-backup/261223_PB3c_report.md): the row a stopped run left of a copy
 whose JXL is of ANOTHER version (L), what is read first (O), a row that a held source keeps (K), and what must
 stay as it is when a library is found at another place (P)."""
+import csv
 import os
+import shutil
 import subprocess
 
 import pytest
@@ -260,7 +262,72 @@ def test_k_a_held_source_keeps_the_row(bk):
     assert clean_[0] == 0 and (bk.out / rel_of(PHOTO)).read_bytes() == path.read_bytes()
 
 
-# ---- P: minor 8 is left as it is -----------------------------------------------------------------------
+# ---- P: minor 8, the library at a new place ------------------------------------------------------------
+ELSEWHERE = " files are not where the catalog says they were copied from"
+
+
+def moved_library(env, gone=True):
+    """`gone`: the old place is not there any more; else both are (a clone)."""
+    new = env.root / "ANOTHER PLACE"
+    if gone:
+        env.src.rename(new)
+    else:
+        shutil.copytree(env.src, new)
+    env.old, env.src = env.src, new
+    return new
+
+
+@pytest.mark.parametrize("kind", ["quick", "full"])
+@pytest.mark.parametrize("old", ["gone", "its disk is not connected"])
+@pytest.mark.parametrize("backup_between", [True, False])
+def test_p_verify_checks_the_files_where_they_are_now(shoot, monkeypatch, capsys, kind, old, backup_between):
+    assert run_raw(shoot) == 0
+    moved_library(shoot)
+    if old != "gone":
+        real = sb._source_stat
+        monkeypatch.setattr(sb, "_source_stat", lambda path: (
+            (sb.SOURCE_UNREADABLE, None) if str(path).startswith(str(shoot.old)) else real(path)))
+    if backup_between:
+        assert run_raw(shoot) == 0
+    before = raw_rows(shoot, "rel, size, mtime_ns, sha256, copied_at, source_path")
+    capsys.readouterr()
+    assert run_raw(shoot, "--verify", kind) == 0
+    assert "3" + ELSEWHERE in capsys.readouterr().out
+    assert raw_rows(shoot, "rel, size, mtime_ns, sha256, copied_at, source_path") == before
+
+
+@pytest.mark.parametrize("what, status", [("edited, a new date", "SOURCE_CHANGED"), ("deleted", "SOURCE_MISSING"),
+                                          ("edited, the date kept", "SOURCE_CORRUPT_SUSPECT")])
+def test_p_what_is_wrong_at_the_new_place_is_still_named(shoot, what, status):
+    assert run_raw(shoot) == 0
+    path = moved_library(shoot) / shoot.rel / RAW
+    if what == "deleted":
+        os.remove(path)
+    elif what == "edited, a new date":
+        put(shoot, RAW, b"other", 5)
+    else:
+        edit(path, path.read_bytes().swapcase())
+    assert run_raw(shoot, "--verify", "full") == 1
+    with open(sorted(shoot.logs.glob("*_verify.csv"))[-1], encoding="utf-8-sig", newline="") as handle:
+        assert {os.path.basename(row["rel"]): row["status"] for row in csv.DictReader(handle)} == {RAW: status}
+
+
+def test_p_a_clone_the_old_place_counts_while_it_is_there(shoot, capsys):
+    assert run_raw(shoot) == 0
+    moved_library(shoot, gone=False)
+    put(shoot, RAW, b"other", 5)                    # only the clone's
+    capsys.readouterr()
+    assert run_raw(shoot, "--verify", "full") == 0 and ELSEWHERE not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("name", [PHOTO, GROUP2, JPEG])
+def test_p_files_kept_as_jxl(bk, name):
+    write(bk, name, 1)
+    assert run(bk, "jxl") == 0
+    bk.src = bk.src.rename(bk.src.with_name("ANOTHER PLACE"))
+    assert run(bk, "jxl") == 0 and verify(bk) == 0 and verify(bk, kind="quick") == 0
+
+
 @pytest.mark.parametrize("who", ["--move-orphans", "the mirror"])
 def test_p_a_library_at_a_new_place_takes_nothing_out(shoot, who):
     """docs/reruns_and_moves.md: the catalog keeps the place a file was copied from, so what is deleted

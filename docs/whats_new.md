@@ -16,6 +16,7 @@ current one. Every release in detail: [version_history.md](version_history.md).
 - **The restore names every file of the backup that has no record**, such as those of a run stopped by a power cut. Ctrl+C leaves none any more. [How](restoring.md#files-without-a-record)
 - **More kinds of originals** (`.rwl .rwz .fff .mos .gpr .arq .mef .cap .eip`, `.psb .webp .avif .bmp`), and a JXL takes its TIFF's place only when it stands for the whole photo. [How](how_it_selects.md#export-formats)
 - **A file that never converts no longer ends every run with 1**; one that failed because the work disk was short of room is tried again every time.
+- **A library that moved to another drive letter** is verified there, instead of `SOURCE_MISSING` for every photo. [How](verifying.md#the-library-under-another-letter)
 - `mobile_backup.py` 0.1.5: a new copy never takes the name of a file that appeared there.
 
 [Everything in detail](version_history.md#v0141)

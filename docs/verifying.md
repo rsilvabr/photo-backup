@@ -101,13 +101,14 @@ back up again. It is a changed photo then, and a yes replaces the copy. If the c
 do not: with `SOURCE_CORRUPT_SUSPECT` the copy in the backup still holds the bytes of the day it was
 made.
 
-### Known limitation: the library under another letter
+### The library under another letter
 
 When the library moves to another drive letter or folder, and the photos are the same, the next
-backup copies nothing and exits 0, but the catalog keeps the old place of each file until it is
-copied again: `--verify` then says `SOURCE_MISSING` for them, exit 1. The backup is right:
-with `--verify full` each of these lines says that the backup copy's hash was verified, and
-damage still has its own status (`DEST_CORRUPT`).
+backup copies nothing. The catalog keeps the old place of each file until it is copied again, on
+purpose: what is deleted at the new place later stays in the backup
+([orphans](reruns_and_moves.md#orphans)). `--verify` with the new place as `--source` checks each file there
+*(v0.14.1)*, by its size, its date and, with `full`, its bytes, and says how many. Is the
+old place still there too, that one is checked.
 
 ### What is checked
 
