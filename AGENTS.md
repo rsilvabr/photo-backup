@@ -1048,7 +1048,7 @@ Same as the sibling repo `jxl-photo`. Documents live in `AI_tools/`
 (gitignored), named `YYMMDD_<Tool>_<kind>_<topic>.md` with the same
 `<topic>` across plan / report / review.
 1. **Plan** (Claude/Opus): literal and complete; every decision taken.
-2. **Code** (DeepSeek or another coder): follow the plan literally. When the
+2. **Code** (the coder): follow the plan literally. When the
    plan is wrong or ambiguous, take the most conservative option (fail
    closed, change less) and record it. **Never commit.** Write the report:
    per plan item done/partly/not done; every decision and deviation; the

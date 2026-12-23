@@ -305,4 +305,4 @@ MIT License — feel free to use, modify, and distribute.
 
 ## Acknowledgments
 
-- [Claude](https://www.anthropic.com/claude) (Anthropic) and [DeepSeek](https://www.deepseek.com), among other AI tools, for code assistance, reviews and technical discussion
+- [Claude](https://www.anthropic.com/claude) (Anthropic), among other AI tools, for code assistance, reviews and technical discussion
