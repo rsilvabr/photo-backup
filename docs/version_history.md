@@ -79,7 +79,7 @@ v0.14.0 and v0.14.1 open each other's backups.
 **Not mended yet** (older than v0.14.1): the library under another drive letter
 ([verifying.md](verifying.md#known-limitation-the-library-under-another-letter)).
 
-**Verification.** 3,296 tests (57 skipped, most of them for want of a real
+**Verification.** 3,338 tests (57 skipped, most of them for want of a real
 jxl-photo); the contract test on jxl-photo's tag v2.31.2, 36 of 36; every order of small
 events on one photo, about 7,600 of them, with a restore after each run; hundreds of random
 sequences; runs stopped at every step; real `exiftool -P` edits; backups that v0.14.0 and
