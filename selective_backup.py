@@ -12538,12 +12538,24 @@ def _found_elsewhere(jobs, planned_files):
     """A library under another letter or folder (v0.14.1): the catalog keeps the place a file was
     copied from, on purpose (_find_orphans, the mirror), and every one was SOURCE_MISSING here.
     A file that is not at that place, and that this run's plan finds elsewhere for the same
-    name in the backup, is checked there: its size, date and bytes decide, as ever. The place
-    in the catalog is not written. Returns how many."""
-    places = {_own_rel(item).casefold(): item.src for item in planned_files}
+    name in the backup, is checked there: its size, date and bytes decide, as ever. One the
+    plan does not select any more (a RAW whose export was deleted) is looked for under the
+    same folders, by its name in the backup; in more than one of them: left as it is. The
+    place in the catalog is not written. Returns how many."""
+    places, bases = {}, set()
+    for item in planned_files:
+        rel = _own_rel(item)
+        places[rel.casefold()] = item.src
+        if os.path.normcase(item.src).endswith(os.sep + os.path.normcase(rel)):
+            bases.add(os.path.normcase(item.src[:-len(rel)]))
     count = 0
     for job in jobs:
-        src = places.get(job.converted.source_key if job.converted is not None else job.row.key)
+        name = job.converted.source_key if job.converted is not None else job.row.rel
+        src = places.get(name.casefold())
+        if src is None and _source_state(job.row.source_path) != SOURCE_PRESENT:
+            found = [path for path in (os.path.join(base, os.path.normpath(name)) for base in bases)
+                     if _source_state(path) == SOURCE_PRESENT]
+            src = found[0] if len(found) == 1 else None
         if (src is not None and os.path.normcase(src) != os.path.normcase(job.row.source_path)
                 and _source_state(job.row.source_path) != SOURCE_PRESENT):
             job.row = _replace_fields(job.row, source_path=src)

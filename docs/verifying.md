@@ -107,8 +107,8 @@ When the library moves to another drive letter or folder, and the photos are the
 backup copies nothing. The catalog keeps the old place of each file until it is copied again, on
 purpose: what is deleted at the new place later stays in the backup
 ([orphans](reruns_and_moves.md#orphans)). `--verify` with the new place as `--source` checks each file there
-*(v0.14.1)*, by its size, its date and, with `full`, its bytes, and says how many. Is the
-old place still there too, that one is checked.
+*(v0.14.1)*, by its size, its date and, with `full`, its bytes, and says how many, also a photo the
+backup does not select any more. As long as the old place is still there too, that one is checked.
 
 ### What is checked
 

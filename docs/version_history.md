@@ -78,7 +78,7 @@ v0.14.0 and v0.14.1 open each other's backups.
 - `VERSIONS_KEEP_DAYS = 0`: a nightly run no longer stops with result 2 when an old copy would have to be deleted. It copies the new photos and leaves those, named, result 1.
 - A plan saved by v0.14.0 for `--resume` is refused: run the backup in full.
 
-**Verification.** 3,338 tests (57 skipped, most of them for want of a real
+**Verification.** 3,377 tests (57 skipped, most of them for want of a real
 jxl-photo); the contract test on jxl-photo's tag v2.31.2, 36 of 36; every order of small
 events on one photo, about 7,600 of them, with a restore after each run; hundreds of random
 sequences; runs stopped at every step; real `exiftool -P` edits; backups that v0.14.0 and

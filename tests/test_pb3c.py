@@ -320,6 +320,29 @@ def test_p_a_clone_the_old_place_counts_while_it_is_there(shoot, capsys):
     assert run_raw(shoot, "--verify", "full") == 0 and ELSEWHERE not in capsys.readouterr().out
 
 
+@pytest.mark.parametrize("what, status", [("there", None), ("damaged", "SOURCE_CORRUPT_SUSPECT"),
+                                          ("deleted", "SOURCE_MISSING")])
+@pytest.mark.parametrize("old_there", [False, True])
+def test_p_a_photo_the_plan_does_not_select_any_more(shoot, what, status, old_there):
+    """A RAW whose export was deleted: still in the backup, still verified, also after the move."""
+    for number in "78":                     # with exports there, only their originals are selected
+        put(shoot, f"DSC_{number}.NEF", number.encode() * 500, 1)
+        put(shoot, f"_EXPORT/DSC_{number}.jpg", number.encode() * 300, 1)
+    assert run_raw(shoot) == 0 and at(shoot, "DSC_7.NEF").exists()
+    os.remove(shoot.src / shoot.rel / "_EXPORT" / "DSC_7.jpg")
+    path = moved_library(shoot, gone=not old_there) / shoot.rel / "DSC_7.NEF"
+    if what == "deleted":
+        os.remove(path)
+    elif what == "damaged":
+        edit(path, b"9" * 500)
+    # the export is gone from the library: named, as where the library was
+    assert run_raw(shoot, "--verify", "full") == 1
+    with open(sorted(shoot.logs.glob("*_verify.csv"))[-1], encoding="utf-8-sig", newline="") as handle:
+        said = {os.path.basename(row["rel"]): row["status"] for row in csv.DictReader(handle)}
+    assert said.pop("DSC_7.jpg") == "SOURCE_MISSING"
+    assert said == ({"DSC_7.NEF": status} if status and not old_there else {})
+
+
 @pytest.mark.parametrize("name", [PHOTO, GROUP2, JPEG])
 def test_p_files_kept_as_jxl(bk, name):
     write(bk, name, 1)
