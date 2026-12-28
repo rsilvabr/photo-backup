@@ -118,8 +118,10 @@ it looks chosen without naming one of the originals taken, a sentence at the end
 
 It is a hint and changes nothing, the exit code neither. A shoot whose originals are all copied, or are in the backup
 already, is not counted. Scans of film that got new names look exactly like renamed
-photos: when no RAW lies beside the exports, the sentence says so. If they should come along, give
-the shoot a mode that also keeps the originals that were not exported (`2`).
+photos: when no RAW lies beside the exports, the sentence says so. To back the originals up, give the shoot a line of its own with
+the mode `2`, which takes every photo, or export under a name that begins with the photo's. The shoots
+are named when they are new; as long as nothing changes the next runs say only the numbers and where the
+list is.
 
 ## How a photo is selected
 
@@ -300,8 +302,9 @@ left out: `jxl-photo derivatives (their master is copied ...)`.
   `X (2).tif` is another file, not a variant of `X.NEF`, and is kept.
   In every mode *(not yet released)* the summary names the videos (`VIDEO_EXTENSIONS`) left out of a
   folder with an export, also those inside its export folders: *videos in folders with an export,
-  not selected: 31 files, 48.2 GB (27 .mov, 4 .mp4)*, one `VIDEO NOT SELECTED` line each in the log.
-  A video named like an exported photo comes along with it.
+  in no backup: 31 files, 48.2 GB (27 .mov, 4 .mp4)*, one `VIDEO NOT SELECTED` line each in the log.
+  A video named like an exported photo comes along with it; one the backup holds already (its shoot came whole)
+  is not named.
 - `raw_jpeg`: `raw_or_jpeg`, plus every JPEG of the session.
 - `all`: copy every direct file of the session.
 

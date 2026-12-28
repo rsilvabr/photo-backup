@@ -76,7 +76,17 @@ invalid table value — before any photo is read.
 **A listed folder that is gone** *(not yet released)*. When its disk is there and the folder is not
 (renamed, moved), the other lines go on; it is named at the start and at the end, nothing of its
 backup is touched, and the run ends with 1. Until v0.14.1 it stopped the whole run. When
-every folder of the manifest is gone, it still stops (exit 2).
+every folder of the manifest is gone, it still stops (exit 2). What to do depends on where it is now:
+
+- **A folder with its own line inside another line** (`G:\2025\Wedding` below `G:\2025`) that got a new
+  name: the larger line covers it now. Its photos are not copied a second time: the run says how many lie
+  there, and they wait (`WAITS FOR THE MANIFEST` in the log). Put the new name in the manifest, or take the line
+  out: the next run moves the copies inside the backup.
+- **A year or another top folder** that got a new name: with the new name in the manifest it is
+  **copied again whole**, and the copy under the old name stays. Before anything is copied the summary says how much
+  (`COPIED AGAIN: 9,412 files, 402.1 GB`). To copy nothing twice, give the folder its old name back.
+  From then on every run names the old copy with its size (`IN NO LINE ANY MORE`), until you take it out
+  with a [total mirror](mirror.md#what-it-does), which takes out everything that is in no line.
 
 **Folders in no line** *(not yet released)*. A folder beside the listed ones that no line covers is named
 in the summary with its number of files (*folders beside the listed ones, in no line*), not

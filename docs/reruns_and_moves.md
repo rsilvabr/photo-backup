@@ -326,9 +326,9 @@ reason for each:
 - `source_missing` — the original is gone (proven: see below);
 - `not_selected` — the original still exists, but the current selection does
   not include it any more (for example you changed `--export-formats`);
-- `renamed` *(not yet released)* — it is gone from its place, but a file of the same name, size and date lies in
-  another folder of this run that is not selected (a shoot renamed and exported from between two
-  runs): not gone, never moved to `orphans\`;
+- `renamed` *(not yet released)* — it is gone from its place, but lies elsewhere in the folders of this run, not
+  selected there: the same name, size and date (a shoot renamed and exported from between two runs), or
+  the same size, ending and exact date under a new name: not gone, never moved to `orphans\`;
 - `line_gone` *(not yet released)* — of a manifest line whose folder is not there: not touched;
 - `source_unreadable` *(v0.12.1)* — the original could not be checked (access
   denied, a drive that is not connected): not proof that it is gone;

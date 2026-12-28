@@ -97,19 +97,28 @@ name the shoot, the files and their size.
 | What happened | Until v0.14.1 | Now |
 |---|---|---|
 | first exports in a shoot that had come whole | the other photos left | they stay |
-| a photo of such a shoot is exported, and that export is withdrawn later | it left | it stays |
-| the **last** export is gone: the folder deleted to export again, emptied, or all its files renamed | the whole shoot left (a line without `+`) | the exports leave, the originals stay |
-| an export is withdrawn in a shoot that has others, and that shoot never came whole | its photo left | its photo leaves |
-| the same, and exports there have names of no original (new names?) | its photo left | its photo stays |
-| a shoot renamed **and** exported from between two runs, also in a `disk` line | its other photos left as "gone" | they stay: they are on the disk under the new name |
-| a lower mode, `Skip`, `Only`, `Exclude` | left | leave |
-| rejects moved into a folder the session leaves out (`_OUTTAKES`) | left | leave; of a shoot that had come whole, they stay |
+| a photo of such a shoot is exported, and that export is withdrawn later | it left | it stays in a `+` line |
+| **no export of the shoot names an original any more**: the folder deleted to export again, moved, emptied, or all its files renamed | the photos left | the exports leave, the originals stay, also while you export again one by one |
+| an export is withdrawn, the others are there, and the shoot never came whole | its photo left | its photo leaves |
+| the same, and an export there names no original (a new name? a `Contact sheet.jpg`?) | its photo left | its photo stays |
+| a shoot renamed **and** exported from between two runs, also in a `disk` line | its other photos left as "gone" | they stay |
+| photos that get **new file names** (a rename program, `(2)` when two shoots are joined) and are not selected under them, also in a `disk` line | left as "gone" | they stay: a file of the same size, ending and exact date is on the disk |
+| a lower mode, a smaller `Originals`, `Skip`, `Only`, `Exclude` | left | leave, also of a shoot that had come whole |
+| rejects moved into a folder the session leaves out (`_OUTTAKES`) | left | leave; of a shoot that had come whole, they stay in a `+` line |
 
 How it knows: every real run (backup, manifest, mirror) notes in the catalog how it took each
-file. A backup written by v0.14.1 or older has no such note, and one an
-older version wrote to in between is not trusted: then a copy stays in every case
-that could be one of these, *not known how it came*. A copy that stays is not updated
+file, and whether it ever came with its whole shoot. A backup written by v0.14.1 or older has
+no such note, and one an older version wrote to in between is not trusted: then a copy
+stays in every case that could be one of these, *not known how it came*. A copy that stays is not updated
 when its photo changes, as every copy that is not selected.
+
+A photo under a new name is recognized by its size, ending and date alone; it is not read. Two different
+photos can agree in all three. Then one copy too many stays, until the other
+file is gone from the disk or is copied itself.
+
+The box shows the shoots in full, with the reason, when they are new. As long as nothing changes the next
+nights say it in one sentence with the numbers; `_actions.csv` has every file
+(`action` = `keep`).
 
 **To let them leave** ("follow my choice"): name the shoot, or a folder above
 several, and type the number of files:
