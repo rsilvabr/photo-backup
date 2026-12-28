@@ -645,6 +645,10 @@ def _say_end(what, rc, copy_rc, report):
         say(f"{what}: done, but {_backend()._num(waiting)} changed {report['noun']} "
             f"{'keeps its' if waiting == 1 else 'keep their'} old version.", "yellow")
         return
+    gone = (report or {}).get("gone_lines") or []
+    if gone and copy_rc == rc == 1 and not (report["problems"] or report.get("undecided")):
+        say(f"{what}: done, but for a folder of the manifest that is not there: {'; '.join(gone)}.", "yellow")
+        return
     say(f"{what}: {_EXIT_TEXT.get(rc, f'exit code {rc}')}.", "green" if rc == 0 else "yellow")
     if waiting:
         say(f"  {_backend()._num(waiting)} changed {report['noun']} "
@@ -1274,11 +1278,17 @@ def manifest_flow(config):
     if rc == 130:
         return rc
     captureone_step(step, "dry-run")
-    if rc == 1:
+    gone = (report or {}).get("gone_lines") or []
+    if gone:
+        say(f"A folder of the manifest is not there: {'; '.join(gone)}. Its backup stays as it is; all the "
+            f"other folders are backed up as ever. If it has a new name, put that in the manifest.", "yellow")
+    if rc == 1 and (not gone or report.get("read_errors")):
         say("Some folders or files could not be read: they would NOT be backed up "
             "(see the log).", "yellow")
         if not yes_no("Copy the rest anyway?", False):
             return rc
+    elif gone and not yes_no("Go on with the other folders?", True):
+        return rc
     changed, yes, remember = _changed_step(choice, report)
     if remember:
         _store_changed_choice(config, remember, *keys)

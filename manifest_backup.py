@@ -386,6 +386,14 @@ def _row_rules(mode, originals, tiff="copy", jpeg="copy"):
                           tiff=tiff, jpeg=jpeg)
 
 
+def _line_rules(rows, modes):
+    """[(folder, selective_backup._LineRules)]: what each line takes, for the note of a shoot that lost its
+    exports and for the mirror (args.line_rules)."""
+    return [(row.folder, sb._line_rules(_row_rules(modes[row.mode], row.originals),
+                                        _row_unselected(modes[row.mode], row.originals),
+                                        modes[row.mode].unexported)) for row in rows]
+
+
 def _tiff_rows_errors(rows, jxlphoto, dest=None, work_dir=None):
     """Why the manifest's TIFFs or JPEGs kept as JXL cannot be made, or []:
     jxl-photo, djxl for a TIFF (JP-20), the work folder (`work_dir`:
@@ -461,6 +469,8 @@ def _plan_rows(rows, modes, args, list_cache, on_row=None):
     cache_links = []
     sessions = {}
     chosen_alone = []
+    videos = []
+    unpicked = {}
     stats = sb.Stats()
     sb._READING.reset()
     for index, row in enumerate(rows, 1):
@@ -480,6 +490,8 @@ def _plan_rows(rows, modes, args, list_cache, on_row=None):
         cache_links.extend(planner.cache_links)
         sessions.update(planner.sessions)
         chosen_alone.extend(planner.chosen_alone)
+        videos.extend(planner.videos)
+        unpicked.update(planner.unpicked)
         for field in dataclasses.fields(sb.Stats):
             setattr(stats, field.name,
                     getattr(stats, field.name) + getattr(planner.stats, field.name))
@@ -487,7 +499,8 @@ def _plan_rows(rows, modes, args, list_cache, on_row=None):
                    unmatched=unmatched, errors=errors, warnings=warnings,
                    sources=sources, links=links, inside=inside,
                    skipped_folders=skipped_folders, cache_links=cache_links,
-                   sessions=sessions, chosen_alone=chosen_alone, listed=list_cache)
+                   sessions=sessions, chosen_alone=chosen_alone, videos=videos,
+                   unpicked=unpicked, listed=list_cache)
 
 
 def _backend_args(parsed, rows, dest):
@@ -585,6 +598,7 @@ def _plan_extra(parsed):
 def _run(parsed, rows, modes, stamp, argv, gone=()):
     backend_args = _backend_args(parsed, rows, os.path.abspath(parsed.dest))
     backend_args.gone_lines = list(gone)
+    backend_args.line_rules = _line_rules(rows, modes)
     log = _new_log(stamp, "manifest_verify" if parsed.verify else "manifest")
     if log is None:
         return 2

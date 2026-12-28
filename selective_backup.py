@@ -272,18 +272,15 @@ ST_CHANGED = "CHANGED"
 ST_UP_TO_DATE = "UP_TO_DATE"
 ST_MOVED = "MOVED"
 
-# how the last run took a file (catalog table `came_as`; PlannedFile.came): what the mirror asks
-# before a copy its line no longer selects leaves a Mirror=selection line (_came_now)
-_CAME_WHOLE = "whole"               # its folder had no export and was copied whole. Sticky: a first export
-                                    # does not change it, a person does (mirror_backup.py --follow)
-_CAME_WIDE = "wide"                 # ... or not known how it came; the last run took it by its line's own width
-                                    # (Unselected, AddFolders, AddWhole), export or not
-_CAME_SESSION = "session"           # of a folder whose exports chose photos
-_CAME_BLIND = "blind"               # of a folder with exports that name no original beside them (film scans)
-_CAME_ADDED = "added"               # by AddFolders / AddWhole of a folder with an export
-_CAME_HELD = "held"                 # one of these three whose shoot lost its exports since (_shoot_lost_exports):
-                                    # sticky as "whole", until its photo is chosen again or a person says so
-_CAME_LINE = "line"                 # by a line of whole folders, from a shoot with an export
+# how a run takes a file (PlannedFile.came; _Came.how in the catalog table `came_as`): what decides
+# whether a copy leaves a Mirror=selection line that no longer selects it (_Lines.why)
+_CAME_WHOLE = "whole"               # its folder had no export: copied whole, by a line that does (`+`, Whole)
+_CAME_LINE = "line"                 # by a Whole line, from a shoot that has an export
+_CAME_SESSION = "session"           # by an export of its shoot, or with one that chose photos
+_CAME_BLIND = "blind"               # with a shoot whose exports name no original (film scans)
+_CAME_WIDE = "wide"                 # not exported: by the width of its line. With the width: "wide:raw_or_jpeg"
+_CAME_ADDED = "added"               # by AddFolders / AddWhole of a folder with an export: "added:all"
+_WIDTHS = ("skip", "raw", "raw_or_jpeg", "raw_jpeg", "all")     # --unselected, each more than the one before
 
 SCHEMA_VERSION = "3"                # 2 (v0.14.0-rc2): the table of TIFFs kept as JXL ("converted");
                                     # 3 (v0.14.0-rc3): its kind (tiff / jpeg) and lossless columns
@@ -973,10 +970,6 @@ class Stats:
                                         # {extension: files} left out by an Originals filter because
                                         # this program does not know the kind (they are in
                                         # unselected_skipped or add_filtered_skipped, counted there)
-    videos: collections.Counter = field(default_factory=collections.Counter)
-                                        # {extension: files} of VIDEO_EXTENSIONS left out of a folder with
-                                        # an export (counted above too: this only names them)
-    videos_bytes: int = 0
 
 
 @dataclass
@@ -1031,7 +1024,12 @@ class Plan:
     sessions: dict = field(default_factory=dict)    # {folder with an export folder, normcased: 2 = its exports
                                 # chose photos, 3 = and some of them name no original (renamed?),
                                 # 1 = all of them name none, 0 = no file in them}
+    unpicked: dict = field(default_factory=dict)    # {such a folder: the keys of the photos whose exports are all of
+                                # a format this run does not take (PNG only, say): not withdrawn}
     chosen_alone: list = field(default_factory=list)    # [ChosenAlone]
+    videos: list = field(default_factory=list)  # [(path, rel, size)] of VIDEO_EXTENSIONS left out of a folder with
+                                # an export (counted among the unselected too); _run_backup takes out
+                                # the ones the backup holds
     listed: dict = None         # the listing of every folder read, until _run_backup has asked it
     beside: list = field(default_factory=list)  # [(folder, files or None, "" or why)] beside the manifest's
                                 # folders, covered by no line (manifest_backup.folders_beside)
@@ -1176,6 +1174,8 @@ class _Planner:
         self.inside = {}            # session subfolder -> [session, subfolder, files, bytes]
         self.sessions = {}          # Plan.sessions
         self.chosen_alone = []
+        self.videos = []
+        self.unpicked = {}          # Plan.unpicked
         self._session_left = {}     # of the session just walked: {stem: (rel, mtime_ns)} of the photos left out
         self._rel_prefixes = {}     # base -> base + separator (_rel)
         self.role_cache = role_cache    # (path, size, mtime_ns) -> _jxl_role, shared by --analyze
@@ -1740,15 +1740,19 @@ class _Planner:
                        and rec[1] in ANCHOR_EXTENSIONS for rec in records)
         self.sessions[os.path.normcase(path)] = (
             (3 if nameless else 2) if selected_keys else 1 if collected else 0)
+        unpicked = {rec[0] for rec in records if not rec[0].startswith("?")} - selected_keys
+        if unpicked:
+            self.unpicked[os.path.normcase(path)] = unpicked
         for _key, _, fpath, size, mtime_ns in chosen:
             self._add(PlannedFile(fpath, self._rel(fpath, base), size, mtime_ns, CAT_EXPORT), came)
         for fpath, size, mtime_ns in rescued:
-            self._add(PlannedFile(fpath, self._rel(fpath, base), size, mtime_ns, CAT_ADDED), _CAME_ADDED)
+            self._add(PlannedFile(fpath, self._rel(fpath, base), size, mtime_ns, CAT_ADDED),
+                      f"{_CAME_ADDED}:{added}")
         taken = {id(rec) for rec in chosen}
         saved = {fpath for fpath, _size, _mtime_ns in rescued}
         for rec in records:
             if rec[1] in VIDEO_EXTENSIONS and id(rec) not in taken and rec[2] not in saved:
-                self._note_video(rec[1], rec[2], rec[3])
+                self.videos.append((rec[2], self._rel(rec[2], base), rec[3]))
         selected_keys = _source_keys(selected_keys)
         unselected_raw_stems = set()
         raw_stems = set()
@@ -1772,17 +1776,19 @@ class _Planner:
                 continue
             if self._unselected_kept(name, stem, folded_ext, raw_stems, photo_stems,
                                      unselected_raw_stems):
-                self._add(PlannedFile(fpath, self._rel(fpath, base), size, mtime_ns, CAT_UNSELECTED), came)
+                self._add(PlannedFile(fpath, self._rel(fpath, base), size, mtime_ns, CAT_UNSELECTED),
+                          f"{_CAME_WIDE}:{self.unselected}")
                 kept_stems.add(stem.casefold())
                 continue
             if added is not None and _original_kept(name, raw_stems, added, all_sidecars=True):
-                self._add(PlannedFile(fpath, self._rel(fpath, base), size, mtime_ns, CAT_ADDED), _CAME_ADDED)
+                self._add(PlannedFile(fpath, self._rel(fpath, base), size, mtime_ns, CAT_ADDED),
+                          f"{_CAME_ADDED}:{added}")
                 kept_stems.add(stem.casefold())
                 continue
             if folded_ext in ANCHOR_EXTENSIONS:
                 left.append((stem.casefold(), fpath, mtime_ns))
             if folded_ext in VIDEO_EXTENSIONS:
-                self._note_video(folded_ext, fpath, size)
+                self.videos.append((fpath, self._rel(fpath, base), size))
             if added is not None:
                 self._note_unknown(folded_ext, added)
                 self.stats.add_filtered_skipped += 1
@@ -1807,12 +1813,6 @@ class _Planner:
         # 171230_Lightroom_Export, or a drive root) is not a shoot: its
         # subfolders must keep their own classification.
         return bool(anchors)
-
-    def _note_video(self, folded_ext, fpath, size):
-        """A video that stays out of a folder with an export: named by kind in the summary."""
-        self.stats.videos[folded_ext] += 1
-        self.stats.videos_bytes += size
-        self.warnings.append(f"VIDEO NOT SELECTED {fpath}")
 
     def _chosen_exports(self, path, records, anchors, raw):
         """The exports of a session with photos left out that name none of its originals (new
@@ -1886,15 +1886,16 @@ class _Planner:
                      if os.path.splitext(name)[1].casefold() in RAW_EXTENSIONS}
         for name, fpath, size, mtime_ns in files:
             if _original_kept(name, raw_stems, originals, all_sidecars=True):
-                self._add(PlannedFile(fpath, self._rel(fpath, base), size, mtime_ns, CAT_ADDED), _CAME_ADDED)
+                self._add(PlannedFile(fpath, self._rel(fpath, base), size, mtime_ns, CAT_ADDED),
+                          f"{_CAME_ADDED}:{originals}")
             else:
                 self._note_unknown(os.path.splitext(name)[1].casefold(), originals)
                 self.stats.add_filtered_skipped += 1
                 self.stats.add_filtered_skipped_bytes += size
         for _, dpath in c1_dirs:
-            self._add_tree(dpath, base, CAT_ADDED, _CAME_ADDED, self.cache_skip_direct)
+            self._add_tree(dpath, base, CAT_ADDED, f"{_CAME_ADDED}:all", self.cache_skip_direct)
         for _, dpath in nx_dirs:
-            self._add_tree(dpath, base, CAT_ADDED, _CAME_ADDED)
+            self._add_tree(dpath, base, CAT_ADDED, f"{_CAME_ADDED}:all")
 
     def _inside_folder(self, inside, files, editor_dirs):
         """A folder inside a subfolder a session leaves out (LeaveOut), not
@@ -2015,7 +2016,7 @@ class _Planner:
                     left_out = has_originals and _folder_matches(name, self.leave_out)
                     child_inside = (path, dpath) if left_out else inside
                     if self.rules is not None and _folder_matches(name, self.rules.add_whole):
-                        self._add_tree(dpath, base, CAT_ADDED, _CAME_ADDED, self.cache_skip_direct)
+                        self._add_tree(dpath, base, CAT_ADDED, f"{_CAME_ADDED}:all", self.cache_skip_direct)
                     elif self.rules is not None and _folder_matches(name, self.rules.add_filtered):
                         stack.append((dpath, base, child_inside, self.rules.originals))
                     else:
@@ -2073,6 +2074,8 @@ def plan(args):
         cache_links=list(planner.cache_links),
         sessions=planner.sessions,
         chosen_alone=planner.chosen_alone,
+        videos=planner.videos,
+        unpicked=planner.unpicked,
         listed=listed,
     )
 
@@ -4870,7 +4873,7 @@ class _Catalog:
                     "CREATE TABLE IF NOT EXISTS source_seen ("
                     "key TEXT PRIMARY KEY, change_time INTEGER NOT NULL, sha256 TEXT NOT NULL, "
                     "before_time INTEGER, before_sha256 TEXT) WITHOUT ROWID")
-                # after v0.14.1: how the last run took a file (_CAME_*), by its own name (_own_rel).
+                # after v0.14.1: how the last run took a file (_Came), by its own name (_own_rel).
                 # No new schema version: an older program ignores the table, and what it did
                 # meanwhile is seen by the date it left (came_notes)
                 self.conn.execute(
@@ -5154,23 +5157,34 @@ class _Catalog:
             self.conn.execute("DELETE FROM converted WHERE key=?", (key,))
 
     def came_notes(self):
-        """{key: _CAME_*} of the files the last run took. When an older program has written the
-        catalog since, only "whole" and "held" count: what it copied or found whole is not
-        noted, and these two, if wrong, keep a copy, never the reverse."""
+        """{key: _Came} of the files the runs took. When an older program has written the catalog
+        since, only "came along whole" and "held" still count (a wrong one keeps a copy, never the
+        reverse): how it took a file, and what it found whole, it did not say."""
         if self.conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' "
                              "AND name='came_as'").fetchone() is None:
             return {}
-        return {key: how for key, how in self.conn.execute("SELECT key, how FROM came_as")
-                if self.came_known or how in (_CAME_WHOLE, _CAME_HELD)}
+        notes = {}
+        for key, text in self.conn.execute("SELECT key, how FROM came_as"):
+            parts = str(text).split("|")
+            if len(parts) != 3:
+                continue                # not known
+            how, once, held = parts
+            if not self.came_known:
+                how, once = "", once if once == _CAME_WHOLE else _NOT_KNOWN
+            if how or held or once == _CAME_WHOLE:
+                notes[key] = _Came(how, once, bool(held))
+        return notes
 
     def write_came(self, notes, before):
         """The table says `notes`; `before`: what came_notes gave when this run began."""
         if not self.came_known:
-            self.conn.execute("DELETE FROM came_as WHERE how NOT IN (?, ?)", (_CAME_WHOLE, _CAME_HELD))
+            self.conn.execute("DELETE FROM came_as")
+            before = {}
             self.came_known = True
             self.set_meta("came_at", self.meta("updated_at") or "")
         self.conn.executemany("INSERT OR REPLACE INTO came_as(key, how) VALUES(?, ?)",
-                              [(key, how) for key, how in notes.items() if before.get(key) != how])
+                              [(key, f"{note.how}|{note.once}|{'held' if note.held else ''}")
+                               for key, note in notes.items() if before.get(key) != note])
         self.conn.executemany("DELETE FROM came_as WHERE key=?",
                               [(key,) for key in before if key not in notes])
 
@@ -5362,7 +5376,7 @@ class _Row:
     source_path: str
     copied_at: str = None
     verified_at: str = None
-    came: str = None        # how the last run took it (_CAME_*, came_notes); None = not known
+    came: object = None     # how the last run took it (_Came, came_notes); None = not known
 
 
 JPEG_CONVERT = "jpeg"                # PlannedFile.convert of a JPEG kept as JXL (no TIFF profile has it)
@@ -7266,76 +7280,247 @@ ORPHAN_REASONS = {SOURCE_PRESENT: "not_selected", SOURCE_MISSING: "source_missin
                   SOURCE_UNREADABLE: "source_unreadable"}
 
 
-def _came_now(old, there, raw, wide, followed):
-    """How a file is noted that this run takes as `raw` (PlannedFile.came). `old`: its note;
-    `there`: the backup had it before this run; `wide`: taken by its line's own width, not
-    by an export; `followed`: a person said that the choice counts for its shoot now.
-    What came along whole stays "whole" when its photo is exported later: withdrawing that
-    export must not do what the first export may not."""
-    if raw in (_CAME_WHOLE, _CAME_LINE) or followed or not there:
-        return raw
-    if old in (_CAME_WHOLE, _CAME_WIDE):
-        return _CAME_WIDE if wide else _CAME_WHOLE
-    if old is None:                 # an older version put it there: only its line's width is sure
-        return _CAME_WIDE if wide else None
-    return raw
+_NOT_KNOWN = "?"
+_Came = collections.namedtuple("_Came", "how once held")
+# how: how the last run took the file (_CAME_*, "" = not known); once: _CAME_WHOLE when it ever came along
+# with its whole folder, _NOT_KNOWN when an older version put it there, "" when it never did; held: its
+# shoot lost its exports, and it waits for a person. In a line that copies whole folders `once`
+# decides, in the others `how`: one word for both is how the originals of a lost export folder left
+_NO_NOTE = _Came("", _NOT_KNOWN, False)
+
+# why a copy is not selected any more (_Lines.why). The first three let it leave a Mirror=selection line
+_OUT_BARRED = "barred"      # a rule a person set never takes it: Skip, Only, Exclude, a folder skipped by name
+_OUT_NARROWER = "narrower"  # the line takes less than it did: a lower mode, Originals, a changed table
+_OUT_WITHDRAWN = "withdrawn"    # its export was withdrawn and the others are there; an export: another format
+_OUT_WHOLE = "whole"        # it had come along whole, the exports came later
+_OUT_LOST = "lost"          # no export of its shoot names an original any more, or all of them are new ones
+_OUT_NAMELESS = "nameless"  # its export is gone, and an export there names no original: a new name?
+_OUT_FORMAT = "format"      # its export is there, in a format this run does not take
+_OUT_UNKNOWN = "unknown"    # an older version put it there; one of the last three, perhaps
+_OUT_LATE = "late"          # its line takes everything: it was not there when the folders were read
+_OUT_HOLDS = (_OUT_LOST, _OUT_NAMELESS, _OUT_FORMAT)    # noted (_Came.held): a later export of another photo changes nothing
 
 
-def _shoot_index(parts, names):
-    """How many of `parts` (the folders between a line's folder and a file, folded) lead to the
-    folder whose export folder decides about the file: all of them, or those before the first
-    export, Capture One or NKSC_PARAM folder. `names`: a _Planner, for what these are called."""
-    for index, name in enumerate(parts):
-        if names._is_export_name(name) or name in names.c1_names or name in names.nx_names:
-            return index
-    return len(parts)
+class _Lines:
+    """The lines of this run (args.line_rules, or the sources with this run's options) and what the plan
+    saw in their folders: enough to say why a file is not selected."""
 
+    def __init__(self, args, planned, rows=(), orphans=(), renamed=None, candidates=None):
+        lines = getattr(args, "line_rules", None)
+        if lines is None:
+            rules = FolderRules()
+            lines = [(source, _line_rules(rules, args.unselected, args.unexported == "copy"))
+                     for source in args.source]
+        self.lines = {self.fold(folder): (index, rules) for index, (folder, rules) in enumerate(lines)}
+        self.names = _Planner(args)
+        self.sessions = {self.fold(folder): level for folder, level in planned.sessions.items()}
+        self.unpicked = {self.fold(folder): keys for folder, keys in planned.unpicked.items()}
+        self.left_out = {self.fold(os.path.join(session, name))
+                         for session, name, _count, _nbytes in planned.inside}
+        self.rows, self.orphans, self.renamed = rows, orphans, renamed or {}
+        self.moved = {row.key: status.planned.src for status, matches in (candidates or {}).values()
+                      for row in matches}
+        self._remade = None
 
-def _shoot_lost_exports(how, path, planned, names):
-    """Whether a file the last run took because of its shoot's exports is out of this plan
-    since these are gone, or no longer name an original: deleted to be made again, or renamed.
-    Not when its own export was withdrawn while the others are there and every one of them
-    names an original, and not an export itself (another format of it is taken now)."""
-    folded = os.path.normcase(path)
-    roots = [os.path.normcase(source) for source, _base in planned.sources if _is_under(path, source)]
-    if not roots:
+    @staticmethod
+    def fold(path):
+        return os.path.normcase(os.path.abspath(path)).rstrip("\\/")
+
+    def place(self, path):
+        """(index of its line or None, rules, the line's folder, the folders below it) of a source path."""
+        folder, parts = os.path.dirname(self.fold(path)), []
+        while True:
+            line = self.lines.get(folder.rstrip("\\/"))
+            if line is not None:
+                return line[0], line[1], folder, parts[::-1]
+            above, name = os.path.split(folder)
+            if above == folder:
+                return None, None, "", []
+            parts.append(name)
+            folder = above
+
+    def shoot_parts(self, parts):
+        """How many of `parts` lead to the folder whose export folder decides about the file: all of
+        them, or those before the first export, Capture One or NKSC_PARAM folder."""
+        for index, name in enumerate(parts):
+            if (self.names._is_export_name(name) or name in self.names.c1_names
+                    or name in self.names.nx_names):
+                return index
+        return len(parts)
+
+    def is_export(self, parts):
+        index = self.shoot_parts(parts)
+        return index < len(parts) and self.names._is_export_name(parts[index])
+
+    def put_apart(self, path):
+        """Whether `path` is in a folder its session leaves out (LeaveOut)."""
+        _index, _rules, folder, parts = self.place(path)
+        return any(os.path.join(folder, *parts[:count + 1]) in self.left_out
+                   for count in range(len(parts)))
+
+    def shoot_of(self, path):
+        """The folder to name for a file: the nearest one above it with exports, else its shoot's."""
+        _index, rules, folder, parts = self.place(path)
+        end = self.shoot_parts(parts)
+        for index, name in enumerate(parts[:end]):      # RAW SCANS of a shoot is that shoot
+            if _folder_matches(name, rules.add_whole) or _folder_matches(name, rules.add_filtered):
+                end = index
+                break
+        shoot = named = os.path.join(folder, *parts[:end])
+        while named not in self.sessions and len(named) > len(folder):
+            named = os.path.dirname(named)
+        return named if named in self.sessions else shoot
+
+    def barred(self, path):
+        """Whether the line's own rules never take this file, whatever its shoot looks like."""
+        _index, rules, _folder, parts = self.place(path)
+        names = self.names
+        if rules.skip or (rules.only and os.path.splitext(path)[1].casefold() not in rules.only):
+            return True
+        for index, name in enumerate(parts):
+            if name in names.skip_folder_names:
+                return True
+            if (name in names.cache_names and index and parts[index - 1] in names.c1_names
+                    and not names.copy_cache):
+                return True
+            if _folder_matches(name, rules.exclude) and (rules.whole or not (
+                    names._is_export_name(name) or name in names.c1_names or name in names.nx_names)):
+                return True
         return False
-    root = max(roots, key=len).rstrip("\\")
-    parts = folded[len(root) + 1:].split(os.sep)[:-1]
-    above = [os.path.join(root + os.sep, *parts[:index]).rstrip("\\") for index in range(len(parts) + 1)]
-    if how == _CAME_ADDED:
-        return not any(folder in planned.sessions for folder in above)
-    index = _shoot_index(parts, names)
-    if index < len(parts) and names._is_export_name(parts[index]):
-        return False
-    level = planned.sessions.get(above[index], -1)
-    return level < 1 if how == _CAME_BLIND else level != 2
+
+    def _exports_of(self, path):
+        """(its shoot's folder, its own folder) of a file in an export folder, else None."""
+        _index, rules, folder, parts = self.place(path)
+        if rules is None or not self.is_export(parts):
+            return None
+        return os.path.join(folder, *parts[:self.shoot_parts(parts)]), os.path.join(folder, *parts)
+
+    def remade(self, path):
+        """Whether a folder of exports in the shoot of `path` has lost everything the backup has of it: deleted
+        to export again, moved, or all names new. Seen halfway, what is in it now, or in the shoot's
+        other export folders, is no choice against the photos that were in it."""
+        if self._remade is None:
+            here, gone = set(), {}
+            reasons = {row.key: reason for reason, row in self.orphans}
+            for row in self.rows:
+                found = (self._exports_of(row.source_path)
+                         if self.names.export_contains in row.key else None)
+                if found is None:
+                    continue
+                now = (self.moved.get(row.key) or self.renamed.get(row.key)
+                       or (None if reasons.get(row.key) == "source_missing" else row.source_path))
+                if now is not None and self._exports_of(now) is not None:
+                    here.add(found[1])
+                else:
+                    gone[found[1]] = found[0]
+            self._remade = {shoot for exports, shoot in gone.items() if exports not in here}
+        _index, _rules, folder, parts = self.place(path)
+        return os.path.join(folder, *parts[:self.shoot_parts(parts)]) in self._remade
+
+    def why(self, note, path, before=None):
+        """Why the file at `path`, in the backup and on the disk, is not selected (_OUT_*). `before`: the
+        place the backup has it from, when that is another one."""
+        renamed = before is not None
+        _index, rules, folder, parts = self.place(path)
+        how, once, held = note or _NO_NOTE
+        kind, _, width = how.partition(":")
+        if self.barred(path):
+            return _OUT_BARRED
+        if rules.whole:
+            return _OUT_LATE
+        if held:
+            return _OUT_LOST
+        if renamed and rules.plus and once:
+            return _OUT_WHOLE if once == _CAME_WHOLE else _OUT_UNKNOWN
+        # what the person changed: the line took it by itself, and takes less now
+        adds = [(os.path.join(folder, *parts[:index]) in self.sessions,
+                 "all" if _folder_matches(name, rules.add_whole) else rules.originals)
+                for index, name in enumerate(parts)
+                if _folder_matches(name, rules.add_whole) or _folder_matches(name, rules.add_filtered)]
+        if kind == _CAME_LINE or kind == _CAME_WIDE and _narrower(rules.width, width):
+            return _OUT_NARROWER
+        if kind == _CAME_ADDED and (not adds or all(_narrower(now, width) for _session, now in adds)):
+            return _OUT_NARROWER
+        if rules.plus and once:
+            return _OUT_WHOLE if once == _CAME_WHOLE else _OUT_UNKNOWN
+        if kind == _CAME_WHOLE:         # by a line that took whole folders
+            return _OUT_NARROWER
+        if self.is_export(parts) or renamed and self.put_apart(path):
+            return _OUT_WITHDRAWN
+        shoot = os.path.join(folder, *parts[:self.shoot_parts(parts)])
+        level = self.sessions.get(shoot, -1)        # -1: no export folder there now
+        if kind == _CAME_WIDE:
+            return _OUT_LOST if level < 0 else _OUT_NARROWER
+        if kind == _CAME_ADDED:
+            return _OUT_WITHDRAWN if any(session for session, _now in adds) else _OUT_LOST
+        if kind == _CAME_BLIND:
+            return _OUT_LOST if level < 1 else _OUT_WITHDRAWN
+        if level < 2 or self.remade(before or path):
+            return _OUT_LOST if kind else _OUT_UNKNOWN
+        stem = os.path.splitext(os.path.basename(before or path))[0]
+        if self.names._stem_matches(stem, self.unpicked.get(shoot, ())):
+            return _OUT_FORMAT
+        if level == 3:
+            return _OUT_NAMELESS if kind else _OUT_UNKNOWN
+        return _OUT_WITHDRAWN
+
+
+def _narrower(now, before):
+    """Whether one of _WIDTHS takes less than another (one that is not known: no)."""
+    return now in _WIDTHS and before in _WIDTHS and _WIDTHS.index(now) < _WIDTHS.index(before)
+
+
+@dataclass(frozen=True)
+class _LineRules:
+    """What a line takes, for _Lines.why: its FolderRules, the width it takes photos in that were
+    not exported (--unselected), and whether a folder without an export is copied whole (`plus`)."""
+    skip: bool
+    only: tuple
+    exclude: tuple
+    whole: bool
+    originals: str
+    add_filtered: tuple
+    add_whole: tuple
+    width: str
+    plus: bool
+
+
+def _line_rules(rules, unselected, plus):
+    return _LineRules(rules.skip, rules.only, rules.exclude, rules.whole, rules.originals,
+                      rules.add_filtered, rules.add_whole, unselected, plus)
+
+
+def _came_now(old, there, raw, followed=False):
+    """The note of a file that this run takes as `raw` (PlannedFile.came). `old`: its note (_Came or
+    None); `there`: the backup had it before this run; `followed`: a person said that the choice
+    counts in its shoot from now on."""
+    if raw == _CAME_WHOLE:
+        return _Came(raw, _CAME_WHOLE, False)
+    if followed or not there:
+        return _Came(raw, "", False)
+    return _Came(raw, old.once if old is not None else _NOT_KNOWN, False)
 
 
 def _note_came(catalog, statuses, candidates, rows_by_key, converted, before, orphans=(),
-               renamed=None, planned_all=None, names=None, follows=None):
+               renamed=None, lines=None, follows=None):
     """Write how this run takes every file (table came_as), before the first copy: a run that
     stops has said it too. A renamed photo takes its note along (`candidates`). One that is not
-    taken any more keeps its note, or is "held" (`orphans`, _shoot_lost_exports). Notes of files
-    that are neither planned nor in the backup go."""
+    taken any more (`orphans`) keeps its note, held when its shoot lost its exports. Notes of
+    files that are neither planned nor in the backup go."""
     def own(key):
         return converted[key].source_key if key in converted else key
     kept = {own(key) for key in rows_by_key}
-    notes = {key: how for key, how in before.items() if key in kept}
-    apart = {os.path.normcase(os.path.join(session, name))
-             for session, name, _count, _nbytes in (planned_all.inside if planned_all else ())}
+    notes = {key: note for key, note in before.items() if key in kept}
     for reason, row in orphans:
-        if reason not in ("not_selected", "renamed") or row.came not in (
-                _CAME_SESSION, _CAME_BLIND, _CAME_ADDED):
+        if reason not in ("not_selected", "renamed"):
             continue
         path = renamed[row.key] if reason == "renamed" else row.source_path
-        folder = os.path.dirname(os.path.normcase(path))
-        while reason == "renamed" and folder not in apart and os.path.dirname(folder) != folder:
-            folder = os.path.dirname(folder)
-        if folder in apart and reason == "renamed" or follows is not None and follows(path):
-            continue                    # rejects put apart; a person said so
-        if _shoot_lost_exports(row.came, path, planned_all, names):
-            notes[own(row.key)] = _CAME_HELD
+        rules = lines.place(path)[1]
+        if rules is None or follows is not None and follows(path, row.source_path):
+            continue
+        why = lines.why(row.came, path, row.source_path if reason == "renamed" else None)
+        if why in _OUT_HOLDS or why == _OUT_UNKNOWN and not rules.plus:
+            notes[own(row.key)] = (row.came or _NO_NOTE)._replace(held=True)
     for status in statuses:
         planned = status.planned
         if planned.came is None:
@@ -7344,49 +7529,69 @@ def _note_came(catalog, statuses, candidates, rows_by_key, converted, before, or
         there = key in kept or status.status != ST_NEW
         old = before.get(key) if there else None
         moved = candidates.get(id(status))
-        if moved is not None:
-            came = {row.came for row in moved[1]}
-            there, old = True, (_CAME_WHOLE if came & {_CAME_WHOLE, _CAME_WIDE} else
-                                None if None in came else came.pop())
-        how = _came_now(old, there, planned.came, planned.category in (CAT_UNSELECTED, CAT_ADDED),
-                        follows is not None and follows(planned.src))
-        if how is None:
-            notes.pop(key, None)
-        else:
-            notes[key] = how
+        if moved is not None:           # the most careful of its rows' notes
+            once = {(row.came or _NO_NOTE).once for row in moved[1]}
+            there, old = True, _Came("", next(word for word in (_CAME_WHOLE, _NOT_KNOWN, "")
+                                              if word in once), False)
+        notes[key] = _came_now(old, there, planned.came, follows is not None and follows(planned.src))
     catalog.write_came(notes, before)
     catalog.commit()
 
 
-def _renamed_places(rows, converted, planned):
-    """{row.key: path}: the backup files whose source is gone from its place while a file of the
-    same name, size and date lies elsewhere in this run's folders, where this run does not take it
-    (a shoot that was renamed and exported from: its other photos). `planned.listed` is
-    dropped here: 0.5 GB for 1.2 M files. A place this run takes is a copy or a move."""
-    wanted = {}
+def _source_facts(row, converted):
+    """(name, folded, size, date) that the source of a backup file had: of its JXL, the TIFF or JPEG."""
+    source = converted.get(row.key)
+    name, size, mtime_ns = ((source.source_rel, source.source_size, source.source_mtime_ns)
+                            if source is not None else (row.rel, row.size, row.mtime_ns))
+    return os.path.basename(name).casefold(), size, mtime_ns
+
+
+_NAME_DATE_NS = 100_000             # a photo under another name: its date to a tenth of a millisecond (a program
+                                    # that puts a date back leaves it some microseconds beside)
+
+
+def _renamed_places(rows, converted, planned, every_row=()):
+    """{row.key: path}: the backup files whose source is gone from its place while the photo lies
+    elsewhere in this run's folders, where this run does not take it: a file of the same name, size and
+    date (a shoot renamed and exported from: its other photos), or one of the same size, ending and
+    exact date under a name of its own (a rename program, `(2)` when shoots are joined), but not a
+    file the backup has a copy of (`every_row`): two pictures of one burst can be of one size
+    and date. A wrong match keeps a copy until that file is gone or copied itself. `planned.listed`
+    is dropped here: 0.5 GB for 1.2 M files. A place this run takes is a copy or a move."""
+    named, alike = {}, {}
     for row in rows:
-        source = converted.get(row.key)
-        name, size, mtime_ns = ((source.source_rel, source.source_size, source.source_mtime_ns)
-                                if source is not None else (row.rel, row.size, row.mtime_ns))
-        wanted.setdefault((os.path.basename(name).casefold(), size), []).append((row, mtime_ns))
+        folded, size, mtime_ns = _source_facts(row, converted)
+        named.setdefault((folded, size), []).append((row, mtime_ns))
+        alike.setdefault((size, os.path.splitext(folded)[1], mtime_ns // _NAME_DATE_NS), []).append(
+            (row, mtime_ns))
     listed, planned.listed = planned.listed, None
-    found = {}
-    if wanted and listed:
-        names = {name for name, _size in wanted}
+    found, other_name = {}, {}
+    if named and listed:
+        sizes = {size for _name, size in named}
         taken = {os.path.normcase(item.src) for item in planned.files}
+        held = {os.path.normcase(row.source_path) for row in every_row}
         tolerance = int(MTIME_TOLERANCE_S * 1_000_000_000)
         for files, _dirs, _links in listed.values():
             for name, path, size, mtime_ns in files:
-                folded = name.casefold()
-                if folded not in names or (folded, size) not in wanted:
+                if size not in sizes:
                     continue
-                for row, row_mtime_ns in wanted[(folded, size)]:
-                    if (row.key not in found and abs(_db_ns(mtime_ns) - row_mtime_ns) <= tolerance
-                            and os.path.normcase(path) not in taken):
-                        found[row.key] = path
+                folded, date = name.casefold(), _db_ns(mtime_ns)
+                same = [row for row, row_date in named.get((folded, size), ())
+                        if row.key not in found and abs(date - row_date) <= tolerance]
+                ending, slot = os.path.splitext(folded)[1], date // _NAME_DATE_NS
+                near = [row for step in (-1, 0, 1)
+                        for row, row_date in alike.get((size, ending, slot + step), ())
+                        if row.key not in other_name and abs(date - row_date) <= _NAME_DATE_NS]
+                if not (same or near) or os.path.normcase(path) in taken:
+                    continue
+                for row in same:
+                    found[row.key] = path
+                if near and os.path.normcase(path) not in held:
+                    for row in near:
+                        other_name[row.key] = path
     if listed is not None:
         listed.clear()
-    return found
+    return {**other_name, **found}
 
 
 def _gone_prefixes(args):
@@ -7396,13 +7601,148 @@ def _gone_prefixes(args):
             for folder in getattr(args, "gone_lines", None) or ()]
 
 
-def _gone_lines_text(folders):
-    """The sentence about the manifest's folders that are not there."""
+def _gone_lines_text(folders, rows=(), waiting=()):
+    """The sentence about the manifest's folders that are not there: what the backup has of them
+    (`rows`) and the photos found under another name (`waiting`, _wait_for_the_manifest)."""
     one = len(folders) == 1
-    return (f"LISTED FOLDER{'' if one else 'S'} GONE: {'; '.join(folders)}. The disk is there, the "
-            f"folder{' is' if one else 's are'} not: renamed or moved? The other lines go on. "
-            f"Nothing of {'its' if one else 'their'} backup is touched. Put the new name in the "
-            f"manifest (a new name is a new copy; the old one stays until you take it out).")
+    text = (f"LISTED FOLDER{'' if one else 'S'} GONE: {'; '.join(folders)}. The disk is there, the "
+            f"folder{' is' if one else 's are'} not: renamed or moved? The other lines go on. Nothing of "
+            f"{'its' if one else 'their'} backup is touched"
+            + (f" ({_num(len(rows))} files, {_gb(sum(row.size for row in rows))})" if rows else "") + ". ")
+    if waiting:
+        text += (f"{_num(len(waiting))} of its files lie under another line now, as in "
+                 f"{os.path.dirname(waiting[0].planned.src)}: they are in the backup under the old name, and "
+                 f"are NOT copied a second time. ")
+    return text + ("Put the new name in the manifest, or take the line out."
+                   + (" The next run then moves these copies inside the backup, where it can, instead of "
+                      "copying them." if waiting else " A folder under a new name is copied again whole."))
+
+
+def _wait_for_the_manifest(statuses, rows, gone, dest, converted):
+    """(the statuses to go on with, the ones that wait): new files that the backup holds already
+    under a listed folder that is gone (`gone`, _gone_prefixes): the same name, size and date, the copy
+    there with its row's size. A shoot with a line of its own that was renamed inside another line
+    would be copied again, unattended, although its copy is only moved once the manifest is right."""
+    held = {}
+    for row in rows:
+        if gone and _key_under_prefixes(row.key, gone):
+            name, size, mtime_ns = _source_facts(row, converted)
+            held.setdefault((name, size), []).append((row, mtime_ns))
+    if not held:
+        return statuses, []
+    tolerance = int(MTIME_TOLERANCE_S * 1_000_000_000)
+
+    def there(status):
+        planned = status.planned
+        if status.status != ST_NEW:
+            return False
+        for row, mtime_ns in held.get((os.path.basename(planned.src).casefold(), planned.size), ()):
+            with contextlib.suppress(OSError):
+                if (abs(mtime_ns - _db_ns(planned.mtime_ns)) <= tolerance and os.stat(
+                        _io(os.path.join(dest, row.rel)), follow_symlinks=False).st_size == row.size):
+                    return True
+        return False
+    waiting = [status for status in statuses if there(status)]
+    ids = {id(status) for status in waiting}
+    return [status for status in statuses if id(status) not in ids], waiting
+
+
+def _left_behind(rows, prefixes, gone):
+    """[(folder on the source, [rows])]: what the backup holds of folders that are in no line of this
+    manifest any more and are gone from the disk (a year that got a new name). Proven gone; a
+    folder that is there and only not listed is none, nor one of a disk that is not there."""
+    tops, found = {}, {}
+    for row in rows:
+        if _key_under_prefixes(row.key, prefixes) or _key_under_prefixes(row.key, gone):
+            continue
+        folder = os.path.dirname(row.source_path)
+        if folder not in tops:
+            top, there = None, folder
+            while os.path.dirname(there) != there and not os.path.isdir(_io(there)):
+                top, there = there, os.path.dirname(there)
+            tops[folder] = top if top is not None and _source_state(top) == SOURCE_MISSING else None
+        if tops[folder] is not None:
+            found.setdefault(tops[folder], []).append(row)
+    return sorted(found.items(), key=lambda item: -sum(row.size for row in item[1]))
+
+
+def _left_behind_text(behind, statuses, args, converted):
+    """What a person needs to know of a listed folder that got a new name, before anything is copied:
+    how much is copied again, what stays, and how it goes. "" when there is none."""
+    if not behind:
+        return []
+    tolerance = int(MTIME_TOLERANCE_S * 1_000_000_000)
+    index = {}
+    for number, (_folder, rows) in enumerate(behind):
+        for row in rows:
+            name, size, mtime_ns = _source_facts(row, converted)
+            index.setdefault((name, size), []).append((mtime_ns, number))
+    again = {}
+    for status in statuses:
+        if status.status != ST_NEW or not _will_copy(status, args):
+            continue
+        for mtime_ns, number in index.get((os.path.basename(status.planned.src).casefold(),
+                                           status.planned.size), ()):
+            if abs(mtime_ns - _db_ns(status.planned.mtime_ns)) <= tolerance:
+                again.setdefault(number, []).append(status)
+                break
+    lines = []
+    for number, (folder, rows) in enumerate(behind[:_BEHIND_SHOWN]):
+        size = f"{_num(len(rows))} files, {_gb(sum(row.size for row in rows))}"
+        if number in again:
+            same = again[number]
+            lines.append(f"COPIED AGAIN: {_num(len(same))} files, {_gb(sum(s.planned.size for s in same))}, as in "
+                         f"{os.path.dirname(same[0].planned.src)}: the backup has them already as {folder}, "
+                         f"which is gone from the source. To copy nothing twice, answer no and give the "
+                         f"folder its old name back.")
+        lines.append(f"IN NO LINE ANY MORE: {folder} is gone from the source and from the manifest; its "
+                     f"copy stays in the backup ({size}).")
+    if len(behind) > _BEHIND_SHOWN:
+        rest = [row for _folder, rows in behind[_BEHIND_SHOWN:] for row in rows]
+        lines.append(f"... and {_num(len(behind) - _BEHIND_SHOWN)} more folders in no line any more "
+                     f"({_num(len(rest))} files, {_gb(sum(row.size for row in rest))}).")
+    lines.append("To take such a copy out: a total mirror (menu: [8] -> [2]; mirror_backup.py --total). It takes "
+                 "out everything that is in no line, shows the folders and asks for the number of files.")
+    return lines
+
+
+_BEHIND_SHOWN = 5
+
+
+def _said_key(what, args):
+    """The catalog's meta row that remembers what was said last, for these sources."""
+    scope = "\n".join(sorted(os.path.normcase(os.path.abspath(source)) for source in args.source))
+    return f"said_{what}_{hashlib.sha256(scope.encode('utf-8', 'surrogatepass')).hexdigest()[:12]}"
+
+
+def _said_now(counts):
+    """{short name of a shoot: count}, as the catalog remembers it."""
+    return {hashlib.sha256(str(name).casefold().encode("utf-8", "surrogatepass")).hexdigest()[:10]: count
+            for name, count in counts.items()}
+
+
+def _not_said_yet(counts, before):
+    """The shoots of `counts` that are new, or have another number, since `before` was said."""
+    before = before if isinstance(before, dict) else {}
+    return [name for name, count in counts.items()
+            if not _said_now({name: count}).items() <= before.items()]
+
+
+def _read_said(catalog, what, args):
+    try:
+        return json.loads(catalog.meta(_said_key(what, args)) or "{}")
+    except ValueError:
+        return {}
+
+
+def _write_said(catalog, what, args, counts):
+    text = json.dumps(_said_now(counts), sort_keys=True) if counts else None
+    if text != catalog.meta(_said_key(what, args)):
+        if text is None:
+            catalog.conn.execute("DELETE FROM meta WHERE k=?", (_said_key(what, args),))
+        else:
+            catalog.set_meta(_said_key(what, args), text)
+        catalog.commit()
 
 
 def _find_orphans(rows, statuses, prefixes, used_keys, sources=None, states=None, renamed=None,
@@ -10542,38 +10882,45 @@ def _summary_lines(args, planned, statuses, needed, free, margin, fits, log_path
 _BESIDE_SHOWN = 10                  # Plan.beside: folders named on the screen
 
 
-def _chosen_alone_text(planned, rows_by_key, log):
-    """The sentence about pictures that look chosen while the backup holds no original of
-    them (Plan.chosen_alone), "" when there is none; writes their list. A shoot whose left-out
-    originals are all in the backup (they came along whole) is none of them."""
+def _chosen_alone_text(planned, held, log, before):
+    """(the sentence about pictures that look chosen while the backup holds no original of them
+    (Plan.chosen_alone) or "", {shoot: how many}); writes their list. `held`: the keys of what the
+    backup has. A shoot whose left-out originals are all in the backup (they came along whole)
+    is none of them. In full only for what was not said the last time (`before`, _read_said)."""
     shoots, listed, no_raw = collections.Counter(), [], set()
     whys = {"names": "exported under a name that is no original's",
             "folder": "in a second folder, named like a photo that is left out",
             "merged": "made of several photos; the next one is left out"}
     for item in planned.chosen_alone:
         for picture, rels in item.picks:
-            if all(rel is None or rel.casefold() in rows_by_key
-                   or rel.casefold() + ".jxl" in rows_by_key for rel in rels):
+            if all(rel is None or rel.casefold() in held or rel.casefold() + ".jxl" in held
+                   for rel in rels):
                 continue
             shoots[item.session] += 1
             listed.append((item.session, picture, whys[item.why]))
             if not item.raw:
                 no_raw.add(item.session)
     if not shoots:
-        return ""
+        return "", shoots
     path = log.csv("_chosen_alone.csv", ["shoot", "picture", "why"], listed)
+    fresh = _not_said_yet(shoots, before)
     count = sum(shoots.values())
-    worst = "; ".join(f"{session} ({_num(number)})" for session, number in shoots.most_common(5))
     text = (f"CHOSEN, WITHOUT THEIR ORIGINAL: {_num(count)} picture{'' if count == 1 else 's'} in "
-            f"{_num(len(shoots))} shoot{'' if len(shoots) == 1 else 's'} seem to have been chosen (exported "
-            f"under a new name, put in a second folder, or made of several photos), and this run finds no "
-            f"original of them to back up: {worst}"
-            + (f"; and {_num(len(shoots) - 5)} more shoots" if len(shoots) > 5 else "")
-            + f". The list: {path}")
+            f"{_num(len(shoots))} shoot{'' if len(shoots) == 1 else 's'}")
+    todo = (" To back their originals up, give the shoot a line of its own in the manifest with the mode 2, "
+            "which takes every photo, or export under a name that begins with the photo's.")
+    if not fresh:
+        return f"{text}, the same as last time.{todo} The list: {path}", shoots
+    worst = sorted(fresh, key=lambda name: -shoots[name])[:5]
+    text += (" seem to have been chosen (exported under a new name, put in a second folder, or made of several "
+             "photos), and this run finds no original of them to back up: "
+             + "; ".join(f"{session} ({_num(shoots[session])})" for session in worst)
+             + (f"; and {_num(len(fresh) - 5)} more shoots" if len(fresh) > 5 else "")
+             + (f"; {_num(len(shoots) - len(fresh))} as last time" if len(fresh) < len(shoots) else "") + ".")
     if no_raw:
-        text += (f". In {_num(len(no_raw))} of these shoots no RAW lies beside the exports: scans of film "
-                 f"that got new names look the same")
-    return text + "."
+        text += (f" In {_num(len(no_raw))} of these shoots no RAW lies beside the exports: scans of film "
+                 f"that got new names look the same.")
+    return f"{text}{todo} The list: {path}", shoots
 
 
 def _not_copied_lines(planned):
@@ -10592,12 +10939,14 @@ def _not_copied_lines(planned):
         lines.append("    of kinds this program does not know: "
                      + ", ".join(f"{_num(count)} {ext}" for ext, count in kinds[:10])
                      + (f", and {len(kinds) - 10} more kinds" if len(kinds) > 10 else ""))
-    if planned.stats.videos:
-        kinds = sorted(planned.stats.videos.items(), key=lambda item: (-item[1], item[0]))
-        count = sum(planned.stats.videos.values())
-        lines.append(f"    videos in folders with an export, not selected: {_num(count)} "
-                     f"file{'' if count == 1 else 's'}, {_gb(planned.stats.videos_bytes)} ("
-                     + ", ".join(f"{_num(number)} {ext}" for ext, number in kinds)
+    if planned.videos:
+        kinds = collections.Counter(os.path.splitext(path)[1].casefold()
+                                    for path, _rel, _size in planned.videos)
+        count = len(planned.videos)
+        lines.append(f"    videos in folders with an export, in no backup: {_num(count)} "
+                     f"file{'' if count == 1 else 's'}, {_gb(sum(size for _path, _rel, size in planned.videos))} ("
+                     + ", ".join(f"{_num(number)} {ext}" for ext, number in sorted(
+                         kinds.items(), key=lambda item: (-item[1], item[0])))
                      + "); VIDEO NOT SELECTED in the log")
     lines.append(_summary_row("Capture One cache", None, planned.stats.c1_cache_skipped_bytes))
     if planned.cache_links:
@@ -11431,6 +11780,7 @@ def _run_backup(args, log, stamp, plan_fn=None, mirror=None, plan_extra=None):
     originals = []
     notes = {}
     came = {}
+    said = {"chosen": {}, "stays": {}}
     candidates = {}
     try:
         read_only_catalog = _Catalog(dest, create=False, readonly=True)
@@ -11456,6 +11806,7 @@ def _run_backup(args, log, stamp, plan_fn=None, mirror=None, plan_extra=None):
             originals = read_only_catalog.originals_rows()
             notes = read_only_catalog.source_notes()
             came = read_only_catalog.came_notes()
+            said = {what: _read_said(read_only_catalog, what, args) for what in ("chosen", "stays")}
         except sqlite3.Error as exc:
             message = f"cannot read catalog {read_only_catalog.path}: {exc}"
             print(message, file=sys.stderr)
@@ -11474,6 +11825,7 @@ def _run_backup(args, log, stamp, plan_fn=None, mirror=None, plan_extra=None):
     gone_lines = list(getattr(args, "gone_lines", None) or ())
     gone_prefixes = _gone_prefixes(args)
     statuses = _file_statuses(planned.files, dest, listings, groups, rows_by_key)
+    statuses, waiting_names = _wait_for_the_manifest(statuses, rows, gone_prefixes, dest, converted)
     # a JXL that is not the one its row recorded is known before any step below
     # trusts UP_TO_DATE (rc14)
     statuses = _settle_groups(statuses, groups, rows_by_key, dest, log,
@@ -11685,7 +12037,7 @@ def _run_backup(args, log, stamp, plan_fn=None, mirror=None, plan_extra=None):
                                        orphan_states, gone=gone_prefixes)
                          if rows and resume is None else [])
     renamed = _renamed_places([row for reason, row in tentative_orphans
-                               if reason == "source_missing"], converted, planned)
+                               if reason == "source_missing"], converted, planned, rows)
     if renamed:
         tentative_orphans = [("renamed" if reason == "source_missing" and row.key in renamed
                               else reason, row) for reason, row in tentative_orphans]
@@ -11896,13 +12248,33 @@ def _run_backup(args, log, stamp, plan_fn=None, mirror=None, plan_extra=None):
     if planned.unmatched:
         lists.append((os.path.basename(log_paths["unmatched"]),
                       "the exports without a matching original"))
-    chosen_text = _chosen_alone_text(planned, rows_by_key, log)
+    # what the backup has under another name (a shoot renamed since) is in the backup
+    base_of = {source: base for source, base in planned.sources}
+    held_keys = set(rows_by_key)
+    for path in renamed.values():
+        base = next((base for source, base in base_of.items() if _is_under(path, source)), None)
+        if base is not None:
+            held_keys.add(os.path.relpath(path, base).casefold())
+    chosen_text, chosen_now = _chosen_alone_text(planned, held_keys, log, said["chosen"])
+    planned.videos = [item for item in planned.videos
+                      if item[1] is None or item[1].casefold() not in held_keys]
+    for path, _rel, _size in planned.videos:
+        log.log(f"VIDEO NOT SELECTED {path}")
+    takes = _Lines(args, planned, rows, tentative_orphans, renamed, candidates) if resume is None else None
+    gone_text = (_gone_lines_text(gone_lines, [row for row in rows if _key_under_prefixes(
+        row.key, gone_prefixes)], waiting_names) if gone_lines else "")
+    for status in waiting_names:
+        log.log(f"WAITS FOR THE MANIFEST {status.planned.src}: in the backup under a listed folder that is "
+                f"gone; not copied a second time")
+    behind_lines = (_left_behind_text(_left_behind(rows, prefixes, gone_prefixes), statuses, args, converted)
+                    if resume is None and getattr(args, "line_rules", None) is not None else [])
     lists.append((os.path.basename(log_paths["log"]),
                   "the log: links, folders skipped by name, errors"))
     freed = 0 if mirror is not None else freed_by_age
     mirror_lines = []
     if mirror is not None:
-        mirror.renamed, mirror.gone_prefixes = renamed, gone_prefixes
+        mirror.renamed, mirror.gone_prefixes, mirror.takes = renamed, gone_prefixes, takes
+        mirror.said, mirror.notices = said["stays"], behind_lines
         mirror_lines, freed = mirror.review(planned, statuses, rows, prefixes, tentative_orphans,
                                             tentative_used, listings, dest, log, possible,
                                             store_scans=owned_scans)
@@ -11939,13 +12311,16 @@ def _run_backup(args, log, stamp, plan_fn=None, mirror=None, plan_extra=None):
                                resume_text=_resume_summary(resume) if resume is not None
                                else None, real_run_asks=real_run_asks):
         log.out(line)
+    if mirror is None:
+        for line in behind_lines:
+            log.out(line)
     # the mirror's own block comes last: it is what is on the screen when the
     # question is asked
     for line in mirror_lines:
         log.out(line)
     read_errors = 1 if planned.errors or gone_lines else 0
     if args.dry_run:
-        for line in (chosen_text, _gone_lines_text(gone_lines) if gone_lines else ""):
+        for line in (chosen_text, gone_text):
             if line:
                 log.out(line)
     # A dry-run lists every planned file. A run that copies lists what it will
@@ -12013,6 +12388,7 @@ def _run_backup(args, log, stamp, plan_fn=None, mirror=None, plan_extra=None):
             needed_with=needed + waits, fits_with=fits_with, csv=changed.csv,
             enter_yes=_enter_means_yes(changed, days) and fits_with,
             lines=_changed_lines(changed, days, no_room) if changed.photos else [],
+            gone_lines=gone_lines, read_errors=len(planned.errors),
             small=len(changed.small), small_shown=_smaller_shown(changed),
             undated=[_own_rel(status.planned) for status in changed.quiet],
             guarded=guarded.count, guarded_bytes=guarded.nbytes,
@@ -12325,7 +12701,7 @@ def _run_backup(args, log, stamp, plan_fn=None, mirror=None, plan_extra=None):
         catalog.commit()
         if resume is None:              # the run that planned has said it
             _note_came(catalog, statuses, candidates, rows_by_key, converted, came, tentative_orphans,
-                       renamed, planned, _Planner(args), mirror.follows if mirror is not None else None)
+                       renamed, takes, mirror.follows if mirror is not None else None)
         _write_notes(catalog, quiet.notes, log)
         # the rows a stopped run left without a file: here for a JXL that is there
         # already, after the copy for one this run makes (PB-2b)
@@ -12541,10 +12917,14 @@ def _run_backup(args, log, stamp, plan_fn=None, mirror=None, plan_extra=None):
                         f"names and the next run adopts them by their size and date")
             if plan_id or resume is not None:
                 log.out(_resume_hint(kind))
-        if chosen_text and not interrupted:
-            log.out(chosen_text)
+        if not interrupted and resume is None:
+            if chosen_text:
+                log.out(chosen_text)
+            _write_said(catalog, "chosen", args, chosen_now)
+            if mirror is not None:
+                _write_said(catalog, "stays", args, mirror.stay_counts())
         if gone_lines:
-            log.out(_gone_lines_text(gone_lines))
+            log.out(gone_text)
         if mirror is not None:
             mirror.convert_info = convert_info
             # every error that makes the exit 1 is in its box (review 261126, S5)
@@ -12625,18 +13005,19 @@ def _run_backup(args, log, stamp, plan_fn=None, mirror=None, plan_extra=None):
     problems = bool(error_count or move_errors or adopt_errors or planned.errors or stop_info
                     or mirror_problems or convert_info.get("failed")
                     or convert_info.get("errors") or purge_problems or unasked
-                    or any(status.both_bad for status in left_changed) or quiet.failed or gone_lines
+                    or any(status.both_bad for status in left_changed) or quiet.failed
                     or too_many_orphans or kept_zero)
     undecided = len(_undecided(left_changed, args)) + len(left_zero)
     if mirror is not None:              # unattended: they wait for a person (held)
         undecided = sum(1 for status in statuses if status.quiet and status.held)
     if report_path and mirror is None:
         _write_changed_report(report_path, log, count=changed.count, waiting=len(left_changed),
-                              noun=changed.noun(undecided or len(left_changed)), problems=problems,
+                              noun=changed.noun(undecided or len(left_changed)),
+                              problems=problems, gone_lines=gone_lines,
                               undecided=undecided)
     # exit 0 = no photo of the plan is in the backup in an older version, unless a person said
     # so (now, or with an answer the menu keeps)
-    return 1 if problems or undecided else 0
+    return 1 if problems or undecided or gone_lines else 0
 
 
 def _space_report(args):

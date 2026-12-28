@@ -85,14 +85,14 @@ _STAMP = re.compile(r"[0-9]{6}_[0-9]{6}")     # a trash folder made by a run: it
 _RULE = "=" * 80                        # the frame of every block this script prints
 _LABEL = 50                             # width of a table's label column, its indent included
 
-# why a copy stays that a Mirror=selection line no longer selects (MirrorJob._why_it_stays)
-_STAYS_WHOLE = "came along whole, exports came later"
-_STAYS_LAST = "its shoot lost the exports it had"
-_STAYS_NAMES = "exports there have names of no original"
-_STAYS_UNKNOWN = "not known how it came (an older version)"
-_STAYS_UNSEEN = "still on the source, seen after the plan"
-_STAYS = (_STAYS_WHOLE, _STAYS_LAST, _STAYS_NAMES, _STAYS_UNKNOWN)  # the ones --follow lets go
-
+# why a copy stays that a Mirror=selection line does not select (selective_backup._Lines.why), as the
+# table of the box says it. --follow lets these go
+_STAYS = {sb._OUT_WHOLE: "came along whole, exports came later",
+          sb._OUT_LOST: "its shoot lost the exports it had",
+          sb._OUT_NAMELESS: "an export there names no original",
+          sb._OUT_FORMAT: "its export has a format not copied",
+          sb._OUT_UNKNOWN: "not known how it came (older version)"}
+_STAYS_LATE = "still on the source, seen after the plan"
 
 # ---- Words and numbers on the screen ------------------------------------------------
 def _n(count):
@@ -606,18 +606,6 @@ class _Line:
     name: str           # the manifest folder, or "the sources of this run"
     policy: str         # disk | selection
     errors: int = 0     # read errors of its planner in this run
-    rules: object = None    # what its mode takes (_line_rules)
-
-
-def _line_rules(mode=None, args=None):
-    """What a line's mode takes, for _why_it_stays: of the manifest's mode, or of the options
-    of a run without a manifest. `plus`: a folder without an export is copied whole."""
-    if mode is not None:
-        return SimpleNamespace(skip=mode.skip, only=mode.only, exclude=mode.exclude,
-                               whole=mode.whole, plus=mode.unexported, wide=mode.unselected,
-                               add=tuple(mode.add_folders) + tuple(mode.add_whole))
-    return SimpleNamespace(skip=False, only=(), exclude=(), whole=False,
-                           plus=args.unexported == "copy", wide=args.unselected != "skip", add=())
 
 
 @dataclasses.dataclass(eq=False)
@@ -655,7 +643,7 @@ class MirrorJob:
     typed confirmations), proceed_prompt, remove (before the copy), old_copy
     (for each changed file) and finish."""
 
-    def __init__(self, args, rows=None, stamp=None, modes=None, backend_args=None):
+    def __init__(self, args, rows=None, stamp=None, backend_args=None):
         self.total = bool(args.total)
         self.allow_mass = bool(args.allow_mass_delete)
         self.unattended = bool(args.unattended)
@@ -703,19 +691,17 @@ class MirrorJob:
         self.retire_items = {}              # TIFF copies a JXL replaces: {key: _Item}
         self.adoptable = {}                 # ... without a row: {key: (size, mtime_ns) of the source}
         self.follow = [_fold(folder) for folder in getattr(args, "follow", None) or ()]
-        self.renamed = {}                   # {row.key: where its source is now} (_run_backup sets both)
+        self.renamed = {}                   # {row.key: where its source is now} (_run_backup sets these)
         self.gone_prefixes = []             # where the backup keeps the listed folders that are gone
         self.gone_lines = list(getattr(backend_args, "gone_lines", None) or ())
-        self.names = sb._Planner(backend_args) if backend_args is not None else None
-        self.sessions = {}                  # Plan.sessions
-        self.left_out = set()               # the subfolders sessions leave out (Plan.inside)
+        self.takes = None                   # sb._Lines: what the lines take, and why a file is not selected
+        self.said = {}                      # the shoots whose copies stay, as they were said last
+        self.notices = []                   # what a person needs to know of a listed folder with a new name
         if rows is not None:
-            self.lines = [_Line(row.folder, row.mirror, rules=_line_rules(modes[row.mode]))
-                          for row in rows]
+            self.lines = [_Line(row.folder, row.mirror) for row in rows]
             keys = [(_fold(row.folder), line) for row, line in zip(rows, self.lines)]
         else:
-            line = _Line("the sources of this run", args.mirror or mb.DEFAULT_MIRROR,
-                         rules=_line_rules(args=backend_args) if backend_args is not None else None)
+            line = _Line("the sources of this run", args.mirror or mb.DEFAULT_MIRROR)
             self.lines = [line]
             keys = [(_fold(source), line) for source in args.source]
         self._by_folder = dict(keys)
@@ -752,130 +738,82 @@ class MirrorJob:
                 return True
         return False
 
-    def _place(self, path):
-        """(line, its folder, the folders between it and the file) of a source path, folded."""
-        key = _fold(path)
-        for folder, line in self._line_keys:
-            if key.startswith(folder + os.sep):
-                return line, folder, key[len(folder) + 1:].split(os.sep)[:-1]
-        return None, "", []
-
-    def _shoot_of(self, folder, parts):
-        """The folder whose export folder decides about a file (sb._shoot_index)."""
-        return os.path.join(folder, *parts[:sb._shoot_index(parts, self.names)])
-
-    def _ruled_out(self, line, path, parts):
-        """Whether the line's own rules never take this file, whatever its shoot looks like:
-        a person set them (Skip, Only, Exclude, a folder skipped by name, no Capture One cache)."""
-        rules, names = line.rules, self.names
-        if rules.skip or (rules.only and os.path.splitext(path)[1].casefold() not in rules.only):
-            return True
-        for index, name in enumerate(parts):
-            if name in names.skip_folder_names:
-                return True
-            if (name in names.cache_names and index and parts[index - 1] in names.c1_names
-                    and not names.copy_cache):
-                return True
-            if sb._folder_matches(name, rules.exclude) and (rules.whole or not (
-                    names._is_export_name(name) or name in names.c1_names or name in names.nx_names)):
-                return True
-        return False
-
-    def _why_it_stays(self, row, path, renamed):
-        """(note or None, the shoot's folder) of a copy whose source is on the disk (at `path`) and
-        not in the plan of its Mirror=selection line. None: what took it out is a rule a person
-        set, or its export was withdrawn in a shoot that still has others -- it leaves, as the line
-        says. Else something that only happened in the shoot did, or nobody knows: it stays."""
-        line, folder, parts = self._place(path)
-        rules = line.rules
-        shoot = self._shoot_of(folder, parts)
-        level = self.sessions.get(shoot, -1)        # -1: no export folder there now
-        named = shoot
-        while named not in self.sessions and len(named) > len(folder):
-            named = os.path.dirname(named)
-        named = named if named in self.sessions else shoot
-        if self._ruled_out(line, path, parts):
-            return None, named
-        if rules.whole:                 # such a line takes everything else: it came after the plan
-            return _STAYS_UNSEEN, named
-        put_apart = renamed and any(os.path.join(folder, *parts[:index + 1]) in self.left_out
-                                    for index in range(len(parts)))
-        added = [os.path.join(folder, *parts[:index]) in self.sessions
-                 for index, name in enumerate(parts) if sb._folder_matches(name, rules.add)]
-        lost_adder = bool(added) and not any(added)     # its AddFolders folder, whose shoot had an export
-        how = row.came
-        if how == sb._CAME_LINE:
-            return None, named
-        if how in (sb._CAME_WHOLE, sb._CAME_WIDE) and rules.plus:
-            if how == sb._CAME_WIDE and not (renamed or added or (rules.wide and level >= 0)):
-                return None, named      # the line's mode took it by itself, and does not any more
-            return _STAYS_WHOLE, named
-        if how is None and rules.plus:
-            return _STAYS_UNKNOWN, named
-        if how == sb._CAME_HELD:
-            return _STAYS_LAST, named
-        if how == sb._CAME_WHOLE or put_apart:
-            return None, named          # a line without the `+` takes no shoot whole; rejects put apart
-        if len(shoot) < len(os.path.join(folder, *parts)) and self.names._is_export_name(
-                parts[sb._shoot_index(parts, self.names)]):
-            return None, named          # an export itself: another format of its photo is taken now
-        if how == sb._CAME_SESSION and level == 3:
-            return _STAYS_NAMES, named  # its export withdrawn, or one of those that have a new name?
-        if how == sb._CAME_ADDED:
-            gone = lost_adder
-        elif how == sb._CAME_WIDE:
-            gone = lost_adder or (rules.wide and level < 0)
-        else:
-            gone = level < {sb._CAME_SESSION: 2, sb._CAME_BLIND: 1}.get(how, 0)
-        if not gone:
-            return None, named
-        return (_STAYS_UNKNOWN if how is None else _STAYS_LAST), named
-
-    def _stay_or_go(self, reason, row, line):
-        """(why it stays or None, the shoot, the line of the place where its source is now)."""
-        path = self.renamed.get(row.key) if reason == "renamed" else row.source_path
-        here = self._place(path)[0] if path else None
-        if here is None or here.rules is None:
-            return "its place now is under no line of this run", "", line
-        if reason == "renamed":
-            _line, folder, parts = self._place(path)
-            apart = any(os.path.join(folder, *parts[:index + 1]) in self.left_out
-                        for index in range(len(parts)))
-            if self._ruled_out(here, path, parts) or (apart and row.came != sb._CAME_HELD and (
-                    row.came in (sb._CAME_SESSION, sb._CAME_BLIND, sb._CAME_ADDED, sb._CAME_LINE)
-                    or not here.rules.plus)):
-                return None, "", here   # moved to where the line takes nothing: gone from its place
+    def _stay_or_go(self, reason, row):
+        """(why it stays -- a key of _STAYS or words -- or None, its shoot's folder, the line of the
+        place where its source is now) of a copy whose source is on the disk and not in the plan."""
+        renamed = reason == "renamed"
+        path = self.renamed[row.key] if renamed else row.source_path
+        here = self.line_of(path)
+        if here is None:
+            return "its place now is under no line of this run", "", None
+        why = self.takes.why(row.came, path, row.source_path if renamed else None)
+        leaves = why in (sb._OUT_BARRED, sb._OUT_NARROWER, sb._OUT_WITHDRAWN)
+        if renamed and leaves and (why == sb._OUT_BARRED or self.takes.put_apart(path)):
+            return None, "", here           # moved to where its line takes nothing: gone from its place
         if here.policy != "selection":
-            return ("renamed on the source (Mirror=disk)" if reason == "renamed"
+            return ("on the source under a new name (disk)" if renamed
                     else "still on the source (Mirror=disk)"), "", here
-        why, shoot = self._why_it_stays(row, path, reason == "renamed")
-        return why, shoot, here
+        if leaves:
+            return None, "", here
+        return (why if why in _STAYS else _STAYS_LATE), self.takes.shoot_of(path), here
 
-    def _stay_lines(self, items, indent=5):
-        """The shoots with the most files among `items`, the folder of each on the source."""
-        groups, nbytes, places = collections.Counter(), collections.Counter(), {}
+    def _shoot_names(self, items):
+        """{the folder of a shoot, folded: as it is written on the disk}."""
+        names = {}
         for item in items:
-            key = item.shoot
-            groups[key] += 1
-            nbytes[key] += item.size
-            places.setdefault(key, self.renamed.get(item.row.key) or item.source_path)
+            path = self.renamed.get(item.row.key) or item.source_path
+            names.setdefault(item.shoot, os.path.abspath(path)[:len(item.shoot)])
+        return names
+
+    def _stay_lines(self, items, indent=5, only=None):
+        """The shoots with the most files among `items` (`only`: of these shoots), and why."""
+        groups, nbytes, whys = collections.Counter(), collections.Counter(), {}
+        for item in items:
+            if only is None or item.shoot in only:
+                groups[item.shoot] += 1
+                nbytes[item.shoot] += item.size
+                whys.setdefault(item.shoot, collections.Counter())[item.note] += 1
+        names = self._shoot_names(items)
         lines = []
         for key, count in groups.most_common(MIRROR_SUMMARY_LINES):
-            shown = places[key][:len(key)]          # as it is written on the disk
-            lines.append(f"{' ' * indent}{_n(count):>9}{_size(nbytes[key]):>12}  {shown}")
+            lines.append(f"{' ' * indent}{_n(count):>7}{_size(nbytes[key]):>11}  {names[key]}")
+            if items[0].action == "keep":
+                lines.append(f"{' ' * (indent + 20)}{'; '.join(note for note, _count in whys[key].most_common())}")
         if len(groups) > MIRROR_SUMMARY_LINES:
-            lines.append(f"{' ' * indent}... and {_n(len(groups) - MIRROR_SUMMARY_LINES)} more shoots "
-                         f"(all in the list)")
+            lines.append(f"{' ' * indent}... and {_n(len(groups) - MIRROR_SUMMARY_LINES)} more shoots")
         return lines
 
     def _staying(self):
-        return [item for item in self._items("keep") if item.note in _STAYS]
+        return [item for item in self._items("keep") if item.shoot and item.note in _STAYS.values()]
 
-    def _stays_text(self, staying):
+    def stay_counts(self):
+        """{shoot: its files that stay}, for the catalog: what was said is not said in full again."""
+        return collections.Counter(item.shoot for item in self._staying())
+
+    def _staying_lines(self, done=False):
+        """What stays although its line does not select it: in full where it is new, one sentence for
+        the rest. `done`: after the run, one sentence for all."""
+        staying = self._staying()
+        if not staying:
+            return []
+        shoots = self.stay_counts()
         one = len(staying) == 1
-        return (f"{_files(len(staying))} ({_size(sum(item.size for item in staying))}) "
-                f"{'STAYS' if one else 'STAY'} in the backup although {'its' if one else 'their'} line no "
-                f"longer selects {'it' if one else 'them'}")
+        text = (f"{_files(len(staying))} ({_size(sum(item.size for item in staying))}) "
+                f"{'STAYS' if one else 'STAY'} in the backup, in {_n(len(shoots))} "
+                f"shoot{'' if len(shoots) == 1 else 's'}, although {'its' if one else 'their'} line does not "
+                f"select {'it' if one else 'them'}")
+        fresh = set(sb._not_said_yet(shoots, self.said))
+        if done:
+            return [""] + _wrap(f"{text}{'' if fresh else ', the same as last time'} (action keep in the list "
+                                f"below).", indent=2)
+        todo = ("They need nothing from you. To let the copies of a shoot leave: --follow and its folder "
+                "(menu: [8] -> [5]); it asks for the number of files.")
+        if not fresh:
+            return [""] + _wrap(f"{text}, the same as last time. {todo} Which ones: action keep in the list "
+                                f"below.", indent=2)
+        old = len(shoots) - len(fresh)
+        lines = [""] + _wrap(text + (f". {_n(old)} of these shoots as last time; new:" if old else ":"), indent=2)
+        return lines + self._stay_lines(staying, only=fresh) + _wrap(todo, indent=2)
 
     def _items(self, *actions):
         return [item for item in self.items if item.action in actions]
@@ -966,9 +904,6 @@ class MirrorJob:
         self.planned_keys = {status.planned.rel.casefold() for status in statuses}
         self.planned_keys.update(key for status in statuses for key in status.extra_keys)
         self.run_errors = len(planned.errors)
-        self.sessions = {_fold(folder): level for folder, level in planned.sessions.items()}
-        self.left_out = {_fold(os.path.join(session, name))
-                         for session, name, _count, _nbytes in planned.inside}
         link_keys = {_fold(path) for path in list(planned.links) + list(planned.cache_links)}
         # edits that kept the date (v0.14.1): a person at this box answers for them, as for
         # everything the mirror replaces; with nobody there they are `held` (exit 1)
@@ -979,18 +914,16 @@ class MirrorJob:
             line = None if reason == "other_source" else self.line_of(row.source_path)
             why, shoot, here = None, "", line
             if reason in ("not_selected", "renamed"):
-                why, shoot, here = self._stay_or_go(reason, row, line)
+                why, shoot, here = self._stay_or_go(reason, row)
                 if why in _STAYS and self.follows(row.source_path, self.renamed.get(row.key),
                                                   os.path.join(dest, row.rel)):
                     why = None          # a person says so for this shoot (confirm)
-                elif why is None:
-                    shoot = ""
             if reason == "source_unreadable":
                 self._keep(reason, line, row, "the source cannot be read")
             elif reason == "line_gone":
                 self._keep(reason, line, row, "its listed folder is gone: not touched")
             elif why is not None:
-                self._keep(reason, line, row, why, shoot=shoot)
+                self._keep(reason, line, row, _STAYS.get(why, why), shoot=shoot)
             elif reason == "other_source" and not self.total:
                 self._keep(reason, line, row,
                            "from a source that is not in this run (only --total removes it)")
@@ -1455,20 +1388,17 @@ class MirrorJob:
             if not self.allow_mass:
                 lines += _wrap("A real run asks you to type the number of files; unattended, it "
                                "stops and changes nothing.", indent=5)
-        staying = self._staying()
-        if staying:
-            lines += [""] + _wrap(self._stays_text(staying) + ". What happened in their shoots took "
-                                  "them out (first exports, none left, or new names), not a change of "
-                                  "the manifest:", indent=2)
-            lines += self._stay_lines(staying)
-            lines += _wrap("To let the copies of a shoot leave: run the mirror with --follow and its "
-                           "folder (menu: [8] -> [5]); it asks for the number of files.", indent=2)
+        lines += self._staying_lines()
         if self.follow and not any(item.shoot for item in self._items("remove")):
             lines += [""] + _wrap("--follow: the backup keeps nothing under that folder that the line "
                                   "does not select, or it is a Mirror=disk line.", indent=2)
         if self.gone_lines:
             lines += ["", "  !! LISTED FOLDERS GONE: nothing of their backup is touched"]
             lines += [f"     {folder}" for folder in self.gone_lines[:MIRROR_SUMMARY_LINES]]
+        if self.notices:
+            lines.append("")
+            for notice in self.notices:
+                lines += _wrap(notice, indent=2)
         outside = [item for item in self._items("remove")
                    if item.reason in ("other_source", "outside_run")]
         if outside:
@@ -1950,12 +1880,7 @@ class MirrorJob:
         if self.purged[0] or self.purged[2]:
             lines.append(_table_line("trash deleted for good", self.purged[0], self.purged[1]))
         lines.append(_table_line("errors", errors + self.purged[2] + info.get("errors", 0)))
-        staying = self._staying()
-        if staying:
-            lines += [""] + _wrap(self._stays_text(staying) + ": what happened in their shoots took "
-                                  "them out, not a change of the manifest (--follow FOLDER lets them "
-                                  "leave):", indent=2)
-            lines += self._stay_lines(staying)
+        lines += self._staying_lines(done=True)
         if self.gone_lines:
             lines += ["", "  !! LISTED FOLDERS GONE, nothing of their backup was touched:"]
             lines += [f"     {folder}" for folder in self.gone_lines[:MIRROR_SUMMARY_LINES]]
@@ -2014,7 +1939,9 @@ def _run_mirror(args, backend_args, rows, modes, stamp, argv, gone=()):
     if log is None:
         return 2
     backend_args.gone_lines = list(gone)
-    job = MirrorJob(args, rows, stamp, modes, backend_args)
+    if rows is not None:
+        backend_args.line_rules = mb._line_rules(rows, modes)
+    job = MirrorJob(args, rows, stamp, backend_args)
     try:
         _log_header(log, args, argv)
         if rows is not None:
