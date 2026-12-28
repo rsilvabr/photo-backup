@@ -7689,6 +7689,22 @@ def _left_behind(rows, prefixes, gone):
     return sorted(found.items(), key=lambda item: -sum(row.size for row in item[1]))
 
 
+def _only_copies(rows, statuses, converted):
+    """The backup files among `rows` that this run's plan does not take from any place (the same name,
+    size and date): taken out, the backup has no other copy of them."""
+    tolerance = int(MTIME_TOLERANCE_S * 1_000_000_000)
+    planned = {}
+    for status in statuses if rows else ():
+        planned.setdefault((os.path.basename(status.planned.src).casefold(), status.planned.size),
+                           []).append(_db_ns(status.planned.mtime_ns))
+    found = []
+    for row in rows:
+        name, size, mtime_ns = _source_facts(row, converted)
+        if not any(abs(date - mtime_ns) <= tolerance for date in planned.get((name, size), ())):
+            found.append(row)
+    return found
+
+
 def _left_behind_text(behind, statuses, args, converted):
     """What a person needs to know of a listed folder that got a new name, before anything is copied:
     how much is copied again, what stays, and how it goes. "" when there is none."""
@@ -7712,6 +7728,7 @@ def _left_behind_text(behind, statuses, args, converted):
     lines = []
     for number, (folder, rows) in enumerate(behind[:_BEHIND_SHOWN]):
         size = f"{_num(len(rows))} files, {_gb(sum(row.size for row in rows))}"
+        alone = _only_copies(rows, statuses, converted)
         if number in again:
             same = again[number]
             lines.append(f"COPIED AGAIN: {_num(len(same))} files, {_gb(sum(s.planned.size for s in same))}, as in "
@@ -7719,7 +7736,9 @@ def _left_behind_text(behind, statuses, args, converted):
                          f"which is gone from the source. To copy nothing twice, answer no and give the "
                          f"folder its old name back.")
         lines.append(f"IN NO LINE ANY MORE: {folder} is gone from the source and from the manifest; its "
-                     f"copy stays in the backup ({size}).")
+                     f"copy stays in the backup ({size})"
+                     + (f"; {_num(len(alone))} of them have no other copy here: these photos are not selected "
+                        f"anywhere else" if alone else "") + ".")
     if len(behind) > _BEHIND_SHOWN:
         rest = [row for _folder, rows in behind[_BEHIND_SHOWN:] for row in rows]
         lines.append(f"... and {_num(len(behind) - _BEHIND_SHOWN)} more folders in no line any more "
@@ -12297,7 +12316,7 @@ def _run_backup(args, log, stamp, plan_fn=None, mirror=None, plan_extra=None):
     mirror_lines = []
     if mirror is not None:
         mirror.renamed, mirror.gone_prefixes, mirror.takes = renamed, gone_prefixes, takes
-        mirror.said, mirror.notices = said["stays"], behind_lines
+        mirror.said, mirror.notices, mirror.converted = said["stays"], behind_lines, converted
         mirror_lines, freed = mirror.review(planned, statuses, rows, prefixes, tentative_orphans,
                                             tentative_used, listings, dest, log, possible,
                                             store_scans=owned_scans)

@@ -681,6 +681,7 @@ class MirrorJob:
         self.rows_by_key = {}
         self.planned_keys = set()
         self.planned_own = set()
+        self.statuses = []
         self.prefixes = []
         self.run_errors = 0
         self.numbers = {"new": 0, "changed": 0, "remove": 0}
@@ -697,6 +698,7 @@ class MirrorJob:
         self.gone_prefixes = []             # where the backup keeps the listed folders that are gone
         self.gone_lines = list(getattr(backend_args, "gone_lines", None) or ())
         self.takes = None                   # sb._Lines: what the lines take, and why a file is not selected
+        self.converted = {}                 # the catalog's JXL
         self.said = {}                      # the shoots whose copies stay, as they were said last
         self.notices = []                   # what a person needs to know of a listed folder with a new name
         if rows is not None:
@@ -908,6 +910,7 @@ class MirrorJob:
         self.planned_keys.update(key for status in statuses for key in status.extra_keys)
         self.planned_own = {sb._own_rel(status.planned).casefold() for status in statuses}
         self.run_errors = len(planned.errors)
+        self.statuses = statuses
         link_keys = {_fold(path) for path in list(planned.links) + list(planned.cache_links)}
         # edits that kept the date (v0.14.1): a person at this box answers for them, as for
         # everything the mirror replaces; with nobody there they are `held` (exit 1)
@@ -1482,6 +1485,10 @@ class MirrorJob:
             lines = ["", "!! TOTAL MIRROR: these folders are not in this run; their files leave "
                          "the backup"]
             lines += self._outside_lines(outside)
+            alone = len(sb._only_copies([item.row for item in outside], self.statuses, self.converted))
+            if alone:
+                lines += _wrap(f"{_files(alone)} of them {'has' if alone == 1 else 'have'} NO OTHER COPY in this "
+                               f"backup: the lines of this run do not take these photos from anywhere.", indent=3)
             verb = "leaves" if len(outside) == 1 else "leave"
             lines += _wrap(f"{_files(len(outside))} {verb} the backup. {fate}", indent=3)
             if not _typed_confirmation(lines, len(outside), self.log):
