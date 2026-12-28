@@ -56,7 +56,7 @@ from concurrent.futures import (FIRST_COMPLETED, ThreadPoolExecutor, TimeoutErro
 from dataclasses import dataclass, field, replace as _replace_fields
 from datetime import datetime, timedelta, timezone
 
-__version__ = "0.14.1"
+__version__ = "0.14.2"
 
 # ---- Export folders -------------------------------------------------------
 EXPORT_NAME_CONTAINS = "export"     # a folder whose name contains this (any case) is an export folder
@@ -7578,27 +7578,57 @@ _NAME_DATE_NS = 100_000             # a photo under another name: its date to a 
                                     # that puts a date back leaves it some microseconds beside)
 
 
-def _renamed_places(rows, converted, planned, every_row=()):
+def _one_ending(folded):
+    """The ending of a folded name, `.jpeg` as `.jpg` and `.tiff` as `.tif`: rename programs even them out."""
+    ending = os.path.splitext(folded)[1]
+    return {".jpeg": ".jpg", ".tiff": ".tif"}.get(ending, ending)
+
+
+def _renamed_places(rows, converted, planned, every_row, statuses, args):
     """{row.key: path}: the backup files whose source is gone from its place while the photo lies
     elsewhere in this run's folders, where this run does not take it: a file of the same name, size and
     date (a shoot renamed and exported from: its other photos), or one of the same size, ending and
     exact date under a name of its own (a rename program, `(2)` when shoots are joined); a file that was
     changed too, by its name in the folder the others of its folder went to. Not a
     file the backup has a copy of (`every_row`): two pictures of one burst can be of one size
-    and date. A wrong match keeps a copy until that file is gone or copied itself. `planned.listed`
-    is dropped here: 0.5 GB for 1.2 M files. A place this run takes is a copy or a move."""
+    and date. A copy of ANOTHER photo under that name is none (numbered anew after some were
+    deleted). A wrong match keeps a copy until that file is gone or copied itself. `planned.listed`
+    is dropped here: 0.5 GB for 1.2 M files. A place this run takes is a copy or a move, but not
+    when its photo changed and waits for an answer: what lies there now is in the backup only
+    under its old name. Of two places, one among the rejects of another shoot, or that no line takes,
+    counts only when there is no other."""
     named, alike = {}, {}
     for row in rows:
         folded, size, mtime_ns = _source_facts(row, converted)
         named.setdefault((folded, size), []).append((row, mtime_ns))
-        alike.setdefault((size, os.path.splitext(folded)[1], mtime_ns // _NAME_DATE_NS), []).append(
+        alike.setdefault((size, _one_ending(folded), mtime_ns // _NAME_DATE_NS), []).append(
             (row, mtime_ns))
     listed, planned.listed = planned.listed, None
     found, other_name = {}, {}
+    poor, poor_name = set(), set()      # the keys whose place is such a one
     if named and listed:
         sizes = {size for _name, size in named}
         taken = {os.path.normcase(item.src) for item in planned.files}
-        held = {os.path.normcase(row.source_path) for row in every_row}
+        taken.difference_update(os.path.normcase(status.planned.src) for status in statuses
+                                if status.held or status.unasked
+                                or status.status == ST_CHANGED and not _will_copy(status, args))
+        held = {}
+        for row in every_row:
+            held.setdefault(os.path.normcase(row.source_path), []).append(_source_facts(row, converted)[1:])
+        lines = _Lines(args, planned)
+
+        def is_poor(path, row):
+            return (lines.place(path)[1] is not None and not _is_under(path, os.path.dirname(row.source_path))
+                    and (lines.barred(path) or lines.put_apart(path, row.source_path)))
+
+        def note(places, poor_ones, row, path):
+            if row.key not in places:
+                places[row.key] = path
+                if is_poor(path, row):
+                    poor_ones.add(row.key)
+            elif not is_poor(path, row):
+                places[row.key] = path
+                poor_ones.discard(row.key)
         tolerance = int(MTIME_TOLERANCE_S * 1_000_000_000)
         for files, _dirs, _links in listed.values():
             for name, path, size, mtime_ns in files:
@@ -7606,18 +7636,20 @@ def _renamed_places(rows, converted, planned, every_row=()):
                     continue
                 folded, date = name.casefold(), _db_ns(mtime_ns)
                 same = [row for row, row_date in named.get((folded, size), ())
-                        if row.key not in found and abs(date - row_date) <= tolerance]
-                ending, slot = os.path.splitext(folded)[1], date // _NAME_DATE_NS
+                        if (row.key not in found or row.key in poor) and abs(date - row_date) <= tolerance]
+                ending, slot = _one_ending(folded), date // _NAME_DATE_NS
                 near = [row for step in (-1, 0, 1)
                         for row, row_date in alike.get((size, ending, slot + step), ())
-                        if row.key not in other_name and abs(date - row_date) <= _NAME_DATE_NS]
+                        if (row.key not in other_name or row.key in poor_name)
+                        and abs(date - row_date) <= _NAME_DATE_NS]
                 if not (same or near) or os.path.normcase(path) in taken:
                     continue
                 for row in same:
-                    found[row.key] = path
-                if near and os.path.normcase(path) not in held:
+                    note(found, poor, row, path)
+                if near and not any(held_size == size and abs(held_date - date) <= _NAME_DATE_NS
+                                    for held_size, held_date in held.get(os.path.normcase(path), ())):
                     for row in near:
-                        other_name[row.key] = path
+                        note(other_name, poor_name, row, path)
         # a file that changed as well (a sidecar, saved again) is known by the folder the others went to
         went = {}
         for row in rows:
@@ -7631,7 +7663,8 @@ def _renamed_places(rows, converted, planned, every_row=()):
                         found[row.key] = path
     if listed is not None:
         listed.clear()
-    return {**other_name, **found}
+    better = {key: other_name[key] for key in poor if key in other_name and key not in poor_name}
+    return {**other_name, **found, **better}
 
 
 def _gone_prefixes(args):
@@ -7641,9 +7674,11 @@ def _gone_prefixes(args):
             for folder in getattr(args, "gone_lines", None) or ()]
 
 
-def _gone_lines_text(folders, rows=(), waiting=()):
+def _gone_lines_text(folders, rows=(), waiting=(), sources=()):
     """The sentence about the manifest's folders that are not there: what the backup has of them
-    (`rows`) and the photos found under another name (`waiting`, _wait_for_the_manifest)."""
+    (`rows`) and the photos found under another name (`waiting`, _wait_for_the_manifest). Once the line is
+    out, their copies are moved only when another line (`sources`: the folders of this run) covers
+    the place they came from; else the backup no longer looks there, and copies them again."""
     one = len(folders) == 1
     text = (f"LISTED FOLDER{'' if one else 'S'} GONE: {'; '.join(folders)}. The disk is there, the "
             f"folder{' is' if one else 's are'} not: renamed or moved? The other lines go on. Nothing of "
@@ -7651,15 +7686,26 @@ def _gone_lines_text(folders, rows=(), waiting=()):
             + (f" ({_num(len(rows))} files, {_gb(sum(row.size for row in rows))})" if rows else "") + ". ")
     if waiting:
         text += (f"{_num(len(waiting))} of its files lie under another line now, as in "
-                 f"{os.path.dirname(waiting[0].planned.src)}: they are in the backup under the old name, and "
+                 f"{os.path.dirname(waiting[0][0].planned.src)}: they are in the backup under the old name, and "
                  f"are NOT copied a second time. ")
-    return text + ("Put the new name in the manifest, or take the line out."
-                   + (" The next run then moves these copies inside the backup, where it can, instead of "
-                      "copying them." if waiting else " A folder under a new name is copied again whole."))
+        again = [status for status, row in waiting if not _under_sources(row.source_path, sources)]
+        if len(again) < len(waiting):
+            text += ("Put the new name in the manifest, or take the line out: the next run then moves "
+                     + ("these copies" if not again else f"{_num(len(waiting) - len(again))} of these copies")
+                     + " inside the backup, where it can, instead of copying them. ")
+        if again:
+            text += (f"{'These' if len(again) == len(waiting) else 'The other'} {_num(len(again))} files "
+                     f"({_gb(sum(status.planned.size for status in again))}) are copied again under the new name "
+                     f"when you take the line of the old name out, because no larger line covers the old "
+                     f"place; the old copy stays until a total mirror. To copy nothing twice, give the "
+                     f"folder its old name back. ")
+        return text.rstrip()
+    return text + ("Put the new name in the manifest, or take the line out. A folder under a new name is copied "
+                   "again whole, unless a larger line covers its old place.")
 
 
 def _wait_for_the_manifest(statuses, rows, gone, dest, converted):
-    """(the statuses to go on with, the ones that wait): new files that the backup holds already
+    """(the statuses to go on with, [(status, row)] of the ones that wait): new files that the backup holds already
     under a listed folder that is gone (`gone`, _gone_prefixes): the same name, size and date, the copy
     there with its row's size. A shoot with a line of its own that was renamed inside another line
     would be copied again, unattended, although its copy is only moved once the manifest is right."""
@@ -7675,15 +7721,16 @@ def _wait_for_the_manifest(statuses, rows, gone, dest, converted):
     def there(status):
         planned = status.planned
         if status.status != ST_NEW:
-            return False
+            return None
         for row, mtime_ns in held.get((os.path.basename(planned.src).casefold(), planned.size), ()):
             with contextlib.suppress(OSError):
                 if (abs(mtime_ns - _db_ns(planned.mtime_ns)) <= tolerance and os.stat(
                         _io(os.path.join(dest, row.rel)), follow_symlinks=False).st_size == row.size):
-                    return True
-        return False
-    waiting = [status for status in statuses if there(status)]
-    ids = {id(status) for status in waiting}
+                    return row
+        return None
+    waiting = [(status, row) for status, row in ((status, there(status)) for status in statuses)
+               if row is not None]
+    ids = {id(status) for status, _row in waiting}
     return [status for status in statuses if id(status) not in ids], waiting
 
 
@@ -12096,7 +12143,7 @@ def _run_backup(args, log, stamp, plan_fn=None, mirror=None, plan_extra=None):
                                        orphan_states, gone=gone_prefixes)
                          if rows and resume is None else [])
     renamed = _renamed_places([row for reason, row in tentative_orphans
-                               if reason == "source_missing"], converted, planned, rows)
+                               if reason == "source_missing"], converted, planned, rows, statuses, args)
     if renamed:
         tentative_orphans = [("renamed" if reason == "source_missing" and row.key in renamed
                               else reason, row) for reason, row in tentative_orphans]
@@ -12321,8 +12368,8 @@ def _run_backup(args, log, stamp, plan_fn=None, mirror=None, plan_extra=None):
         log.log(f"VIDEO NOT SELECTED {path}")
     takes = _Lines(args, planned, rows, tentative_orphans, renamed, candidates, converted) if resume is None else None
     gone_text = (_gone_lines_text(gone_lines, [row for row in rows if _key_under_prefixes(
-        row.key, gone_prefixes)], waiting_names) if gone_lines else "")
-    for status in waiting_names:
+        row.key, gone_prefixes)], waiting_names, planned.sources) if gone_lines else "")
+    for status, _row in waiting_names:
         log.log(f"WAITS FOR THE MANIFEST {status.planned.src}: in the backup under a listed folder that is "
                 f"gone; not copied a second time")
     behind_lines = (_left_behind_text(_left_behind(rows, prefixes, gone_prefixes), statuses, args, converted)

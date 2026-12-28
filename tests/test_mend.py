@@ -1,4 +1,4 @@
-"""What passed in silence until v0.14.1: a mirror line that took a shoot out because of its first
+"""v0.14.2. What passed in silence until v0.14.1: a mirror line that took a shoot out because of its first
 export (the state table of the mirror, one test per row), a listed folder that is gone, folders
 no line covers, videos and chosen photos whose original stays out."""
 import csv
@@ -1008,3 +1008,257 @@ def test_film_scans_are_worded_apart(env):
     assert backup(env) == 0
     assert "3 pictures in 1 shoot" in env.text
     assert "In 1 of these shoots no RAW lies beside the exports: scans of film" in env.text
+
+
+# ---- v0.14.2: new names that fall on old names -----------------------------------------------
+def content(env, *numbers):
+    """The photos of SHOOT under a content of their own, so that a copy can be told by its bytes."""
+    for n in numbers:
+        path = env.src / SHOOT / f"DSC_{n:04d}.NEF"
+        path.write_bytes(b"<%04d>" % n + bytes(1000 + n))
+        os.utime(path, ns=(WHEN + n * 60 * 10 ** 9,) * 2)
+
+
+def bytes_of(root, folder=SHOOT):
+    return {path.read_bytes() for path in (root / folder).rglob("*") if path.is_file()}
+
+
+def number_anew(env, name="DSC_{:04d}{}", ending=None, start=1):
+    """The photos of SHOOT get new numbers without gaps, their exports go along."""
+    folder, steps = env.src / SHOOT, []
+    for number, path in enumerate(sorted(p for p in folder.iterdir() if p.is_file()), start):
+        new = name.format(number, "")
+        for item in [path, *(folder / "_EXPORT").glob(path.stem + "_v1.*")]:
+            aside = item.with_name("~" + item.name)
+            item.rename(aside)
+            to = item.name.replace(path.stem, new)
+            steps.append((aside, item.with_name(new + (ending or path.suffix) if item == path else to)))
+    for aside, to in steps:
+        aside.rename(to)
+
+
+def left_alone(env):
+    """The photos on the disk (by their bytes) that the backup has no copy of."""
+    return {data[:6] for data in bytes_of(env.src) - bytes_of(place(env))}
+
+
+@pytest.mark.parametrize("policy", ["selection", "disk"])
+def test_numbered_anew_on_names_the_backup_knows(env, policy):
+    """80 photos came whole, 5 were exported; 20 are deleted and the others numbered anew. What lay under
+    a name that is gone now stays, though the backup has a copy of another photo under the new one."""
+    content(env, *range(1, 81))
+    dated(env.src, {f"{OTHER}/more_{n:04d}.NEF": 3000 + n for n in range(300)})
+    manifest(env, ("2026", "1+", "", policy))
+    assert mirror(env) == 0
+    export(env, 10, 30, 45, 60, 78)
+    assert mirror(env) == 0
+    for n in range(3, 81, 4):
+        (env.src / SHOOT / f"DSC_{n:04d}.NEF").unlink()
+    number_anew(env)
+    source = snapshot(env.src)
+    for _night in range(3):
+        assert mirror(env) == 0
+        # not kept: the old copy under a name that an exported photo has now
+        lost = left_alone(env)
+        assert len(lost) == 2
+        assert lost <= {path.read_bytes()[:6] for path in
+                        (env.dest / sb.CATALOG_FOLDER / "trash_versions").rglob("*.NEF")}
+    assert snapshot(env.src) == source
+
+
+@pytest.mark.parametrize("policy", ["selection", "disk"])
+@pytest.mark.parametrize("old,new", [(".jpeg", ".jpg"), (".JPEG", ".jpg"), (".tiff", ".tif"), (".jpg", ".JPEG"),
+                                     (".NEF", ".nef")])
+@pytest.mark.parametrize("name", ["DSC_{:04d}{}", "Aso_{:04d}{}"])
+def test_an_ending_written_another_way(env, policy, old, new, name):
+    content(env, *range(1, 11))
+    for path in list((env.src / SHOOT).iterdir()):
+        path.rename(path.with_suffix(old))
+    manifest(env, ("2026", "1+", "", policy))
+    assert mirror(env) == 0
+    export(env, 4)
+    assert mirror(env) == 0
+    number_anew(env, name, new)
+    for _night in range(2):
+        assert mirror(env, "--allow-mass-delete") == 0 and left_alone(env) == set()
+
+
+@pytest.mark.parametrize("policy", ["selection", "disk"])
+@pytest.mark.parametrize("case", ["one up", "twice in a row", "folder too", "with the first exports", "backwards",
+                                  "a copy beside", "empty files"])
+def test_new_names_and_something_else(env, policy, case):
+    """The neighbours of the two: nothing that is on the disk is left without a copy."""
+    content(env, *range(1, 11))
+    if case == "a copy beside":                             # the same bytes twice
+        shutil.copy2(env.src / SHOOT / "DSC_0009.NEF", env.src / SHOOT / "DSC_0009 copy.NEF")
+    if case == "empty files":
+        for n in (2, 9):
+            (env.src / SHOOT / f"DSC_{n:04d}.NEF").write_bytes(b"")
+            os.utime(env.src / SHOOT / f"DSC_{n:04d}.NEF", ns=(WHEN + n * 10 ** 9,) * 2)
+    manifest(env, ("2026", "1+", "", policy))
+    assert mirror(env) == 0
+    if case != "with the first exports":
+        # of the first photo: nothing takes the name of a photo that is still wanted
+        export(env, 1)
+        assert mirror(env) == 0
+    if case == "one up":
+        number_anew(env, start=2)
+    elif case == "backwards":
+        for path in sorted((env.src / SHOOT).glob("*.NEF")):
+            path.rename(path.with_name(f"~{11 - int(path.stem[-4:]):04d}.NEF"))
+        for path in list((env.src / SHOOT).glob("~*.NEF")):
+            path.rename(path.with_name(f"DSC_{path.stem[1:]}.NEF"))
+        (env.src / SHOOT / "_EXPORT/DSC_0001_v1.jpg").rename(env.src / SHOOT / "_EXPORT/DSC_0010_v1.jpg")
+    else:
+        (env.src / SHOOT / "DSC_0003.NEF").unlink()
+        number_anew(env)
+        if case == "twice in a row":
+            assert mirror(env, "--allow-mass-delete") == 0
+            (env.src / SHOOT / "DSC_0002.NEF").unlink()
+            number_anew(env, start=4)
+        elif case == "with the first exports":
+            export(env, 1)
+        elif case == "folder too":
+            (env.src / SHOOT).rename(env.src / "2026/new")
+    before = bytes_of(place(env))
+    for _night in range(2):
+        assert mirror(env, "--allow-mass-delete") == 0
+        there = bytes_of(place(env), "2026")
+        lost = {data for data in bytes_of(env.src, "2026") & before if data not in there}
+        # a photo whose old name an exported one has now: replaced, its copy in trash_versions
+        stored = {path.read_bytes() for path in (env.dest / sb.CATALOG_FOLDER).rglob("trash_versions/**/*.NEF")}
+        assert lost <= stored and len(lost) <= 1
+        if case == "empty files":
+            assert sum(path.stat().st_size == 0 for path in (place(env) / SHOOT).glob("*.NEF")) == 2
+
+
+def test_a_photo_that_waits_under_its_new_name_keeps_its_old_copy(env):
+    """A burst of one size, numbered anew: the exported photo has the name of another one with the same size and
+    nearly the same date. The mirror asks about that, nobody is there: its copy under the old name stays."""
+    for n in range(1, 11):
+        path = env.src / SHOOT / f"DSC_{n:04d}.NEF"
+        path.write_bytes(b"<%04d>" % n + bytes(2000))
+        os.utime(path, ns=(WHEN + n * 10 ** 8,) * 2)
+    manifest(env, ("2026", "1+", "", "disk"))
+    assert mirror(env) == 0
+    export(env, 10)
+    assert mirror(env) == 0
+    (env.src / SHOOT / "DSC_0003.NEF").unlink()
+    number_anew(env)
+    for _night in range(2):
+        assert mirror(env) == 1 and "DSC_0010.NEF" in held(env)
+        assert left_alone(env) == set()
+
+
+@pytest.mark.parametrize("answer,left", [("keep", True), ("replace", False)])
+def test_move_orphans_and_a_photo_that_waits(env, answer, left):
+    """The plain backup: the photo that has the new name was not copied, so its old copy is no orphan."""
+    content(env, *range(1, 11))
+    argv = [str(item) for item in ("--source", env.src / "2026", "--dest", env.dest, "--base", env.src, "--unexported",
+                                   "copy", "--yes", "--space-margin-gb", 0, "--move-orphans")]
+    root = env.dest / "2026" / Path(SHOOT).name
+    assert sb.main(argv) == 0
+    export(env, 10)
+    assert sb.main(argv) == 0 and len(list(root.glob("*.NEF"))) == 10
+    (env.src / SHOOT / "DSC_0003.NEF").unlink()
+    number_anew(env)
+    assert sb.main(argv + ["--changed", answer]) == 0
+    assert (root / "DSC_0010.NEF").is_file() == left
+    assert b"<0010>" in {path.read_bytes()[:6] for path in root.glob("*.NEF")}
+
+
+def test_a_copy_among_the_rejects_of_another_shoot_is_not_its_new_place(env):
+    """The same bytes twice, one of them in `_OUTTAKES` of a shoot that comes first; the other gets a
+    new name. And a real reject, put apart in its own shoot, leaves as ever."""
+    content(env, *range(1, 11))
+    export(env, 1, 2, 3)
+    dated(env.src, {"2026/1st/DSC_0500.NEF": 5, "2026/1st/_EXPORT/DSC_0500.jpg": 6})
+    (env.src / "2026/1st/_OUTTAKES").mkdir()
+    shutil.copy2(env.src / SHOOT / "DSC_0002.NEF", env.src / "2026/1st/_OUTTAKES/DSC_0002.NEF")
+    manifest(env, ("2026", "1", "", "selection"))
+    assert mirror(env) == 0 and held(env) == raws(1, 2, 3) | EXPORTS
+    shutil.rmtree(env.src / SHOOT / "_EXPORT")
+    (env.src / SHOOT / "_OUTTAKES").mkdir()
+    (env.src / SHOOT / "DSC_0003.NEF").rename(env.src / SHOOT / "_OUTTAKES/DSC_0003.NEF")
+    (env.src / SHOOT / "DSC_0002.NEF").rename(env.src / SHOOT / "Aso_0002.NEF")
+    export(env, 1)
+    for _night in range(2):
+        assert mirror(env) == 0
+        assert held(env) == raws(1, 2) | {"_EXPORT/DSC_0001_v1.jpg"}
+
+
+def test_deleted_withdrawn_and_put_apart_leave_after_new_numbers(env):
+    """A name that is taken again keeps nothing by itself: what is gone from the disk leaves."""
+    content(env, *range(1, 11))
+    export(env, 1, 2, 3, 4)
+    manifest(env, ("2026", "1", "", "selection"))
+    assert mirror(env) == 0 and held(env) >= raws(1, 2, 3, 4)
+    (env.src / SHOOT / "DSC_0004.NEF").unlink()             # deleted, with its export
+    (env.src / SHOOT / "_EXPORT/DSC_0004_v1.jpg").unlink()
+    (env.src / SHOOT / "_EXPORT/DSC_0003_v1.jpg").unlink()  # withdrawn
+    (env.src / SHOOT / "_OUTTAKES").mkdir()                 # put apart
+    (env.src / SHOOT / "DSC_0002.NEF").rename(env.src / SHOOT / "_OUTTAKES/DSC_0002.NEF")
+    (env.src / SHOOT / "_EXPORT/DSC_0002_v1.jpg").unlink()
+    number_anew(env)                                        # other photos have the names 2 to 4 now
+    assert mirror(env, "--allow-mass-delete") == 0
+    assert held(env) == raws(1) | {"_EXPORT/DSC_0001_v1.jpg"}
+
+
+# ---- v0.14.2: a listed folder that is gone, and what its sentence promises -------------------
+def test_both_names_of_a_year_in_the_manifest(env):
+    """No larger line covers the old place: the run says that the next one copies again, and it does."""
+    dated(env.src, {f"2025/a/DSC_{n:04d}.NEF": 100 + n for n in range(5)})
+    manifest(env, ("2026", "1+", "", "selection"), ("2025", "1+", "", "selection"))
+    assert mirror(env) == 0
+    (env.src / "2025").rename(env.src / "2025 Japan")
+    manifest(env, ("2026", "1+", "", "selection"), ("2025", "1+", "", "selection"),
+             ("2025 Japan", "1+", "", "selection"))
+    for run in (mirror, backup):
+        assert run(env) == 1 and held(env, "2025 Japan") == set()
+        assert "These 5 files (" in env.text and "are copied again under the new name" in env.text
+        assert "give the folder its old name back" in env.text
+        assert "then moves" not in env.text
+    manifest(env, ("2026", "1+", "", "selection"), ("2025 Japan", "1+", "", "selection"))
+    assert mirror(env) == 0 and "copied 5 files" in env.text
+    assert len(held(env, "2025")) == len(held(env, "2025 Japan")) == 5
+
+
+def test_a_year_and_a_shoot_gone_at_once_each_with_its_own_words(env):
+    dated(env.src, {f"2025/a/DSC_{n:04d}.NEF": 100 + n for n in range(5)})
+    lines = ("2026", "1+", "", "selection"), (SHOOT, "4+", "", "selection")
+    manifest(env, *lines, ("2025", "1+", "", "selection"))
+    assert mirror(env) == 0
+    (env.src / "2025").rename(env.src / "2025 Japan")
+    (env.src / SHOOT).rename(env.src / "2026/new")
+    manifest(env, *lines, ("2025", "1+", "", "selection"), ("2025 Japan", "1+", "", "selection"))
+    assert mirror(env) == 1
+    assert "the next run then moves 10 of these copies inside the backup" in env.text
+    assert "The other 5 files (" in env.text and "are copied again under the new name" in env.text
+    manifest(env, lines[0], ("2025 Japan", "1+", "", "selection"))
+    assert mirror(env) == 0 and "copied 5 files" in env.text
+    assert held(env, "2026/new") == ALL and held(env) == set()
+
+
+# ---- v0.14.2: the older program in between ---------------------------------------------------
+@pytest.mark.parametrize("program", ["mirror_backup 0.14.1", "manifest_backup 0.14.1", "selective_backup 0.14.0"])
+def test_the_older_program_in_the_same_second_is_told_by_its_version(env, program):
+    manifest(env, ("2026", "1+", "", "selection"))
+    assert mirror(env) == 0
+
+    def known():
+        catalog = sb._Catalog(str(env.dest), create=False, readonly=True)
+        try:
+            return catalog.came_known
+        finally:
+            catalog.close()
+    assert known()
+    sql(env, "UPDATE meta SET v=? WHERE k='updated_by'", (program,))         # the time stays
+    assert not known()
+    dated(env.src, {f"{SHOOT}/DSC_0050.NEF": 50})
+    assert mirror(env) == 0 and known()
+
+
+def test_one_version_everywhere():
+    import captureone_backup
+    assert {module.__version__ for module in (sb, mb, mir, photo_backup, restore_backup, captureone_backup)} == {
+        "0.14.2"}
