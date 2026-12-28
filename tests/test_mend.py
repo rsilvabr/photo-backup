@@ -339,13 +339,15 @@ def test_row6_one_of_two_export_folders(env):
     assert mirror(env, "--allow-mass-delete") == 0 and held(env) >= raws(1, 2, 3, 8)
 
 
-def test_row6_seen_halfway(env):
-    """The folder deleted and the first photos exported again before the next night."""
+@pytest.mark.parametrize("version", ["v1", "v2"])
+def test_row6_seen_halfway(env, version):
+    """The folder deleted and the first photos exported again before the next night, under the
+    old names or new ones."""
     export(env, 1, 2, 3, 4, 5)
     manifest(env, ("2026", "1", "", "selection"))
     assert mirror(env, "--allow-mass-delete") == 0
     shutil.rmtree(env.src / SHOOT / "_EXPORT")
-    export(env, 1, 2, name="{}_v2.jpg")
+    dated(env.src, {f"{SHOOT}/_EXPORT/DSC_{n:04d}_{version}.jpg": 700 + n for n in (1, 2)}, 90)
     assert mirror(env, "--allow-mass-delete") == 0 and mirror(env, "--allow-mass-delete") == 0
     assert held(env) >= raws(1, 2, 3, 4, 5)
 
@@ -531,6 +533,19 @@ def test_row13b_two_shoots_joined(env):
     assert mirror(env) == 0 and mirror(env) == 0
     assert held(env, "2026/b") == raws(2, 3, 4, 5)          # the first is chosen under its new name
     assert held(env) >= ALL
+
+
+@pytest.mark.parametrize("policy", ["selection", "disk"])
+def test_row13_photos_moved_away_from_their_exports(env, policy):
+    """Chosen by exports from the start; the photos go into another shoot that has its own."""
+    export(env, 1, 2, 3)
+    export(env, 100, 101, shoot=OTHER)
+    manifest(env, ("2026", "1+", "", policy))
+    assert mirror(env) == 0 and held(env) == raws(1, 2, 3) | EXPORTS
+    for path in list((env.src / SHOOT).glob("*.NEF")):
+        path.rename(env.src / OTHER / path.name)
+    for _night in range(3):
+        assert mirror(env) == 0 and held(env) == raws(1, 2, 3) | EXPORTS
 
 
 def test_row13b_a_twin_the_backup_has_is_no_new_name(env):

@@ -7316,7 +7316,8 @@ class _Lines:
     """The lines of this run (args.line_rules, or the sources with this run's options) and what the plan
     saw in their folders: enough to say why a file is not selected."""
 
-    def __init__(self, args, planned, rows=(), orphans=(), renamed=None, candidates=None):
+    def __init__(self, args, planned, rows=(), orphans=(), renamed=None, candidates=None,
+                 converted=None):
         lines = getattr(args, "line_rules", None)
         if lines is None:
             rules = FolderRules()
@@ -7329,6 +7330,7 @@ class _Lines:
         self.left_out = {self.fold(os.path.join(session, name))
                          for session, name, _count, _nbytes in planned.inside}
         self.rows, self.orphans, self.renamed = rows, orphans, renamed or {}
+        self.converted, self.files = converted or {}, planned.files
         self.moved = {row.key: status.planned.src for status, matches in (candidates or {}).values()
                       for row in matches}
         self._remade = None
@@ -7411,10 +7413,21 @@ class _Lines:
     def remade(self, path):
         """Whether a folder of exports in the shoot of `path` has lost everything the backup has of it: deleted
         to export again, moved, or all names new. Seen halfway, what is in it now, or in the shoot's
-        other export folders, is no choice against the photos that were in it."""
+        other export folders, is no choice against the photos that were in it. A file of the same
+        name with another size or date is a new export, not the one the backup has."""
         if self._remade is None:
             here, gone = set(), {}
             reasons = {row.key: reason for reason, row in self.orphans}
+            taken = {os.path.normcase(item.src): (item.size, item.mtime_ns) for item in self.files}
+            tolerance = int(MTIME_TOLERANCE_S * 1_000_000_000)
+
+            def is_that_one(row, now):
+                _name, size, mtime_ns = _source_facts(row, self.converted)
+                there = taken.get(os.path.normcase(now))
+                if there is None:
+                    stat = _source_stat(now)[1]
+                    there = (stat.st_size, stat.st_mtime_ns) if stat is not None else (None, 0)
+                return there[0] == size and abs(_db_ns(there[1]) - mtime_ns) <= tolerance
             for row in self.rows:
                 found = (self._exports_of(row.source_path)
                          if self.names.export_contains in row.key else None)
@@ -7422,7 +7435,7 @@ class _Lines:
                     continue
                 now = (self.moved.get(row.key) or self.renamed.get(row.key)
                        or (None if reasons.get(row.key) == "source_missing" else row.source_path))
-                if now is not None and self._exports_of(now) is not None:
+                if now is not None and self._exports_of(now) is not None and is_that_one(row, now):
                     here.add(found[1])
                 else:
                     gone[found[1]] = found[0]
@@ -7460,6 +7473,8 @@ class _Lines:
             return _OUT_NARROWER
         if self.is_export(parts) or renamed and self.put_apart(path, before):
             return _OUT_WITHDRAWN
+        if renamed and kind != _CAME_WIDE:      # what the exports of its new folder choose says nothing of
+            return _OUT_LOST if kind else _OUT_UNKNOWN      # the ones that had chosen it (two shoots joined)
         shoot = os.path.join(folder, *parts[:self.shoot_parts(parts)])
         level = self.sessions.get(shoot, -1)        # -1: no export folder there now
         if kind == _CAME_WIDE:
@@ -7468,9 +7483,9 @@ class _Lines:
             return _OUT_WITHDRAWN if any(session for session, _now in adds) else _OUT_LOST
         if kind == _CAME_BLIND:
             return _OUT_LOST if level < 1 else _OUT_WITHDRAWN
-        if level < 2 or self.remade(before or path):
+        if level < 2 or self.remade(path):
             return _OUT_LOST if kind else _OUT_UNKNOWN
-        stem = os.path.splitext(os.path.basename(before or path))[0]
+        stem = os.path.splitext(os.path.basename(path))[0]
         if self.names._stem_matches(stem, self.unpicked.get(shoot, ())):
             return _OUT_FORMAT
         if level == 3:
@@ -12304,7 +12319,7 @@ def _run_backup(args, log, stamp, plan_fn=None, mirror=None, plan_extra=None):
                       if item[1] is None or item[1].casefold() not in held_keys]
     for path, _rel, _size in planned.videos:
         log.log(f"VIDEO NOT SELECTED {path}")
-    takes = _Lines(args, planned, rows, tentative_orphans, renamed, candidates) if resume is None else None
+    takes = _Lines(args, planned, rows, tentative_orphans, renamed, candidates, converted) if resume is None else None
     gone_text = (_gone_lines_text(gone_lines, [row for row in rows if _key_under_prefixes(
         row.key, gone_prefixes)], waiting_names) if gone_lines else "")
     for status in waiting_names:
