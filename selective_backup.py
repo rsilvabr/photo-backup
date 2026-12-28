@@ -4915,7 +4915,8 @@ class _Catalog:
             # who made it and who wrote it last, as they were before this run;
             # this run is recorded at its first commit that changes something
             self.writers = self._writers()
-            self.came_known = (self.meta("came_at") or "") == self.writers["updated_at"]
+            self.came_known = (self.meta("came_at") or "") == self._written(
+                self.writers["updated_by"], self.writers["updated_at"])
             self._writer_recorded = readonly
             self._first_copy = ""
             if not readonly and created_now:
@@ -4941,6 +4942,10 @@ class _Catalog:
             "SELECT k, v FROM meta WHERE k IN (?, ?, ?, ?)", keys).fetchall())
         return {key: recorded.get(key) or "" for key in keys}
 
+    @staticmethod
+    def _written(program, when):
+        return f"{program or ''} {when or ''}".strip()
+
     def _record_writer(self, created_now):
         """Record the program and version that made this catalog (once) and the
         last one that changed it (v0.14.0); the caller commits. A catalog made
@@ -4950,7 +4955,7 @@ class _Catalog:
         program = _program_name()
         values = {"updated_by": program, "updated_at": now}
         if self.came_known:
-            values["came_at"] = now
+            values["came_at"] = self._written(program, now)
         if not self.writers["created_by"]:
             if created_now:
                 values.update(created_by=program, created_at=now)
@@ -5181,12 +5186,16 @@ class _Catalog:
             self.conn.execute("DELETE FROM came_as")
             before = {}
             self.came_known = True
-            self.set_meta("came_at", self.meta("updated_at") or "")
+            self.set_meta("came_at", self._written(self.meta("updated_by"), self.meta("updated_at")))
         self.conn.executemany("INSERT OR REPLACE INTO came_as(key, how) VALUES(?, ?)",
                               [(key, f"{note.how}|{note.once}|{'held' if note.held else ''}")
                                for key, note in notes.items() if before.get(key) != note])
         self.conn.executemany("DELETE FROM came_as WHERE key=?",
                               [(key,) for key in before if key not in notes])
+
+    def forget_came(self, keys):
+        """The files of these keys left the backup: what comes back one day is a new file."""
+        self.conn.executemany("DELETE FROM came_as WHERE key=?", [(key,) for key in keys])
 
     def _has_notes(self):
         return self.conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' "
@@ -7296,6 +7305,8 @@ _OUT_WHOLE = "whole"        # it had come along whole, the exports came later
 _OUT_LOST = "lost"          # no export of its shoot names an original any more, or all of them are new ones
 _OUT_NAMELESS = "nameless"  # its export is gone, and an export there names no original: a new name?
 _OUT_FORMAT = "format"      # its export is there, in a format this run does not take
+_OUT_BESIDE = "beside"      # its line takes as much as before: a file beside it came or went (a RAW beside a JPEG,
+                            # the RAW of a sidecar)
 _OUT_UNKNOWN = "unknown"    # an older version put it there; one of the last three, perhaps
 _OUT_LATE = "late"          # its line takes everything: it was not there when the folders were read
 _OUT_HOLDS = (_OUT_LOST, _OUT_NAMELESS, _OUT_FORMAT)    # noted (_Came.held): a later export of another photo changes nothing
@@ -7445,12 +7456,12 @@ class _Lines:
             return _OUT_WHOLE if once == _CAME_WHOLE else _OUT_UNKNOWN
         if kind == _CAME_WHOLE:         # by a line that took whole folders
             return _OUT_NARROWER
-        if self.is_export(parts) or renamed and self.put_apart(path):
+        if self.is_export(parts) or renamed and self.put_apart(path) and not self.put_apart(before):
             return _OUT_WITHDRAWN
         shoot = os.path.join(folder, *parts[:self.shoot_parts(parts)])
         level = self.sessions.get(shoot, -1)        # -1: no export folder there now
         if kind == _CAME_WIDE:
-            return _OUT_LOST if level < 0 else _OUT_NARROWER
+            return _OUT_LOST if level < 0 else _OUT_BESIDE
         if kind == _CAME_ADDED:
             return _OUT_WITHDRAWN if any(session for session, _now in adds) else _OUT_LOST
         if kind == _CAME_BLIND:
@@ -7554,7 +7565,8 @@ def _renamed_places(rows, converted, planned, every_row=()):
     """{row.key: path}: the backup files whose source is gone from its place while the photo lies
     elsewhere in this run's folders, where this run does not take it: a file of the same name, size and
     date (a shoot renamed and exported from: its other photos), or one of the same size, ending and
-    exact date under a name of its own (a rename program, `(2)` when shoots are joined), but not a
+    exact date under a name of its own (a rename program, `(2)` when shoots are joined); a file that was
+    changed too, by its name in the folder the others of its folder went to. Not a
     file the backup has a copy of (`every_row`): two pictures of one burst can be of one size
     and date. A wrong match keeps a copy until that file is gone or copied itself. `planned.listed`
     is dropped here: 0.5 GB for 1.2 M files. A place this run takes is a copy or a move."""
@@ -7589,6 +7601,17 @@ def _renamed_places(rows, converted, planned, every_row=()):
                 if near and os.path.normcase(path) not in held:
                     for row in near:
                         other_name[row.key] = path
+        # a file that changed as well (a sidecar, saved again) is known by the folder the others went to
+        went = {}
+        for row in rows:
+            if row.key in found:
+                went.setdefault(os.path.dirname(row.source_path), set()).add(os.path.dirname(found[row.key]))
+        for row in rows:
+            for folder in () if row.key in found else went.get(os.path.dirname(row.source_path), ()):
+                name = os.path.basename(row.source_path).casefold()
+                for other, path, _size, _mtime_ns in listed.get(os.path.normcase(folder), ((),))[0]:
+                    if other.casefold() == name and os.path.normcase(path) not in taken:
+                        found[row.key] = path
     if listed is not None:
         listed.clear()
     return {**other_name, **found}

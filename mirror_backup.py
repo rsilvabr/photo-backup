@@ -91,6 +91,7 @@ _STAYS = {sb._OUT_WHOLE: "came along whole, exports came later",
           sb._OUT_LOST: "its shoot lost the exports it had",
           sb._OUT_NAMELESS: "an export there names no original",
           sb._OUT_FORMAT: "its export has a format not copied",
+          sb._OUT_BESIDE: "a file beside it came or went",
           sb._OUT_UNKNOWN: "not known how it came (older version)"}
 _STAYS_LATE = "still on the source, seen after the plan"
 
@@ -679,6 +680,7 @@ class MirrorJob:
         self.space_options = []
         self.rows_by_key = {}
         self.planned_keys = set()
+        self.planned_own = set()
         self.prefixes = []
         self.run_errors = 0
         self.numbers = {"new": 0, "changed": 0, "remove": 0}
@@ -748,7 +750,8 @@ class MirrorJob:
             return "its place now is under no line of this run", "", None
         why = self.takes.why(row.came, path, row.source_path if renamed else None)
         leaves = why in (sb._OUT_BARRED, sb._OUT_NARROWER, sb._OUT_WITHDRAWN)
-        if renamed and leaves and (why == sb._OUT_BARRED or self.takes.put_apart(path)):
+        if renamed and leaves and (why == sb._OUT_BARRED or self.takes.put_apart(path)
+                                   and not self.takes.put_apart(row.source_path)):
             return None, "", here           # moved to where its line takes nothing: gone from its place
         if here.policy != "selection":
             return ("on the source under a new name (disk)" if renamed
@@ -903,6 +906,7 @@ class MirrorJob:
         self.rows_by_key = {row.key: row for row in rows}
         self.planned_keys = {status.planned.rel.casefold() for status in statuses}
         self.planned_keys.update(key for status in statuses for key in status.extra_keys)
+        self.planned_own = {sb._own_rel(status.planned).casefold() for status in statuses}
         self.run_errors = len(planned.errors)
         link_keys = {_fold(path) for path in list(planned.links) + list(planned.cache_links)}
         # edits that kept the date (v0.14.1): a person at this box answers for them, as for
@@ -1613,7 +1617,10 @@ class MirrorJob:
                             item.result = "to the trash" + kept_as
                             log.log(f"MIRROR TRASH {row.rel}{kept_as}")
                         self.changed_something = True       # before the row: it left
+                        own = catalog.converted_source(row.key) or row.key
                         catalog.delete(row.key)
+                        if own not in self.planned_own:
+                            catalog.forget_came([own])
                         sb._prune_empty_parents(os.path.dirname(dst), dest, log)
                     count += 1
                     if count % 50 == 0:
