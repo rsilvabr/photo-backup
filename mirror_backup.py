@@ -752,8 +752,8 @@ class MirrorJob:
             return "its place now is under no line of this run", "", None
         why = self.takes.why(row.came, path, row.source_path if renamed else None)
         leaves = why in (sb._OUT_BARRED, sb._OUT_NARROWER, sb._OUT_WITHDRAWN)
-        if renamed and leaves and (why == sb._OUT_BARRED or self.takes.put_apart(path)
-                                   and not self.takes.put_apart(row.source_path)):
+        if renamed and leaves and (why == sb._OUT_BARRED
+                                   or self.takes.put_apart(path, row.source_path)):
             return None, "", here           # moved to where its line takes nothing: gone from its place
         if here.policy != "selection":
             return ("on the source under a new name (disk)" if renamed

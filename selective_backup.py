@@ -7363,11 +7363,13 @@ class _Lines:
         index = self.shoot_parts(parts)
         return index < len(parts) and self.names._is_export_name(parts[index])
 
-    def put_apart(self, path):
-        """Whether `path` is in a folder its session leaves out (LeaveOut)."""
+    def put_apart(self, path, before):
+        """Whether the file went from `before` into a folder its session leaves out (LeaveOut), as rejects
+        do. One that was in a folder of that name already did not: its shoot got another name."""
         _index, _rules, folder, parts = self.place(path)
-        return any(os.path.join(folder, *parts[:count + 1]) in self.left_out
-                   for count in range(len(parts)))
+        was_in = self.fold(before).split(os.sep)[:-1]
+        return any(os.path.join(folder, *parts[:count + 1]) in self.left_out and name not in was_in
+                   for count, name in enumerate(parts))
 
     def shoot_of(self, path):
         """The folder to name for a file: the nearest one above it with exports, else its shoot's."""
@@ -7456,7 +7458,7 @@ class _Lines:
             return _OUT_WHOLE if once == _CAME_WHOLE else _OUT_UNKNOWN
         if kind == _CAME_WHOLE:         # by a line that took whole folders
             return _OUT_NARROWER
-        if self.is_export(parts) or renamed and self.put_apart(path) and not self.put_apart(before):
+        if self.is_export(parts) or renamed and self.put_apart(path, before):
             return _OUT_WITHDRAWN
         shoot = os.path.join(folder, *parts[:self.shoot_parts(parts)])
         level = self.sessions.get(shoot, -1)        # -1: no export folder there now

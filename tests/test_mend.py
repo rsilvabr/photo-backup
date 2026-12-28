@@ -472,6 +472,20 @@ def test_row14_a_renamed_shoot_keeps_its_note(env):
     assert mirror(env) == 0 and held(env, "2026/new") == ALL | EXPORTS
 
 
+@pytest.mark.parametrize("mode", ["2", "2+"])
+def test_row13_what_was_apart_before_the_shoot_got_its_name(env, mode):
+    """Rejects of a `disk` line, in the backup since it had another mode: still on the disk."""
+    dated(env.src, {f"{SHOOT}/_OUTTAKES/DSC_0020.NEF": 77})
+    export(env, 1, 2)
+    manifest(env, ("2026", "4", "", "disk"))
+    assert mirror(env, "--allow-mass-delete") == 0
+    manifest(env, ("2026", mode, "", "disk"))
+    assert mirror(env) == 0 and "_OUTTAKES/DSC_0020.NEF" in held(env)
+    (env.src / SHOOT).rename(env.src / "2026/new")
+    for _night in range(2):
+        assert mirror(env) == 0 and held(env) == {"_OUTTAKES/DSC_0020.NEF"}
+
+
 @pytest.mark.parametrize("policy", ["selection", "disk"])
 def test_row13_renamed_and_developed(env, policy):
     """The sidecars of a renamed shoot were saved again: other bytes, another date."""
