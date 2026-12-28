@@ -1329,12 +1329,17 @@ def mirror_menu(config):
         say("  [2] Total mirror (also removes what came from folders not in this manifest)")
         say("  [3] What is in the trash (and how to get files back)")
         say("  [4] Empty the trash")
+        say("  [5] Follow my choice in a shoot (lets the copies leave that stayed when it was exported)")
         say("  [0] Back")
         answer = ask("Choose", "0")
         if answer == "0":
             return
         if answer == "1":
             mirror_flow(config)
+        elif answer == "5":
+            follow = ask("Folder of the shoot (or one above several; Enter = back)", "").strip().strip('"')
+            if follow:
+                mirror_flow(config, follow=follow)
         elif answer == "2":
             mirror_flow(config, total=True)
         elif answer == "3":
@@ -1349,9 +1354,9 @@ def _mirror_dest_default(config):
 
 
 def mirror_flow(config, total=False, manifest=None, dest=None, backup_id=None,
-                preset_name=None, captureone=None):
+                preset_name=None, captureone=None, follow=None):
     """Dry-run, then the mirror after an explicit yes (Enter = no). The mirror
-    itself asks for a typed number when something needs it."""
+    itself asks for a typed number when something needs it, always with `follow` (--follow)."""
     if manifest is None:
         title("Total mirror" if total else "Mirror")
         if total:
@@ -1374,7 +1379,8 @@ def mirror_flow(config, total=False, manifest=None, dest=None, backup_id=None,
     save_config(config)
     step = {"dest": dest, "captureone": bool(captureone)}
     base = _with_backup_id(["--manifest", manifest, "--dest", dest]
-                           + (["--total"] if total else []), backup_id)
+                           + (["--total"] if total else [])
+                           + (["--follow", follow] if follow else []), backup_id)
     # One run: the mirror shows what it will do and asks right below its box,
     # with the numbers of this very run (finding 5 of the rc1 review: a dry-run
     # confirmed here, then a real run with --yes, removed what changed in
@@ -1389,7 +1395,7 @@ def mirror_flow(config, total=False, manifest=None, dest=None, backup_id=None,
     if rc in (0, 1):
         rc = max(rc, 1 if captureone_step(step, "copy") else 0)
     say(f"Mirror: {_MIRROR_EXIT_TEXT.get(rc, f'exit code {rc}')}.", "green" if rc == 0 else "yellow")
-    if preset_name is None and not total and rc in (0, 1):
+    if preset_name is None and not total and not follow and rc in (0, 1):
         offer_mirror_preset(config, manifest, dest, captureone)
     return rc
 

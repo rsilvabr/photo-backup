@@ -31,6 +31,7 @@ import copy
 import csv
 import dataclasses
 import os
+import re
 import sys
 import time
 
@@ -211,9 +212,13 @@ def read_modes(path):
     return modes
 
 
-def read_manifest(path, modes):
-    """The manifest lines, each checked before any photo is read."""
+def read_manifest(path, modes, gone=None):
+    """The manifest lines, each checked before any photo is read. `gone` (a list): the
+    folder of a line that is not there while its disk is -- the system says so and the folder
+    above can be listed -- goes in it, and the other lines stay; else such a line is an error,
+    as a disk that is not there always is, and as a manifest whose folders are all gone."""
     rows = []
+    missing = []
     seen = set()
     drives = set()
     for line, row in _read_csv(path, MANIFEST_COLUMNS, MANIFEST_OPTIONAL_COLUMNS):
@@ -245,14 +250,22 @@ def read_manifest(path, modes):
                                 + ", ".join(MIRROR_VALUES)
                                 + f", not {row.get('Mirror')!r}")
         folder = os.path.abspath(folder)
-        if not os.path.isdir(sb._io(folder)):
+        lost = not os.path.isdir(sb._io(folder))
+        if lost and (gone is None or sb._source_state(folder) != sb.SOURCE_MISSING):
             raise ManifestError(f"{path} line {line}: folder does not exist: {folder}")
         key = os.path.normcase(folder)
         if key in seen:
             raise ManifestError(f"{path} line {line}: folder repeated: {folder}")
         seen.add(key)
         drives.add(_drive_key(folder))
+        if lost:
+            missing.append((line, folder))
+            continue
         rows.append(ManifestRow(folder, mode, originals, mirror, tiff, jpeg))
+    if missing and not rows:
+        raise ManifestError(f"{path} line {missing[0][0]}: folder does not exist: {missing[0][1]}"
+                            + (f" (nor any other of its {len(missing)} folders)"
+                               if len(missing) > 1 else ""))
     if not rows:
         raise ManifestError(f"{path}: no manifest lines")
     if len(drives) > 1:
@@ -269,7 +282,96 @@ def read_manifest(path, modes):
                                 f"line: that line would no longer see its session's "
                                 f"export and would lose the originals. List the session "
                                 f"folder instead.")
+    if gone is not None:
+        gone.extend(folder for _line, folder in missing)
     return rows
+
+
+_BESIDE_COUNT_MAX = 100_000         # files counted in a folder no line covers; then "more than"
+
+
+def _count_files(folder):
+    """(files, note) of a folder no line covers: links are not followed, what cannot be read is said."""
+    count, note, stack = 0, "", [folder]
+    while stack:
+        try:
+            with os.scandir(sb._io(stack.pop())) as entries:
+                for entry in entries:
+                    if entry.is_symlink() or entry.is_junction():
+                        continue
+                    if entry.is_dir(follow_symlinks=False):
+                        stack.append(entry.path)
+                    else:
+                        count += 1
+        except OSError:
+            note = " (not all of it could be read)"
+        if count > _BESIDE_COUNT_MAX:
+            return _BESIDE_COUNT_MAX, " or more"
+    return count, note
+
+
+def _name_shape(name):
+    """What makes two folder names of one kind: `2028` as `2027`, `260412_Aso` as `260301_Rio`
+    (as many digits at the beginning), `Photos 2028` as `Photos 2027` (alike but for the digits)."""
+    digits = re.match(r"[0-9]+", name)
+    if digits:
+        return len(digits.group())
+    return re.sub(r"[0-9]", "#", name.casefold()) if re.search(r"[0-9]", name) else None
+
+
+def folders_beside(folders, dest, skip_names=frozenset()):
+    """[(folder, files or None, note)]: folders beside the listed ones that no line covers and
+    that hold a file (a year begun since the manifest was written). Named: one whose name is of
+    the kind of a listed folder beside it (_name_shape), anywhere; and every other one when
+    two or more folders of that place are listed -- but not at the root of a drive or a share,
+    which holds everything else too. The backup itself and folders skipped by name are none."""
+    def above(folder):
+        while os.path.dirname(folder) != folder:
+            folder = os.path.dirname(folder)
+            yield folder
+    written = {os.path.normcase(os.path.abspath(folder)): os.path.abspath(folder) for folder in folders}
+    listed = set(written)
+    holds_one = {parent for folder in listed for parent in above(folder)}
+    places = {}                         # {place: [as it is written, the shape of each listed folder in it]}
+    for folder in sorted(listed):
+        if os.path.dirname(folder) != folder and not any(parent in listed for parent in above(folder)):
+            places.setdefault(os.path.dirname(folder), [os.path.dirname(written[folder])]).append(
+                _name_shape(os.path.basename(folder)))
+    found = []
+    for parent, *shapes in places.values():
+        root = os.path.dirname(parent) == parent
+        try:
+            with os.scandir(sb._io(parent)) as entries:
+                beside = [(entry.name, entry.is_symlink() or entry.is_junction())
+                          for entry in entries if entry.is_dir() or entry.is_junction()]
+        except OSError:
+            continue                    # the listed folders say what cannot be read
+        for name, link in sorted(beside, key=lambda item: item[0].casefold()):
+            path = os.path.join(parent, name)
+            key = os.path.normcase(path)
+            if (name.casefold() in skip_names or key in listed or key in holds_one
+                    or sb._is_under(dest, path) or sb._is_under(path, dest)):
+                continue
+            shape = _name_shape(name)
+            if not (shape is not None and shape in shapes) and (root or len(shapes) < 2):
+                continue
+            if link:
+                found.append((path, None, "a link to another place, not looked into"))
+                continue
+            files, note = _count_files(path)
+            if files or note:
+                found.append((path, files, note))
+    return found
+
+
+def _with_what_no_line_covers(plan, rows, gone, args, log):
+    """The joined plan with the folders beside the listed ones (folders_beside), named in the log."""
+    skip = sb._fold_set(sb.SYSTEM_SKIP_FOLDERS) | sb._fold_set(args.exclude_folders)
+    plan.beside = folders_beside([row.folder for row in rows] + list(gone), os.path.abspath(args.dest),
+                                 skip)
+    for folder, files, note in plan.beside:
+        log.log(f"NOT IN THE MANIFEST {folder}: {'' if files is None else f'{files} files'}{note}")
+    return plan
 
 
 def _row_unselected(mode, originals):
@@ -357,6 +459,8 @@ def _plan_rows(rows, modes, args, list_cache, on_row=None):
     inside = []
     skipped_folders = []
     cache_links = []
+    sessions = {}
+    chosen_alone = []
     stats = sb.Stats()
     sb._READING.reset()
     for index, row in enumerate(rows, 1):
@@ -374,13 +478,16 @@ def _plan_rows(rows, modes, args, list_cache, on_row=None):
         inside.extend(planner.inside_rows())
         skipped_folders.extend(planner.skipped_folders)
         cache_links.extend(planner.cache_links)
+        sessions.update(planner.sessions)
+        chosen_alone.extend(planner.chosen_alone)
         for field in dataclasses.fields(sb.Stats):
             setattr(stats, field.name,
                     getattr(stats, field.name) + getattr(planner.stats, field.name))
     return sb.Plan(files=files, stats=stats, unexported_folders=unexported_folders,
                    unmatched=unmatched, errors=errors, warnings=warnings,
                    sources=sources, links=links, inside=inside,
-                   skipped_folders=skipped_folders, cache_links=cache_links)
+                   skipped_folders=skipped_folders, cache_links=cache_links,
+                   sessions=sessions, chosen_alone=chosen_alone, listed=list_cache)
 
 
 def _backend_args(parsed, rows, dest):
@@ -475,8 +582,9 @@ def _plan_extra(parsed):
             "manifest_settings": sb._plan_settings(sys.modules[__name__])}
 
 
-def _run(parsed, rows, modes, stamp, argv):
+def _run(parsed, rows, modes, stamp, argv, gone=()):
     backend_args = _backend_args(parsed, rows, os.path.abspath(parsed.dest))
+    backend_args.gone_lines = list(gone)
     log = _new_log(stamp, "manifest_verify" if parsed.verify else "manifest")
     if log is None:
         return 2
@@ -491,15 +599,15 @@ def _run(parsed, rows, modes, stamp, argv):
         for row in rows:
             log.log(f"row {row.folder} mode {row.mode} originals {row.originals} "
                     f"tiff {row.tiff} jpeg {row.jpeg}")
+        if gone:
+            log.out(sb._gone_lines_text(gone))
         list_cache = {}
 
         def plan_fn(plan_args):
-            try:
-                return _plan_rows(rows, modes, plan_args, list_cache)
-            finally:
-                # the listing of the whole source (0.5 GB for 1.2 M files) is
-                # only needed while the lines are planned, not during the copy
-                list_cache.clear()
+            # the listing of the whole source (0.5 GB for 1.2 M files) goes with the plan
+            # (Plan.listed): _run_backup drops it before the copy
+            return _with_what_no_line_covers(_plan_rows(rows, modes, plan_args, list_cache),
+                                             rows, gone, plan_args, log)
 
         try:
             if parsed.verify:
@@ -545,7 +653,7 @@ def _analysis_counts(row, rows, modes, args, list_cache, mode, errors, role_cach
     return {originals: count for originals in ANALYSIS_ORIGINALS}
 
 
-def _analyze(parsed, rows, modes, stamp, argv):
+def _analyze(parsed, rows, modes, stamp, argv, gone=()):
     log = _new_log(stamp, "analysis")
     if log is None:
         return 2
@@ -558,7 +666,12 @@ def _analyze(parsed, rows, modes, stamp, argv):
         log.log("manifest: " + os.path.abspath(parsed.manifest))
         log.log("modes: " + os.path.abspath(parsed.modes))
         try:
-            return _analyze_rows(parsed, rows, modes, stamp, log)
+            if gone:
+                log.out(sb._gone_lines_text(gone))
+            rc = _analyze_rows(parsed, rows, modes, stamp, log)
+            if gone:
+                log.out(sb._gone_lines_text(gone))
+            return 1 if gone else rc
         except KeyboardInterrupt:
             print("Interrupted.", file=sys.stderr)
             log.log("Interrupted.")
@@ -755,9 +868,10 @@ def main(argv=None):
         for error in setting_errors:
             print(error, file=sys.stderr)
         return 2
+    gone = []
     try:
         modes = read_modes(args.modes)
-        rows = read_manifest(args.manifest, modes)
+        rows = read_manifest(args.manifest, modes, gone)
     except ManifestError as exc:
         print(str(exc), file=sys.stderr)
         return 2
@@ -768,7 +882,7 @@ def main(argv=None):
         except ValueError as exc:
             print(str(exc), file=sys.stderr)
             return 2
-        return _analyze(args, rows, modes, stamp, argv)
+        return _analyze(args, rows, modes, stamp, argv, gone)
     backend_args = _backend_args(args, rows, os.path.abspath(args.dest))
     errors = _validate_rows(backend_args, rows)
     if not args.verify and not args.no_convert:
@@ -777,7 +891,7 @@ def main(argv=None):
         for error in errors:
             print(error, file=sys.stderr)
         return 2
-    return _run(args, rows, modes, stamp, argv)
+    return _run(args, rows, modes, stamp, argv, gone)
 
 
 if __name__ == "__main__":
