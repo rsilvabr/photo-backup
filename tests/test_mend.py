@@ -379,6 +379,22 @@ def test_row9_a_lower_mode_takes_out_what_it_says(env, first, then, sheet, whole
     assert held(env) == afresh() | waits
 
 
+def test_row9_a_file_beside_that_came_or_went_is_no_lower_mode(env):
+    """A RAW put beside a photo that was JPEG only; the RAW of a sidecar moved away."""
+    export(env, 1)
+    dated(env.src, {f"{SHOOT}/IMG_0001.JPG": 70, f"{SHOOT}/DSC_0005.xmp": 7})
+    manifest(env, ("2026", "2", "", "selection"))
+    assert mirror(env) == 0
+    dated(env.src, {f"{SHOOT}/IMG_0001.NEF": 700})
+    (env.src / SHOOT / "Best").mkdir()
+    (env.src / SHOOT / "DSC_0005.NEF").rename(env.src / SHOOT / "Best/DSC_0005.NEF")
+    for _night in range(2):
+        assert mirror(env) == 0 and held(env) >= {"IMG_0001.JPG", "IMG_0001.NEF", "DSC_0005.xmp"}
+    assert "a file beside it came or went" in env.text
+    manifest(env, ("2026", "1", "", "selection"))
+    assert mirror(env, "--allow-mass-delete") == 0 and "IMG_0001.JPG" not in held(env)
+
+
 @pytest.mark.parametrize("high", ["2+", "6"])
 def test_row9_a_lower_mode_after_the_exports(env, high):
     """Whole once, then taken by the width of its line: the person's change takes it out."""
@@ -454,6 +470,20 @@ def test_row14_a_renamed_shoot_keeps_its_note(env):
     assert mirror(env) == 0 and held(env, "2026/new") == ALL
     export(env, 1, 2, 3, shoot="2026/new")
     assert mirror(env) == 0 and held(env, "2026/new") == ALL | EXPORTS
+
+
+@pytest.mark.parametrize("policy", ["selection", "disk"])
+def test_row13_renamed_and_developed(env, policy):
+    """The sidecars of a renamed shoot were saved again: other bytes, another date."""
+    dated(env.src, {f"{SHOOT}/DSC_{n:04d}.xmp": 40 + n for n in range(1, 11)})
+    manifest(env, ("2026", "1+", "", policy))
+    assert mirror(env) == 0
+    (env.src / SHOOT).rename(env.src / "2026/new")
+    dated(env.src, {f"2026/new/DSC_{n:04d}.xmp": 80 + n for n in (4, 5)}, 30)
+    export(env, 1, shoot="2026/new")
+    for _night in range(2):
+        assert mirror(env) == 0
+        assert held(env) == {name for n in range(2, 11) for name in (f"DSC_{n:04d}.NEF", f"DSC_{n:04d}.xmp")}
 
 
 @pytest.mark.parametrize("policy", ["selection", "disk"])
