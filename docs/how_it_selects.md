@@ -81,7 +81,7 @@ What they cannot do is the choice in the session above: `DSC_9360.NEF` and `DSC_
 
 - **The originals of what you exported.** Each export is matched to the real file names beside the export folder: `DSC_9360_ProPhoto-g22_v1.jxl` → `DSC_9360.NEF`, `.JPG`, `.xmp`. Nikon's `DSC_` and `_DSC`, Canon's `IMG_`, film scans and phone names all work; a name is never cut at the first underscore. [How a photo is selected](#how-a-photo-is-selected).
 - **One export format per photo.** `jxl>tif>jpg` keeps a photo's JXL; its TIFF when it has no JXL; its JPEG when it has neither — per photo, not per folder. [Export formats](#export-formats).
-- **No camera photo left without a copy.** When the photos you did not export come along too, a manifest's `Originals=raw` keeps every RAW with its sidecars, and a JPEG, TIFF, PNG, HEIC or PSD only when no RAW of the same photo is beside it: a JPEG-only or TIFF-only photo is kept, the JPEG twin of a RAW or a TIFF developed from it is not. Kinds the script does not know (`.psb`, `.rwl`, `.fff`, videos) are only counted. [Originals that were not exported](#originals-that-were-not-exported---unselected).
+- **No camera photo left without a copy.** When the photos you did not export come along too, a manifest's `Originals=raw` keeps every RAW with its sidecars, and a JPEG, TIFF, PNG, HEIC or PSD only when no RAW of the same photo is beside it: a JPEG-only or TIFF-only photo is kept, the JPEG twin of a RAW or a TIFF developed from it is not. Videos and kinds the script does not know are not copied, only named and counted. [Originals that were not exported](#originals-that-were-not-exported---unselected).
 - **A checksum from the day of the copy.** The catalog keeps the SHA-256 of every file copied, so `--verify full` tells a damaged backup copy from an original that changed without changing its date (bit rot). Comparing the two sides only says that they differ. [Verifying a backup](verifying.md).
 
 **Different rules per folder, in one run.** A manifest CSV gives each folder its own mode — old years whole, recent years with their exports and originals — and every mode starts from the export selection above, then adds the originals that were not exported, `_OUTTAKES_KEEP`, `_OUTTAKES` or the whole folder. `--analyze` shows how many TB each mode would take before you choose. [Per-folder modes](per_folder_modes.md).
@@ -103,6 +103,23 @@ It falls short when:
 - **the choice lives only in a catalog** (Lightroom stars, picks or collections, never exported): photo-backup reads folders, not catalogs. A per-folder mode that also keeps the originals that were not exported, or the whole folder, still backs these photos up.
 
 A `--dry-run` on one of your folders shows what it would take before anything is written.
+
+**Chosen photos without their original** *(not yet released)*. When a shoot leaves originals out and something in
+it looks chosen without naming one of the originals taken, a sentence at the end of the run says so
+(`CHOSEN, WITHOUT THEIR ORIGINAL`): how many pictures, the five shoots with the most, and the list,
+`_chosen_alone.csv`. Counted are:
+
+- exports whose name is no original's (counted in the fullest export subfolder, so one photo in
+  three formats is one);
+- pictures in another subfolder (`Delivered`, `Web`) named like an original that is left out. Not a
+  folder whose pictures all have the date of their originals: those are the camera's own JPEGs;
+- an export that says it was made of several photos (`DSC_0002-Pano`, `-HDR`, `_stitch`), when the next
+  photo is left out.
+
+It is a hint and changes nothing, the exit code neither. A shoot whose originals are all copied, or are in the backup
+already, is not counted. Scans of film that got new names look exactly like renamed
+photos: when no RAW lies beside the exports, the sentence says so. If they should come along, give
+the shoot a mode that also keeps the originals that were not exported (`2`).
 
 ## How a photo is selected
 
@@ -281,6 +298,10 @@ left out: `jxl-photo derivatives (their master is copied ...)`.
   the photo key: `DSC_4321_NXstudio.TIF` beside `DSC_4321.NEF`, or
   `P1010099.tif` beside `P1010099.ORF`, is that RAW's photo and stays out;
   `X (2).tif` is another file, not a variant of `X.NEF`, and is kept.
+  In every mode *(not yet released)* the summary names the videos (`VIDEO_EXTENSIONS`) left out of a
+  folder with an export, also those inside its export folders: *videos in folders with an export,
+  not selected: 31 files, 48.2 GB (27 .mov, 4 .mp4)*, one `VIDEO NOT SELECTED` line each in the log.
+  A video named like an exported photo comes along with it.
 - `raw_jpeg`: `raw_or_jpeg`, plus every JPEG of the session.
 - `all`: copy every direct file of the session.
 

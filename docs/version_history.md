@@ -33,6 +33,18 @@ the tool works today; the releases are also published as
 
 ---
 
+## Not yet released
+
+The catalog gets one more table (how the last run took each file), which v0.14.1 ignores.
+
+- **A `Mirror=selection` line never takes a shoot out because of its first export.** A shoot of 80 photos was in the backup whole (a `+` mode); after three exports the next mirror moved 77 copies to the trash, exit 0. They stay now, named with their size, until you say `--follow <shoot>` (menu: `[8]` → `[5]`) and type the number of files. The same when the last export of a shoot is gone (deleted to export again, renamed), and when a shoot was renamed and exported from between two runs, which also hit `disk` lines and `--move-orphans`. A rule you change in the manifest and an export you withdraw take copies out as before. In a backup of an older version, what cannot be told stays. [What stays](mirror.md#what-stays-although-its-line-no-longer-selects-it)
+- **A manifest folder that is gone no longer stops the run** when its disk is there: the other lines go on, it is named at the start and the end, its backup is not touched, exit 1. [How](per_folder_modes.md#lines-inside-other-lines)
+- **Folders beside the listed ones that no line covers are named** (`2028` beside `2027`), with their number of files. They are not copied.
+- **Videos that stay out of a shoot with exports are named**: how many, how large, which kinds. They still stay out.
+- **Chosen photos without their original are named at the end**: exports with new names, a second folder of results, a panorama. The five worst shoots and a list. [Which](how_it_selects.md#does-it-fit-your-archive)
+
+---
+
 ## v0.14.1
 
 **Released 2026-12-23.** What the backup says is what it did, and an edit that

@@ -65,13 +65,30 @@ the summary names it by kind under *unselected originals*
 never plans a file inside it. An export folder cannot have its own line below
 another line (the line above would no longer see its session's export). A
 folder repeated in the manifest aborts (exit 2), as does a file that is not
-UTF-8 (in Excel, save as "CSV UTF-8"), a mode that does not exist, a folder that does not exist, folders
+UTF-8 (in Excel, save as "CSV UTF-8"), a mode that does not exist, a disk that is not there, folders
 on more than one drive, a column the table does not know (a header typed
 `Unexported ` with a space would otherwise be ignored and the mode would lose
 its `+`), an empty column name in the header (an extra comma at the end of
 every line, often a cell left in Excel: the message says so) or a line with
 more values than columns *(v0.12.1)*, and every other
 invalid table value — before any photo is read.
+
+**A listed folder that is gone** *(not yet released)*. When its disk is there and the folder is not
+(renamed, moved), the other lines go on; it is named at the start and at the end, nothing of its
+backup is touched, and the run ends with 1. Until v0.14.1 it stopped the whole run. When
+every folder of the manifest is gone, it still stops (exit 2).
+
+**Folders in no line** *(not yet released)*. A folder beside the listed ones that no line covers is named
+in the summary with its number of files (*folders beside the listed ones, in no line*), not
+copied, exit 0. Which ones:
+
+- a folder of the same kind of name as a listed one beside it: as many digits at the beginning (`2028`
+  beside `2027`, `260601_Rio` beside `260412_Aso`) or the same but for the digits (`Photos 2028`);
+- every other one, when two or more folders of that place are listed -- but not at the root of a
+  drive or a share, which holds everything else too.
+
+Empty folders, the backup itself and loose files are not named. To stop the line, give the folder a
+line of its own, with the mode `skip` if it is not to be copied.
 
 **Leaving a folder out, or keeping one type.** Give that folder its own line
 below the larger one, with one of the modes `skip`, `raw-only`, `jpeg-only` or
@@ -91,7 +108,8 @@ what these lines left out, and `--analyze` shows every mode of such a folder.
 
 **Lowering a mode deletes nothing.** A file that a lower mode no longer
 selects stays on the destination and appears as a `not_selected` orphan in
-`_orphans.csv`, exactly like a normal backup.
+`_orphans.csv`, exactly like a normal backup. Only the mirror takes it out, in a
+`Mirror=selection` line ([what leaves and what stays](mirror.md#what-stays-although-its-line-no-longer-selects-it)).
 
 ## The modes shipped
 

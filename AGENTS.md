@@ -394,6 +394,17 @@ from the command line. A future job (e.g. a full mirror) is a new
   that they do not). `--verify` checks such a file where its plan finds it (`_found_elsewhere`; nothing is written). **CPU time is measured without `PYTHONDONTWRITEBYTECODE`**: with it,
   `_mirror_stores` compiles `selective_backup.py` a second time in every run, and the size of the script
   looks like a slower run.
+  **After v0.14.1 (round "mend", plan `_AI_tools/photo-backup/261228_window_plan.md` section 2, state table and
+  decisions in `261228_mend_report.md`; `tests/test_mend.py`, one test per row).** Every real run notes how it
+  takes each file: `PlannedFile.came` (`_CAME_*`, set where `_Planner` adds it), merged with the old note by
+  `_came_now`, written by `_note_came` before the first copy (catalog table `came_as`, by the file's own
+  name `_own_rel`; no schema change). "whole" is sticky, also when the photo is exported later; "held" = its shoot
+  lost its exports since. `_Catalog.came_known`: meta `came_at` = `updated_at`, else an older program wrote in between
+  and only "whole" and "held" count (`None` = not known). `Plan.sessions` = what the exports of each folder
+  choose today. `_renamed_places` (needs `Plan.listed`, which `_run_backup` drops before the copy): a source gone from
+  its place while its name, size and date lie at one that is not planned is `renamed`, never `source_missing`.
+  `args.gone_lines` (listed folders that are gone): their backup is `line_gone`, out of the moves and out of
+  `--total`, exit 1. `Plan.chosen_alone` / `_chosen_alone_text` is a hint: it never changes the plan.
 - `manifest_backup.py` — per-folder modes, read from `backup_manifest.csv`
   (gitignored; `backup_manifest.example.csv` is versioned) and
   `backup_modes.csv` (versioned, UTF-8; `--modes` reads another). The code
@@ -651,7 +662,10 @@ from the command line. A future job (e.g. a full mirror) is a new
 - **`mirror_backup.py` removes only what it wrote, with proof (v0.14.0).** A
   catalogued file leaves the backup only when it is "ours" (`_ours`: the
   file still has its row's size and date) and its reason allows it:
-  `source_missing` always; `not_selected` only in a `Mirror=selection` line;
+  `source_missing` always; `not_selected` only in a `Mirror=selection` line, and only when a
+  rule a person set or a withdrawn export took it out (`_why_it_stays`; since the round "mend"): what
+  only happened in the shoot (first exports, the last one gone, a rename) or cannot be told
+  keeps it, named, until `--follow FOLDER` and the typed number (never `--unattended`);
   `other_source` and `outside_run` (rows outside this run's prefixes) only
   with `--total`; `source_unreadable` never. Never behind a link the plan did
   not follow (`_behind_link`), never in a line with read errors (without a

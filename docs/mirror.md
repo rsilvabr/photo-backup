@@ -79,18 +79,57 @@ G:\2025,2,raw+jpeg,selection
 | `Mirror` | What leaves the backup |
 |---|---|
 | `disk` (empty = this) | only what is gone from the folder on the disk. A file still in the folder stays in the backup, even if the line no longer selects it |
-| `selection` | also what the line no longer selects: a lower mode, `Skip=yes`, `Only`, `Exclude`, a Capture One cache no longer copied |
+| `selection` | also what the line no longer selects: a lower mode, `Skip=yes`, `Only`, `Exclude`, a Capture One cache no longer copied, a photo whose export you withdrew. Not what only a first export, or the loss of the last one, took out ([what stays](#what-stays-although-its-line-no-longer-selects-it)) |
 
 A file of a `disk` line that the line no longer selects shows as *kept: still
 on the source (Mirror=disk)*. Without a manifest, `--mirror disk|selection`
 chooses for the whole run (default `disk`).
+
+## What stays although its line no longer selects it
+
+*(not yet released)* In a `selection` line, **a rule you set may take copies out;
+what only happened inside a shoot may not take out what had come along whole.**
+A new shoot in a `+` mode is copied whole. Your first three exports make it a session,
+and its other 77 photos are no longer selected: until v0.14.1 the next
+mirror moved those 77 copies to the trash, unattended. Now they stay, and both boxes
+name the shoot, the files and their size.
+
+| What happened | Until v0.14.1 | Now |
+|---|---|---|
+| first exports in a shoot that had come whole | the other photos left | they stay |
+| a photo of such a shoot is exported, and that export is withdrawn later | it left | it stays |
+| the **last** export is gone: the folder deleted to export again, emptied, or all its files renamed | the whole shoot left (a line without `+`) | the exports leave, the originals stay |
+| an export is withdrawn in a shoot that has others, and that shoot never came whole | its photo left | its photo leaves |
+| the same, and exports there have names of no original (new names?) | its photo left | its photo stays |
+| a shoot renamed **and** exported from between two runs, also in a `disk` line | its other photos left as "gone" | they stay: they are on the disk under the new name |
+| a lower mode, `Skip`, `Only`, `Exclude` | left | leave |
+| rejects moved into a folder the session leaves out (`_OUTTAKES`) | left | leave; of a shoot that had come whole, they stay |
+
+How it knows: every real run (backup, manifest, mirror) notes in the catalog how it took each
+file. A backup written by v0.14.1 or older has no such note, and one an
+older version wrote to in between is not trusted: then a copy stays in every case
+that could be one of these, *not known how it came*. A copy that stays is not updated
+when its photo changes, as every copy that is not selected.
+
+**To let them leave** ("follow my choice"): name the shoot, or a folder above
+several, and type the number of files:
+
+```console
+python mirror_backup.py --manifest backup_manifest.csv --dest "H:\BACKUP" --follow "G:\2026\260412_Aso"
+```
+
+From the menu: `[8] Mirror` → `[5]`. The rest of the mirror runs as ever. They go to the
+trash, and from then on that shoot follows its exports. Never with `--unattended`
+(exit 2); `--yes` does not answer it.
 
 ## What leaves the backup and what never does
 
 | Why the file is in the backup but not in the plan | Scoped | Total |
 |---|---|---|
 | gone from the source (proven: the folder above could be read and the file is not there) | leaves | leaves |
-| no longer selected by its line | only in a `selection` line | only in a `selection` line |
+| gone from its place, but the same name, size and date lies in another folder of this run that is not selected *(not yet released)* | as the next row, for its new place | the same |
+| no longer selected by its line | only in a `selection` line, and only when [a rule of yours or a withdrawn export](#what-stays-although-its-line-no-longer-selects-it) took it out | the same |
+| of a manifest line whose folder is gone while its disk is there *(not yet released)* | **never** | **never** |
 | the source cannot be read (a drive not connected, access denied) | **never** | **never** |
 | from a source that is not in this run (same folder names on another disk) | never | leaves |
 | in a folder that is not in this run (the `B` above) | never | leaves |
@@ -290,10 +329,14 @@ what is set aside. `_free_space.csv` lists the run folders of every option.
 
 ## Unattended runs
 
+A listed folder that is gone (renamed, moved) while its disk is there no longer stops the run
+*(not yet released)*: the other lines go on, it is named at the start and at the end, nothing of its
+backup is touched, exit 1. A disk that is not there stops it, as before.
+
 `--unattended` (what a preset of the menu uses) never asks anything. What would
 need a typed number stops the run with exit 2, nothing changed: a line over the
 limit, not enough space, a trash folder with `0` days that would delete
-something, `--empty-trash`. `--total` cannot run unattended.
+something, `--empty-trash`. `--total` and `--follow` cannot run unattended.
 `--yes` alone only skips the "Mirror now?" question; a number that needs typing
 is still asked at the console. A preset made from `[8] Mirror` runs the scoped
 mirror of its manifest with `--unattended` ([menu.md](menu.md#unattended-runs-task-scheduler)).
@@ -314,6 +357,7 @@ proves every file again and finds little to do).
 | `--base PATH` | with `--source`: the base of the layout (default: the drive root) |
 | `--mirror {disk,selection}` | with `--source`: what "gone" means for the whole run (default `disk`) |
 | `--total` | also remove what came from folders that are not in this run (typed confirmation) |
+| `--follow FOLDER` | let the copies leave that [stayed](#what-stays-although-its-line-no-longer-selects-it) in this shoot, or in every shoot below this folder (repeatable; typed confirmation) *(not yet released)* |
 | `--allow-mass-delete` | let a line remove or replace more than `MIRROR_MAX_DELETE_PERCENT` of its files without typing the number |
 | `--keep-days N\|never` | days what the mirror removes stays in `trash\` (default `MIRROR_KEEP_DAYS`); `0` = deleted at once, typed |
 | `--versions-keep-days N\|never` | the same for `trash_versions\` (default `MIRROR_VERSIONS_KEEP_DAYS`) |
@@ -382,6 +426,6 @@ In `Logs\`, next to the backup's usual CSVs (`<stamp>_mirror_plan.csv`, ...):
 | Exit code | Meaning |
 |---|---|
 | `0` | done |
-| `1` | done, with problems: a copy or a removal failed, a line could not be read (it removed nothing), the trash could not be fully deleted |
+| `1` | done, with problems: a copy or a removal failed, a line could not be read (it removed nothing), a listed folder is gone, the trash could not be fully deleted |
 | `2` | stopped before changing anything: a usage error, the lock, the limit, a total mirror not confirmed, not enough space, a cancelled question, a damaged catalog, the wrong backup, a Python older than 3.12 |
 | `130` | interrupted (Ctrl+C) |

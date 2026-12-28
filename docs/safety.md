@@ -123,7 +123,8 @@ added the newer parts. The restore has its own guarantees
   listed. Access denied, a drive that is not connected, a share that does not
   answer: `source_unreadable`, never moved by `--move-orphans` or by the move
   detection. A file of another source (a second drive with the same folder
-  names) is `other_source`. A run with read errors moves no orphan at all. The
+  names) is `other_source`. A photo that lies under another folder of this run with the same name, size
+  and date is `renamed`, not gone *(not yet released)*. A run with read errors moves no orphan at all. The
   folders above are asked about themselves, never where a link leads: behind a
   junction whose target is not connected, a file is `source_unreadable`,
   never "gone" *(v0.14.0-rc2)*.
@@ -253,6 +254,15 @@ normal backup never does (`--move-orphans` only sets it aside). Every rule in fu
   could be read); a source that cannot be read keeps its files. A `disk` line
   keeps what is still on the disk; only a `selection` line removes what it no
   longer selects.
+- **What only happened in a shoot takes nothing out that came along whole**
+  *(not yet released)***.** In a `selection` line a copy leaves because of a rule you set or an export you
+  withdrew; not because of a first export, the loss of the last one, or a shoot renamed
+  and exported from between two runs (in a `disk` line neither). What cannot be told, as in a backup
+  of an older version, stays. All of it is named with its size, and leaves only by
+  `--follow` and the typed number, never unattended
+  ([mirror.md](mirror.md#what-stays-although-its-line-no-longer-selects-it)).
+- **A listed folder that is gone keeps its backup** *(not yet released)*, also in a total mirror; the run
+  names it and exits 1.
 - **Only its scope:** the scoped mirror never touches what came from folders
   that are not in its run; only `--total` does, after the typed number.
 - **Nothing behind a link** the backup does not follow; **nothing in a line
