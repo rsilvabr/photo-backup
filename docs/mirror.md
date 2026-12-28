@@ -104,6 +104,7 @@ name the shoot, the files and their size.
 | the same, and an export there names no original (a new name? a `Contact sheet.jpg`?) | its photo left | its photo stays |
 | a shoot renamed **and** exported from between two runs, also in a `disk` line | its other photos left as "gone" | they stay |
 | photos that get **new file names** (a rename program, `(2)` when two shoots are joined) and are not selected under them, also in a `disk` line | left as "gone" | they stay: a file of the same size, ending and exact date is on the disk |
+| chosen photos moved into another shoot, away from their exports | left as "gone" | they stay |
 | a RAW comes beside a photo that was JPEG only, or the RAW of a sidecar is moved away; an export is changed into a format that is not copied | the JPEG, the sidecar, the photo left | they stay |
 | a lower mode, a smaller `Originals`, `Skip`, `Only`, `Exclude` | left | leave, also of a shoot that had come whole |
 | rejects moved into a folder the session leaves out (`_OUTTAKES`) | left | leave; of a shoot that had come whole, they stay in a `+` line |
