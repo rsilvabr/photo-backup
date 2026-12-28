@@ -1132,16 +1132,21 @@ def test_new_names_and_something_else(env, policy, case):
             assert sum(path.stat().st_size == 0 for path in (place(env) / SHOOT).glob("*.NEF")) == 2
 
 
-def test_a_photo_that_waits_under_its_new_name_keeps_its_old_copy(env):
+@pytest.mark.parametrize("mode,step", [("1+", 10 ** 8), ("1+", 0), ("2", 0)])
+def test_a_photo_that_waits_under_its_new_name_keeps_its_old_copy(env, mode, step):
     """A burst of one size, numbered anew: the exported photo has the name of another one with the same size and
-    nearly the same date. The mirror asks about that, nobody is there: its copy under the old name stays."""
+    nearly the same date, or the very same. The mirror asks about that, nobody is there: its copy under the old name stays."""
     for n in range(1, 11):
         path = env.src / SHOOT / f"DSC_{n:04d}.NEF"
         path.write_bytes(b"<%04d>" % n + bytes(2000))
-        os.utime(path, ns=(WHEN + n * 10 ** 8,) * 2)
-    manifest(env, ("2026", "1+", "", "disk"))
+        os.utime(path, ns=(WHEN + n * step,) * 2)
+    export(env, 100, shoot=OTHER)
+    if mode == "2":
+        export(env, 10)
+    manifest(env, ("2026", mode, "", "disk"))
     assert mirror(env) == 0
-    export(env, 10)
+    if mode != "2":
+        export(env, 10)
     assert mirror(env) == 0
     (env.src / SHOOT / "DSC_0003.NEF").unlink()
     number_anew(env)

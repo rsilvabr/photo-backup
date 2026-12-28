@@ -7612,6 +7612,9 @@ def _renamed_places(rows, converted, planned, every_row, statuses, args):
         taken.difference_update(os.path.normcase(status.planned.src) for status in statuses
                                 if status.held or status.unasked
                                 or status.status == ST_CHANGED and not _will_copy(status, args))
+        # other bytes than the copy of that name, whatever their size and date say: they were read, or differ
+        others = {os.path.normcase(status.planned.src) for status in statuses
+                  if status.status == ST_CHANGED and not status.settings_only}
         held = {}
         for row in every_row:
             held.setdefault(os.path.normcase(row.source_path), []).append(_source_facts(row, converted)[1:])
@@ -7646,8 +7649,9 @@ def _renamed_places(rows, converted, planned, every_row, statuses, args):
                     continue
                 for row in same:
                     note(found, poor, row, path)
-                if near and not any(held_size == size and abs(held_date - date) <= _NAME_DATE_NS
-                                    for held_size, held_date in held.get(os.path.normcase(path), ())):
+                if near and (os.path.normcase(path) in others or not any(
+                        held_size == size and abs(held_date - date) <= _NAME_DATE_NS
+                        for held_size, held_date in held.get(os.path.normcase(path), ()))):
                     for row in near:
                         note(other_name, poor_name, row, path)
         # a file that changed as well (a sidecar, saved again) is known by the folder the others went to
