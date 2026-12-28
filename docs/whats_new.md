@@ -16,7 +16,7 @@ current one. Every release in detail: [version_history.md](version_history.md).
 
 ### If you use the mirror
 
-v0.14.0 and v0.14.1 could move copies of a shoot you had exported from or renamed to the trash. They are there for 30 days: [how to get them back](mirror.md#lost-a-file-getting-it-back). Plain backups took nothing out.
+v0.14.0 and v0.14.1 could move copies of a shoot you had exported from or renamed to the trash. They are there for 30 days: [how to get them back](mirror.md#lost-a-file-getting-it-back). Plain backups without `--move-orphans` took nothing out.
 
 ## v0.14.1
 

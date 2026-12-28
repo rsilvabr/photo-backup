@@ -53,7 +53,7 @@ in between, the new one sees it by version and time, and keeps what it cannot te
 - **A mirror line could drop copies of a shoot that you exported from or renamed.** With `Mirror=selection` (v0.14.0 and v0.14.1): the photos you did not export, at the first export, and all of a shoot whose export folder was deleted, emptied or renamed. In every mirror line, and with `--move-orphans`: photos with new file names, and a shoot renamed and exported from between two runs. The copies went to the trash (30 days as shipped), or to `orphans\`; the photos on the source were never touched. Plain backups without `--move-orphans` take nothing out.
 - **To get them back:** [the mirror's trash](mirror.md#lost-a-file-getting-it-back) has them until the day it shows. After that, copy them again from the source: with a mode that takes the photos you did not export too (`2` or more, `6` for the whole folder).
 
-**Verification.** 3,586 tests (57 skipped, most of them for want of a real jxl-photo); every way to lose an export
+**Verification.** 3,586 tests (57 skipped, most of them for want of a real jxl-photo); twenty ways to lose an export
 folder in four modes, over backups of v0.14.0, v0.14.1 and this version in turns; hundreds of random sequences of exports,
 renames, moves and cut runs, with v0.14.1 writing in between.
 
