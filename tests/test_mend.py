@@ -783,10 +783,27 @@ def test_a_year_under_a_new_name_says_what_it_costs(env, monkeypatch):
     for run in (mirror, backup):                            # named in every run until it is out
         assert run(env) == 0
         assert "COPIED AGAIN" not in env.text and "IN NO LINE ANY MORE" in env.text and "--total" in env.text
+    assert "no other copy" not in env.text.casefold()
     answers(monkeypatch, 5)
     assert mirror(env, "--total", how="--yes") == 0
-    assert held(env, "2025") == set()
+    assert held(env, "2025") == set() and "NO OTHER COPY" not in env.text
     assert mirror(env) == 0 and "IN NO LINE ANY MORE" not in env.text
+
+
+def test_a_total_mirror_says_what_has_no_other_copy(env):
+    """The other photos of a shoot that came whole stay under the old name of the year only."""
+    dated(env.src, {f"2025/a/DSC_{n:04d}.NEF": 100 + n for n in range(1, 6)})
+    manifest(env, ("2026", "1+", "", "selection"), ("2025", "1+", "", "selection"))
+    assert mirror(env) == 0
+    export(env, 1, 2, shoot="2025/a")
+    assert mirror(env) == 0 and len(held(env, "2025")) == 7
+    (env.src / "2025").rename(env.src / "2025 Japan")
+    manifest(env, ("2026", "1+", "", "selection"), ("2025 Japan", "1+", "", "selection"))
+    assert mirror(env) == 0 and "3 of them have no other copy here" in env.text
+    before = snapshot(env.dest)
+    assert mirror(env, "--total", how="--yes") == 2         # nobody types
+    assert "3 files of them have NO OTHER COPY in this backup" in env.text
+    assert snapshot(env.dest) == before
 
 
 def test_a_folder_that_is_only_not_listed_is_not_named_as_left(env):

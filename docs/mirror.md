@@ -60,7 +60,8 @@ Two modes:
   gone from `A` removed) and `B` is left exactly as it is.
 - **Total** (`--total`): the backup becomes this run. Files that came from
   folders that are not in this run leave the backup too. It always needs a
-  person who types the number of files, and it cannot run with `--unattended`.
+  person who types the number of files, and it cannot run with `--unattended`. Before the
+  question it says how many of these files have no other copy in the backup *(not yet released)*.
 
 What is copied is decided exactly as by [`manifest_backup.py`](per_folder_modes.md)
 (or by `selective_backup.py` with `--source`): the mirror only adds what leaves.

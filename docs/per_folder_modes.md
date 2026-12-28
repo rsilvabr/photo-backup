@@ -86,7 +86,9 @@ every folder of the manifest is gone, it still stops (exit 2). What to do depend
   **copied again whole**, and the copy under the old name stays. Before anything is copied the summary says how much
   (`COPIED AGAIN: 9,412 files, 402.1 GB`). To copy nothing twice, give the folder its old name back.
   From then on every run names the old copy with its size (`IN NO LINE ANY MORE`), until you take it out
-  with a [total mirror](mirror.md#what-it-does), which takes out everything that is in no line.
+  with a [total mirror](mirror.md#what-it-does), which takes out everything that is in no line. The line also says how
+  many photos have **no other copy** in the backup: those the new line does not select (the rest of shoots that had come
+  whole). Give the folder a mode that takes them first, or let them go.
 
 **Folders in no line** *(not yet released)*. A folder beside the listed ones that no line covers is named
 in the summary with its number of files (*folders beside the listed ones, in no line*), not
