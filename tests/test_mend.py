@@ -129,13 +129,16 @@ def test_row1_the_first_exports_take_nothing_out(env, mode, before):
     assert before(env) == 0
     export(env, 1, 2, 3)
     source = snapshot(env.src)
-    for _night in range(3):
+    kept = {"1+": 9, "2+": 2, "4+": 2}[mode]
+    for night in range(3):
         assert mirror(env) == 0
         assert held(env) == ALL | EXPORTS | {"DSC_0004.JPG", "clip.mov"}
+        assert f"{kept} files (" in env.text and "STAY in the backup, in 1 shoot, although" in env.text
+        assert "--follow" in env.text and "came along whole, exports came later" in env.text
+        # in full once, then one sentence
+        assert (str(env.src / SHOOT) in env.out.out) == (night == 0)
+        assert ("the same as last time" in env.text) == (night > 0)
     assert snapshot(env.src) == source
-    kept = {"1+": 9, "2+": 2, "4+": 2}[mode]
-    assert f"{kept} files (" in env.text and "STAY in the backup although" in env.text
-    assert str(env.src / SHOOT) in env.out.out and "--follow" in env.text
 
 
 @pytest.mark.parametrize("spec", [{}, {"Thumbs.db": 10}, {"Aso-001.jpg": 20}, {"DSC_0001_v1.png": 30}])
@@ -203,7 +206,7 @@ def test_row6_the_last_export_gone(env, mode, how):
         assert mirror(env) == 0
         assert held(env) >= originals
     if how == "deleted":
-        assert held(env) == originals and "STAY in the backup although" in env.text
+        assert held(env) == originals and "STAY in the backup, in 1 shoot, although" in env.text
 
 
 @pytest.mark.parametrize("between", [None, backup, mirror])
@@ -259,6 +262,121 @@ def test_row8_what_a_person_lowers_leaves(env, line, left, monkeypatch):
     assert mirror(env, "--allow-mass-delete") == 0
     assert held(env) == left
     assert "STAY" not in env.text
+
+
+def lose_exports(env, how, shoot=SHOOT):
+    folder = env.src / shoot / "_EXPORT"
+    if how == "deleted":
+        shutil.rmtree(folder)
+    elif how == "folder renamed":
+        folder.rename(env.src / shoot / "Final")
+    else:
+        for path in list(folder.iterdir()):
+            path.unlink() if how == "emptied" else path.rename(folder / path.name.replace("DSC", "Aso"))
+
+
+def as_if_by_an_older_version(env):
+    """What v0.14.1 leaves: no note at all."""
+    sql(env, "DROP TABLE IF EXISTS came_as")
+    sql(env, "DELETE FROM meta WHERE k='came_at'")
+
+
+@pytest.mark.parametrize("mode", ["1", "2"])
+@pytest.mark.parametrize("how", ["deleted", "emptied", "new names", "folder renamed"])
+@pytest.mark.parametrize("maker", ["old", "old, then nights", "new", "in turn", "lowered"])
+def test_row6_matrix(env, mode, how, maker):
+    """Every way to lose an export folder, for every maker of the backup; then one photo is exported
+    again, and later one of the photos not chosen."""
+    export(env, 1, 2, 3, 4, 5)
+    manifest(env, ("2026", mode, "", "selection"))
+    if maker == "lowered":
+        shutil.rmtree(env.src / SHOOT / "_EXPORT")
+        manifest(env, ("2026", mode + "+", "", "selection"))
+        assert mirror(env, "--allow-mass-delete") == 0                             # whole
+        export(env, 1, 2, 3, 4, 5)
+        assert mirror(env, "--allow-mass-delete") == 0
+        manifest(env, ("2026", mode, "", "selection"))
+        assert mirror(env, "--allow-mass-delete") == 0
+    assert mirror(env, "--allow-mass-delete") == 0
+    if maker == "in turn":
+        assert mirror(env, "--allow-mass-delete") == 0
+        sql(env, "UPDATE meta SET v='2026-12-01T00:00:00' WHERE k='updated_at'")
+    elif maker.startswith("old"):
+        as_if_by_an_older_version(env)
+    if maker == "old, then nights":
+        assert mirror(env, "--allow-mass-delete") == 0 and mirror(env, "--allow-mass-delete") == 0
+    originals = {name for name in held(env) if name.endswith(".NEF")}
+    assert originals == (raws(1, 2, 3, 4, 5) if mode == "1" else ALL)
+    lose_exports(env, how)
+    for _night in range(2):
+        assert mirror(env, "--allow-mass-delete") == 0 and held(env) >= originals
+    export(env, 2)
+    for _night in range(2):
+        assert mirror(env, "--allow-mass-delete") == 0 and held(env) >= originals
+    export(env, 9)
+    assert mirror(env, "--allow-mass-delete") == 0 and held(env) >= originals
+
+
+def test_row6_an_export_in_a_format_that_is_not_taken(env):
+    export(env, 1, 2, 3)
+    manifest(env, ("2026", "1", "", "selection"))
+    assert mirror(env, "--allow-mass-delete") == 0
+    path = env.src / SHOOT / "_EXPORT/DSC_0002_v1.jpg"
+    path.rename(path.with_suffix(".png"))
+    (env.src / SHOOT / "_EXPORT/DSC_0003_v1.jpg").unlink()
+    assert mirror(env, "--allow-mass-delete") == 0 and mirror(env) == 0
+    assert held(env) == raws(1, 2) | {"_EXPORT/DSC_0001_v1.jpg"}
+
+
+def test_row6_one_of_two_export_folders(env):
+    export(env, 1, 2, 3)
+    export(env, 1, 8, folder="WEB_export")
+    manifest(env, ("2026", "1", "", "selection"))
+    assert mirror(env, "--allow-mass-delete") == 0
+    shutil.rmtree(env.src / SHOOT / "_EXPORT")
+    assert mirror(env, "--allow-mass-delete") == 0 and held(env) >= raws(1, 2, 3, 8)
+    export(env, 2)
+    assert mirror(env, "--allow-mass-delete") == 0 and held(env) >= raws(1, 2, 3, 8)
+
+
+def test_row6_seen_halfway(env):
+    """The folder deleted and the first photos exported again before the next night."""
+    export(env, 1, 2, 3, 4, 5)
+    manifest(env, ("2026", "1", "", "selection"))
+    assert mirror(env, "--allow-mass-delete") == 0
+    shutil.rmtree(env.src / SHOOT / "_EXPORT")
+    export(env, 1, 2, name="{}_v2.jpg")
+    assert mirror(env, "--allow-mass-delete") == 0 and mirror(env, "--allow-mass-delete") == 0
+    assert held(env) >= raws(1, 2, 3, 4, 5)
+
+
+@pytest.mark.parametrize("first,then", [(("2", ""), ("1", "")), (("2+", ""), ("1+", "")),
+                                        (("2", "raw+jpeg"), ("2", "raw")), (("2+", "raw+jpeg"), ("2+", "raw")),
+                                        (("4+", ""), ("2+", "")), (("6", ""), ("1+", ""))])
+@pytest.mark.parametrize("sheet", [False, True])
+@pytest.mark.parametrize("whole_once", [False, True])
+def test_row9_a_lower_mode_takes_out_what_it_says(env, first, then, sheet, whole_once):
+    """... as a backup made afresh with the lower mode: also with an export that names no original."""
+    dated(env.src, {f"{SHOOT}/DSC_{n:04d}.JPG": 90 + n for n in range(1, 11)})
+    dated(env.src, {f"{SHOOT}/_OUTTAKES/DSC_0020.NEF": 77})
+    manifest(env, ("2026", *first, "selection"))
+    if whole_once:
+        assert mirror(env) == 0
+    export(env, 1, 2)
+    if sheet:
+        dated(env.src, {f"{SHOOT}/_EXPORT/Contact sheet.jpg": 33}, 48)
+    assert mirror(env, "--allow-mass-delete") == 0
+    def afresh():
+        used, env.dest = env.dest, env.root / first[0] / then[0]
+        shutil.rmtree(env.dest, ignore_errors=True)
+        assert mirror(env) == 0
+        found, env.dest = held(env), used
+        return found
+    waits = held(env) - afresh()                # out since the exports came, whatever the mode
+    assert bool(waits) <= whole_once
+    manifest(env, ("2026", *then, "selection"))
+    assert mirror(env, "--allow-mass-delete") == 0
+    assert held(env) == afresh() | waits
 
 
 @pytest.mark.parametrize("high", ["2+", "6"])
@@ -339,6 +457,53 @@ def test_row14_a_renamed_shoot_keeps_its_note(env):
 
 
 @pytest.mark.parametrize("policy", ["selection", "disk"])
+@pytest.mark.parametrize("when", ["with the exports", "a week later"])
+def test_row13b_photos_get_new_names(env, policy, when):
+    manifest(env, ("2026", "1+", "", policy))
+    assert mirror(env) == 0
+    if when == "a week later":
+        export(env, 1, 2, 3)
+        assert mirror(env) == 0 and mirror(env) == 0
+        shutil.rmtree(env.src / SHOOT / "_EXPORT")
+    for path in list((env.src / SHOOT).iterdir()):
+        if path.is_file():
+            path.rename(path.with_name(path.name.replace("DSC_", "260412_Aso_")))
+    export(env, 1, 2, 3, name="260412_Aso_{}.jpg")
+    for path in list((env.src / SHOOT / "_EXPORT").iterdir()):
+        path.rename(path.with_name(path.name.replace("Aso_DSC_", "Aso_")))
+    for _night in range(3):
+        assert mirror(env) == 0
+        assert held(env) >= raws(*range(4, 11))
+    assert {f"260412_Aso_{n:04d}.NEF" for n in (1, 2, 3)} <= held(env)
+
+
+def test_row13b_two_shoots_joined(env):
+    dated(env.src, {f"2026/b/DSC_{n:04d}.NEF": 2000 + n for n in range(1, 6)}, 5)
+    manifest(env, ("2026", "1+", "", "disk"))
+    assert mirror(env) == 0
+    for path in list((env.src / "2026/b").iterdir()):
+        path.rename(env.src / SHOOT / f"{path.stem} (2).NEF")
+    export(env, 1)
+    assert mirror(env) == 0 and mirror(env) == 0
+    assert held(env, "2026/b") == raws(2, 3, 4, 5)          # the first is chosen under its new name
+    assert held(env) >= ALL
+
+
+def test_row13b_a_twin_the_backup_has_is_no_new_name(env):
+    """Two pictures of a burst, uncompressed: one size, one date. The one that is deleted leaves."""
+    for n in (1, 2):
+        (env.src / SHOOT / f"DSC_{n:04d}.NEF").write_bytes(b"%d" % n * 1001)
+        os.utime(env.src / SHOOT / f"DSC_{n:04d}.NEF", ns=(WHEN, WHEN))
+    manifest(env, ("2026", "1+", "", "selection"))
+    assert mirror(env) == 0
+    export(env, 5)
+    assert mirror(env) == 0
+    (env.src / SHOOT / "DSC_0002.NEF").unlink()
+    assert mirror(env) == 0
+    assert held(env) == ALL - raws(2) | {"_EXPORT/DSC_0005_v1.jpg"}
+
+
+@pytest.mark.parametrize("policy", ["selection", "disk"])
 def test_row15_rejects_put_apart_leave_as_ever(env, policy):
     export(env, 1, 2, 3)
     manifest(env, ("2026", "2", "", policy))
@@ -359,13 +524,13 @@ def test_row16_an_older_version_does_not_say(env, old):
         sql(env, "DROP TABLE came_as")
         sql(env, "DELETE FROM meta WHERE k='came_at'")
     else:                                   # a program that does not know the table changed the catalog
-        sql(env, "UPDATE came_as SET how='session'")
+        sql(env, "UPDATE came_as SET how='session||'")
         sql(env, "UPDATE meta SET v='2026-12-01T00:00:00' WHERE k='updated_at'")
     manifest(env, ("2026", "1+", "", "selection"))
     for _night in range(2):
         assert mirror(env) == 0
         assert held(env) == ALL | EXPORTS
-        assert "not known how it came (an older version)" in env.text
+        assert "not known how it came (older version)" in env.text
 
 
 def test_row17_not_known_in_a_line_without_the_plus(env):
@@ -483,7 +648,7 @@ def test_the_note_is_written_once_and_only_by_a_real_run(env):
     manifest(env, ("2026", "1+", "", "selection"))
     assert backup(env, "--dry-run") == 0 and not env.dest.exists()
     assert backup(env) == 0
-    assert set(notes(env).values()) == {"whole"} and len(notes(env)) == 70
+    assert set(notes(env).values()) == {"whole|whole|"} and len(notes(env)) == 70
     catalog = env.dest / sb.CATALOG_FOLDER / "catalog.sqlite"
     before = catalog.read_bytes()
     assert backup(env) == 0
@@ -558,6 +723,71 @@ def test_a_missing_disk_and_a_manifest_with_nothing_left_stop(env, monkeypatch):
     assert snapshot(env.dest) == before
 
 
+def test_a_shoot_with_its_own_line_waits_for_the_manifest(env):
+    """Renamed inside another line: not copied a second time, unattended; moved once the manifest is right."""
+    manifest(env, ("2026", "1+", "", "selection"), (SHOOT, "4+", "", "selection"))
+    assert mirror(env) == 0
+    (env.src / SHOOT).rename(env.src / "2026/new")
+    dated(env.src, {"2026/new/DSC_0099.NEF": 9})
+    for run in (mirror, backup):
+        assert run(env) == 1
+        assert held(env) == ALL and held(env, "2026/new") == raws(99)
+        assert "10 of its files lie under another line now" in env.text and "NOT copied a second time" in env.text
+    assert "WAITS FOR THE MANIFEST" in latest_log(env.logs)
+    manifest(env, ("2026", "1+", "", "selection"), ("2026/new", "4+", "", "selection"))
+    assert mirror(env) == 0 and "copied 0 files" in env.text
+    assert held(env) == set() and held(env, "2026/new") == ALL | raws(99)
+
+
+def test_a_year_under_a_new_name_says_what_it_costs(env, monkeypatch):
+    dated(env.src, {f"2025/a/DSC_{n:04d}.NEF": 100 + n for n in range(5)})
+    manifest(env, ("2026", "1+", "", "selection"), ("2025", "1+", "", "selection"))
+    assert mirror(env) == 0
+    (env.src / "2025").rename(env.src / "2025 Japan")
+    assert mirror(env) == 1 and "Nothing of its backup is touched (5 files" in env.text
+    manifest(env, ("2026", "1+", "", "selection"), ("2025 Japan", "1+", "", "selection"))
+    for run in (backup, mirror):
+        assert run(env, "--dry-run", **({"how": None} if run is mirror else {})) == 0
+        assert "COPIED AGAIN: 5 files" in env.text and str(env.src / "2025") in env.out.out.replace("\n  ", " ")
+    assert mirror(env) == 0 and len(held(env, "2025 Japan")) == len(held(env, "2025")) == 5
+    for run in (mirror, backup):                            # named in every run until it is out
+        assert run(env) == 0
+        assert "COPIED AGAIN" not in env.text and "IN NO LINE ANY MORE" in env.text and "--total" in env.text
+    answers(monkeypatch, 5)
+    assert mirror(env, "--total", how="--yes") == 0
+    assert held(env, "2025") == set()
+    assert mirror(env) == 0 and "IN NO LINE ANY MORE" not in env.text
+
+
+def test_a_folder_that_is_only_not_listed_is_not_named_as_left(env):
+    dated(env.src, {"2025/a/DSC_0900.NEF": 5})
+    manifest(env, ("2026", "1+", "", "selection"), ("2025", "1+", "", "selection"))
+    assert mirror(env) == 0
+    manifest(env, ("2026", "1+", "", "selection"))
+    assert mirror(env) == 0 and "IN NO LINE ANY MORE" not in env.text
+
+
+@pytest.mark.parametrize("answer", ["", "n"])
+def test_the_menu_has_its_own_words_for_a_folder_that_is_gone(env, monkeypatch, capsys, answer):
+    lines = [("2026", "1+", "", ""), ("2025", "1+", "", "")]
+    dated(env.src, {"2025/a/DSC_0900.NEF": 5})
+    manifest(env, *lines)
+    assert backup(env) == 0
+    shutil.rmtree(env.src / "2025")
+    dated(env.src, {f"{SHOOT}/DSC_0050.NEF": 50})
+    monkeypatch.setattr(photo_backup, "run_manifest", lambda argv: mb.main(
+        argv + ["--space-margin-gb", "0"]))
+    monkeypatch.setattr(photo_backup, "save_config", lambda config: None)
+    replies = iter([str(env.man), str(env.dest), "2", "n", "", answer, "", "", ""])
+    monkeypatch.setattr("builtins.input", lambda prompt="": next(replies))
+    photo_backup.manifest_flow({"last": {}, "presets": {}})
+    out = capsys.readouterr().out
+    assert "could not be read" not in out
+    assert "A folder of the manifest is not there" in out and str(env.src / "2025") in out
+    assert "finished with problems" not in out
+    assert ("DSC_0050.NEF" in held(env)) == (answer == "")          # Enter = yes: nothing is lost by it
+
+
 # ---- 3: folders no line covers --------------------------------------------------------------------
 def beside(env, *folders, root=False, monkeypatch=None):
     found = mb.folders_beside([str(env.src / name) for name in folders], str(env.dest))
@@ -598,11 +828,21 @@ def test_videos_of_an_exported_shoot_are_named(env, mode):
     export(env, 1)
     manifest(env, ("2026", mode, "", "selection"))
     assert backup(env) == 0
-    assert "videos in folders with an export, not selected: 3 files" in env.text
+    assert "videos in folders with an export, in no backup: 3 files" in env.text
     assert "(2 .mp4, 1 .mov)" in env.text
     assert "a.MOV" not in held(env) and "DSC_0001.MOV" in held(env)
     log = latest_log(env.logs)
     assert log.count("VIDEO NOT SELECTED " + str(env.src)) == 3
+
+
+def test_videos_the_backup_holds_are_not_named(env):
+    dated(env.src, {f"{SHOOT}/a.MOV": 2000, f"{OTHER}/c.mov": 7})
+    manifest(env, ("2026", "1+", "", "selection"))
+    assert mirror(env) == 0
+    export(env, 1)
+    assert mirror(env) == 0 and "a.MOV" in held(env) and "videos in folders" not in env.text
+    dated(env.src, {f"{SHOOT}/new.MOV": 3})
+    assert mirror(env) == 0 and "in no backup: 1 file," in env.text
 
 
 # ---- 5: chosen photos without their original --------------------------------------------------------
@@ -629,6 +869,32 @@ def test_new_names_in_a_shoot_that_came_whole_are_no_loss(env):
     export(env, 1, 2, 3, name="Aso-{}.jpg")
     assert mirror(env) == 0 and "CHOSEN, WITHOUT" not in env.text
     assert held(env) >= ALL
+
+
+def test_what_was_said_is_said_in_one_line(env):
+    second = "2026/260500_Second"
+    dated(env.src, {f"{second}/DSC_{n:04d}.NEF": 2000 + n for n in range(1, 6)})
+    manifest(env, ("2026", "1+", "", "selection"))
+    assert mirror(env) == 0
+    export(env, 1, 2, 3)
+    later = "2026/260600_Later"
+    dated(env.src, {f"{later}/DSC_{n:04d}.NEF": 4000 + n for n in range(1, 6)})
+    export(env, 1, 2, shoot=later, name="Rio-{}.jpg")
+    assert mirror(env, "--dry-run", how=None) == 0          # a dry run says it in full, and is no night
+    for night in range(2):
+        assert mirror(env) == 0
+        chosen_line, = (line for line in env.out.out.splitlines() if line.startswith("CHOSEN, WITHOUT"))
+        assert "2 pictures in 1 shoot" in chosen_line and "mode 2" in chosen_line and ".csv" in chosen_line
+        assert (str(env.src / later) + " (2)" in chosen_line) == (night == 0)
+        assert ("the same as last time" in chosen_line) == (night == 1)
+    export(env, 1, shoot=second)                            # another shoot: only that one is new
+    assert mirror(env) == 0
+    assert "1 of these shoots as last time; new:" in env.text
+    assert str(env.src / second) in env.out.out and str(env.src / SHOOT) not in env.out.out
+    catalog = env.dest / sb.CATALOG_FOLDER / "catalog.sqlite"
+    assert mirror(env) == 0
+    before = catalog.read_bytes()
+    assert mirror(env) == 0 and catalog.read_bytes() == before
 
 
 def test_a_second_folder_of_results(env):
