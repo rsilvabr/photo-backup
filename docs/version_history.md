@@ -9,7 +9,8 @@ the tool works today; the releases are also published as
 
 | Version | Date | Highlights |
 |---------|------|------------|
-| **[v0.14.1](#v0141)** | 2026-12-23 | A photo that changed on the source is asked about, an edit that keeps size and date is seen (`exiftool -P`); damaged copies are copied again; the restore names files without a record; more kinds of originals; `mobile_backup.py` 0.1.5 |
+| **[v0.14.2](#v0142)** | 2026-12-28 | A shoot that is exported from or renamed keeps its copies in a mirror; a manifest folder that is gone no longer stops the run; what stays out (videos, folders beside the listed ones, chosen photos without an original) is named |
+| [v0.14.1](#v0141) | 2026-12-23 | A photo that changed on the source is asked about, an edit that keeps size and date is seen (`exiftool -P`); damaged copies are copied again; the restore names files without a record; more kinds of originals; `mobile_backup.py` 0.1.5 |
 | [v0.14.0](#v0140) | 2026-12-22 | The mirror; TIFF and JPEG kept as JPEG XL in the backup through jxl-photo 2.31.2, each proven against its source; pause and resume; the backup follows the manifest; the export selection reads what jxl-photo says |
 | [v0.13.2](#v0132) | 2026-11-12 | Third bug sweep: a destination or a restore target reached through a junction or a `subst` letter can no longer land in the source or the backup; `--revert-last` trusts a journal line only where Capture One keeps that part; an empty `--to` no longer restores into the current folder; nothing in `versions\` or `orphans\` is ever replaced; a quicker `--verify quick`; the Capture One cache junctions get their own line; `mobile_backup.py` 0.1.4 |
 | [v0.13.1](#v0131) | 2026-11-11 | Second bug sweep: a `--verify full` that survives unreadable files and Ctrl+C and reads both disks at once; small files copied and verified faster; a damaged catalog and odd file dates no longer end a run with a traceback; shorter CSVs |
@@ -33,16 +34,28 @@ the tool works today; the releases are also published as
 
 ---
 
-## Not yet released
+## v0.14.2
 
-The catalog gets one more table (how the last run took each file), which v0.14.1 ignores.
+**Released 2026-12-28.** What happens inside a shoot no longer takes copies out of a mirror. The release
+after v0.14.1: a backup made with it is used as it is. The catalog gets one more table (how the last
+run took each file), which v0.14.1 ignores: both open each other's backups. When the older one has written
+in between, the new one sees it by version and time, and keeps what it cannot tell.
 
 - **A `Mirror=selection` line never takes a shoot out because of its first export.** A shoot of 80 photos was in the backup whole (a `+` mode); after three exports the next mirror moved 77 copies to the trash, exit 0. They stay now, named with their size, until you say `--follow <shoot>` (menu: `[8]` → `[5]`) and type the number of files. The same when a shoot loses its exports (the folder deleted to export again, emptied, renamed). A rule you change in the manifest and an export you withdraw take copies out as before. In a backup of an older version, what cannot be told stays. [What stays](mirror.md#what-stays-although-its-line-no-longer-selects-it)
-- **Photos and shoots with new names are not "gone".** A shoot renamed and exported from between two runs, and photos that got new file names, lost the copies of what is not selected, also in `disk` lines (the default) and with `--move-orphans`. They stay.
-- **A manifest folder that is gone no longer stops the run** when its disk is there: the other lines go on, it is named at the start and the end, its backup is not touched, exit 1. A shoot with a line of its own that got a new name is not copied a second time; a year that did says its size before it is copied again. [How](per_folder_modes.md#lines-inside-other-lines)
+- **Photos and shoots with new names are not "gone".** A shoot renamed and exported from between two runs, and photos that got new file names, lost the copies of what is not selected, also in `disk` lines (the default) and with `--move-orphans`. They stay, also when the new numbers fall on old names (some photos deleted, the rest numbered anew), when `.jpeg` becomes `.jpg` or `.tiff` becomes `.tif`, and when the photo under its new name waits for an answer. One case is left: the old name of a photo now belongs to an exported one. Its copy is then replaced and lies in `trash_versions\` for its days (2 of 60 in our test). [More](mirror.md#what-stays-although-its-line-no-longer-selects-it)
+- **A manifest folder that is gone no longer stops the run** when its disk is there: the other lines go on, it is named at the start and the end, its backup is not touched, exit 1. A shoot with a line of its own that got a new name is not copied a second time; a year that did says its size before it is copied again. The run promises a move inside the backup only where a larger line covers the old place. [How](per_folder_modes.md#lines-inside-other-lines)
 - **Folders beside the listed ones that no line covers are named** (`2028` beside `2027`), with their number of files. They are not copied.
 - **Videos that stay out of a shoot with exports are named**: how many, how large, which kinds, unless the backup holds them. They still stay out.
 - **Chosen photos without their original are named at the end**: exports with new names, a second folder of results, a panorama. The five worst shoots and a list. [Which](how_it_selects.md#does-it-fit-your-archive)
+
+**What earlier versions could do to a copy**
+
+- **A mirror line could drop copies of a shoot that you exported from or renamed.** With `Mirror=selection` (v0.14.0 and v0.14.1): the photos you did not export, at the first export, and all of a shoot whose export folder was deleted, emptied or renamed. In every mirror line, and with `--move-orphans`: photos with new file names, and a shoot renamed and exported from between two runs. The copies went to the trash (30 days as shipped), or to `orphans\`; the photos on the source were never touched. Plain backups without `--move-orphans` take nothing out.
+- **To get them back:** [the mirror's trash](mirror.md#lost-a-file-getting-it-back) has them until the day it shows. After that, copy them again from the source: with a mode that takes the photos you did not export too (`2` or more, `6` for the whole folder).
+
+**Verification.** 3,586 tests (57 skipped, most of them for want of a real jxl-photo); every way to lose an export
+folder in four modes, over backups of v0.14.0, v0.14.1 and this version in turns; hundreds of random sequences of exports,
+renames, moves and cut runs, with v0.14.1 writing in between.
 
 ---
 

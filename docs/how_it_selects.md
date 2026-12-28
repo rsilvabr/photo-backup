@@ -104,7 +104,7 @@ It falls short when:
 
 A `--dry-run` on one of your folders shows what it would take before anything is written.
 
-**Chosen photos without their original** *(not yet released)*. When a shoot leaves originals out and something in
+**Chosen photos without their original** *(v0.14.2)*. When a shoot leaves originals out and something in
 it looks chosen without naming one of the originals taken, a sentence at the end of the run says so
 (`CHOSEN, WITHOUT THEIR ORIGINAL`): how many pictures, the five shoots with the most, and the list,
 `_chosen_alone.csv`. Counted are:
@@ -300,7 +300,7 @@ left out: `jxl-photo derivatives (their master is copied ...)`.
   the photo key: `DSC_4321_NXstudio.TIF` beside `DSC_4321.NEF`, or
   `P1010099.tif` beside `P1010099.ORF`, is that RAW's photo and stays out;
   `X (2).tif` is another file, not a variant of `X.NEF`, and is kept.
-  In every mode *(not yet released)* the summary names the videos (`VIDEO_EXTENSIONS`) left out of a
+  In every mode *(v0.14.2)* the summary names the videos (`VIDEO_EXTENSIONS`) left out of a
   folder with an export, also those inside its export folders: *videos in folders with an export,
   in no backup: 31 files, 48.2 GB (27 .mov, 4 .mp4)*, one `VIDEO NOT SELECTED` line each in the log.
   A video named like an exported photo comes along with it; one the backup holds already (its shoot came whole)

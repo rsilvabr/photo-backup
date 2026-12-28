@@ -4,7 +4,7 @@ Backs up the photos you kept, found through the exports you already make: each e
 
 Also keeps **Capture One itself**: the ICC profiles, film curves and styles your edits name, with your presets and workspaces, and a double-click restore for a new computer. [Details](docs/captureone.md).
 
-**Current version: v0.14.1** (2026-12-23) · [What's new](#whats-new-in-v0141) · [All releases](docs/version_history.md)
+**Current version: v0.14.2** (2026-12-28) · [What's new](#whats-new-in-v0142) · [All releases](docs/version_history.md)
 
 **Windows program, no Python needed:** [photo-backup-exe](https://github.com/rsilvabr/photo-backup-exe/releases/latest) — unzip and double-click.
 
@@ -261,18 +261,17 @@ One line each; every rule in full: [docs/safety.md](docs/safety.md).
 
 ---
 
-## What's new in v0.14.1
+## What's new in v0.14.2
 
-2026-12-23. What the backup says is what it did, and a photo that changed is asked about, not passed over. A backup made with v0.14.0 is used as it is.
+2026-12-28. A shoot that is exported from or renamed keeps its copies in a mirror. A backup made with v0.14.1 is used as it is.
 
-- **A photo that changed on the source is asked about**; before, it was not copied and the run ended with "done". A run without a person leaves it, named, exit 1, until you answer `always` or `never` once. [How](docs/menu.md#when-photos-changed)
-- **An edit that keeps size and date is seen** (`exiftool -P`), on NTFS disks. [How](docs/verifying.md#an-edit-that-keeps-size-and-date)
-- **A photo that is now empty or far smaller is never replaced by a stored answer**: the backup may have the good one.
-- **A copy that is damaged in the backup is copied again by itself**, and the restore names every file of the backup that has no record.
-- **More kinds of originals**, and a JXL takes its TIFF's place only when it stands for the whole photo ([more](docs/how_it_selects.md#export-formats)).
-- **The first run can show a big number of changed photos**: all that waited until now. Do a dry-run first. [More](docs/whats_new.md#the-first-run-after-the-update)
+- **A first export no longer takes the rest of the shoot out of a mirror** (`Mirror=selection`), nor does an export folder that is deleted, emptied or renamed. What stays is named with its size. [What stays](docs/mirror.md#what-stays-although-its-line-no-longer-selects-it)
+- **Photos and shoots with new names are not "gone"**, also when they were numbered anew.
+- **A manifest folder that is gone no longer stops the run** when its disk is there: the other lines go on, its backup is not touched, exit 1. [How](docs/per_folder_modes.md#lines-inside-other-lines)
+- **What stays out is named**: a new year that no line covers, the videos of a shoot with exports, chosen photos without their original.
+- **If you use the mirror**: v0.14.0 and v0.14.1 could move such copies to the trash, where they stay 30 days. [More](docs/whats_new.md#if-you-use-the-mirror)
 
-[Technical notes](docs/version_history.md#v0141) · [earlier releases, in short](docs/whats_new.md) · [every release](docs/version_history.md#release-history)
+[Technical notes](docs/version_history.md#v0142) · [earlier releases, in short](docs/whats_new.md) · [every release](docs/version_history.md#release-history)
 
 ---
 

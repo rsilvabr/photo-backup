@@ -61,7 +61,7 @@ Two modes:
 - **Total** (`--total`): the backup becomes this run. Files that came from
   folders that are not in this run leave the backup too. It always needs a
   person who types the number of files, and it cannot run with `--unattended`. Before the
-  question it says how many of these files have no other copy in the backup *(not yet released)*.
+  question it says how many of these files have no other copy in the backup *(v0.14.2)*.
 
 What is copied is decided exactly as by [`manifest_backup.py`](per_folder_modes.md)
 (or by `selective_backup.py` with `--source`): the mirror only adds what leaves.
@@ -88,7 +88,7 @@ chooses for the whole run (default `disk`).
 
 ## What stays although its line no longer selects it
 
-*(not yet released)* In a `selection` line, **a rule you set may take copies out;
+*(v0.14.2)* In a `selection` line, **a rule you set may take copies out;
 what only happened inside a shoot may not take out what had come along whole.**
 A new shoot in a `+` mode is copied whole. Your first three exports make it a session,
 and its other 77 photos are no longer selected: until v0.14.1 the next
@@ -103,7 +103,7 @@ name the shoot, the files and their size.
 | an export is withdrawn, the others are there, and the shoot never came whole | its photo left | its photo leaves |
 | the same, and an export there names no original (a new name? a `Contact sheet.jpg`?) | its photo left | its photo stays |
 | a shoot renamed **and** exported from between two runs, also in a `disk` line | its other photos left as "gone" | they stay |
-| photos that get **new file names** (a rename program, `(2)` when two shoots are joined) and are not selected under them, also in a `disk` line | left as "gone" | they stay: a file of the same size, ending and exact date is on the disk |
+| photos that get **new file names** (a rename program, `(2)` when two shoots are joined) and are not selected under them, also in a `disk` line | left as "gone" | they stay: a file of the same size, ending (`.jpeg` counts as `.jpg`, `.tiff` as `.tif`) and exact date is on the disk, also when it has the old name of another photo now (numbered anew after some were deleted) |
 | chosen photos moved into another shoot, away from their exports | left as "gone" | they stay |
 | a RAW comes beside a photo that was JPEG only, or the RAW of a sidecar is moved away; an export is changed into a format that is not copied | the JPEG, the sidecar, the photo left | they stay |
 | a lower mode, a smaller `Originals`, `Skip`, `Only`, `Exclude` | left | leave, also of a shoot that had come whole |
@@ -117,7 +117,14 @@ when its photo changes, as every copy that is not selected.
 
 A photo under a new name is recognized by its size, ending and date alone; it is not read. Two different
 photos can agree in all three. Then one copy too many stays, until the other
-file is gone from the disk or is copied itself.
+file is gone from the disk or is copied itself. The other way round, two frames of a burst with one size
+**and** one exact date that are numbered anew, and not selected, cannot be told apart: a copy can leave for the trash.
+
+**One case still sets a copy aside:** photos get new numbers, and an **exported** one now has the name another
+photo had before. The exported photo takes that place in the backup, and the copy that was there, of
+the other photo, goes to `trash_versions\` for its days, as with every changed photo (of 60 photos
+numbered anew, 5 of them exported, it was 2; never more than were exported). To keep such a photo in the backup, export it, or give its folder a mode that
+takes it (`2` or more).
 
 The box shows the shoots in full, with the reason, when they are new. As long as nothing changes the next
 nights say it in one sentence with the numbers; `_actions.csv` has every file
@@ -139,9 +146,9 @@ trash, and from then on that shoot follows its exports. Never with `--unattended
 | Why the file is in the backup but not in the plan | Scoped | Total |
 |---|---|---|
 | gone from the source (proven: the folder above could be read and the file is not there) | leaves | leaves |
-| gone from its place, but the same name, size and date lies in another folder of this run that is not selected *(not yet released)* | as the next row, for its new place | the same |
+| gone from its place, but the same name, size and date lies in another folder of this run that is not selected *(v0.14.2)* | as the next row, for its new place | the same |
 | no longer selected by its line | only in a `selection` line, and only when [a rule of yours or a withdrawn export](#what-stays-although-its-line-no-longer-selects-it) took it out | the same |
-| of a manifest line whose folder is gone while its disk is there *(not yet released)* | **never** | **never** |
+| of a manifest line whose folder is gone while its disk is there *(v0.14.2)* | **never** | **never** |
 | the source cannot be read (a drive not connected, access denied) | **never** | **never** |
 | from a source that is not in this run (same folder names on another disk) | never | leaves |
 | in a folder that is not in this run (the `B` above) | never | leaves |
@@ -342,7 +349,7 @@ what is set aside. `_free_space.csv` lists the run folders of every option.
 ## Unattended runs
 
 A listed folder that is gone (renamed, moved) while its disk is there no longer stops the run
-*(not yet released)*: the other lines go on, it is named at the start and at the end, nothing of its
+*(v0.14.2)*: the other lines go on, it is named at the start and at the end, nothing of its
 backup is touched, exit 1. A disk that is not there stops it, as before.
 
 `--unattended` (what a preset of the menu uses) never asks anything. What would
@@ -369,7 +376,7 @@ proves every file again and finds little to do).
 | `--base PATH` | with `--source`: the base of the layout (default: the drive root) |
 | `--mirror {disk,selection}` | with `--source`: what "gone" means for the whole run (default `disk`) |
 | `--total` | also remove what came from folders that are not in this run (typed confirmation) |
-| `--follow FOLDER` | let the copies leave that [stayed](#what-stays-although-its-line-no-longer-selects-it) in this shoot, or in every shoot below this folder (repeatable; typed confirmation) *(not yet released)* |
+| `--follow FOLDER` | let the copies leave that [stayed](#what-stays-although-its-line-no-longer-selects-it) in this shoot, or in every shoot below this folder (repeatable; typed confirmation) *(v0.14.2)* |
 | `--allow-mass-delete` | let a line remove or replace more than `MIRROR_MAX_DELETE_PERCENT` of its files without typing the number |
 | `--keep-days N\|never` | days what the mirror removes stays in `trash\` (default `MIRROR_KEEP_DAYS`); `0` = deleted at once, typed |
 | `--versions-keep-days N\|never` | the same for `trash_versions\` (default `MIRROR_VERSIONS_KEEP_DAYS`) |

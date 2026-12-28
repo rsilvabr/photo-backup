@@ -394,7 +394,7 @@ from the command line. A future job (e.g. a full mirror) is a new
   that they do not). `--verify` checks such a file where its plan finds it (`_found_elsewhere`; nothing is written). **CPU time is measured without `PYTHONDONTWRITEBYTECODE`**: with it,
   `_mirror_stores` compiles `selective_backup.py` a second time in every run, and the size of the script
   looks like a slower run.
-  **After v0.14.1 (round "mend", plan `_AI_tools/photo-backup/261228_window_plan.md` section 2, state table and
+  **v0.14.2 (round "mend", plan `_AI_tools/photo-backup/261228_window_plan.md` section 2, state table and
   decisions in `261228_mend_report.md`; `tests/test_mend.py`, one test per row).** Every real run notes how it
   takes each file: `PlannedFile.came` (`_CAME_*`, set where `_Planner` adds it; with the width of the line:
   `wide:raw_or_jpeg`), written by `_note_came` before the first copy (catalog table `came_as`, by the file's own
@@ -406,7 +406,9 @@ from the command line. A future job (e.g. a full mirror) is a new
   and only "whole" and "held" count. `Plan.sessions` = what the exports of each folder
   choose today. `_renamed_places` (needs `Plan.listed`, which `_run_backup` drops before the copy): a source gone from
   its place while its name, size and date lie at one that is not planned, or its size, ending and exact date under another
-  name, is `renamed`, never `source_missing`.
+  name, is `renamed`, never `source_missing`. A name the backup knows says nothing by itself: only a row with THIS file's
+  size and date is its copy (numbered anew, new names fall on old ones), and a planned file that waits for an
+  answer (`_will_copy` false) is not taken. A place among the rejects of another shoot counts only when there is no other.
   `args.gone_lines` (listed folders that are gone): their backup is `line_gone`, out of the moves and out of
   `--total`, exit 1; new files that such a backup holds wait (`_wait_for_the_manifest`). What was said is remembered in
   the catalog's meta (`said_*`): in full when new, else one sentence. `Plan.chosen_alone` / `_chosen_alone_text` is a hint: it never changes the plan.

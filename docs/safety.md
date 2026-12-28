@@ -124,7 +124,7 @@ added the newer parts. The restore has its own guarantees
   answer: `source_unreadable`, never moved by `--move-orphans` or by the move
   detection. A file of another source (a second drive with the same folder
   names) is `other_source`. A photo that lies elsewhere in the folders of this run with the same name, size
-  and date, or with the same size, ending and exact date under a new name, is `renamed`, not gone *(not yet released)*. A run with read errors moves no orphan at all. The
+  and date, or with the same size, ending and exact date under a new name, is `renamed`, not gone *(v0.14.2)*. A run with read errors moves no orphan at all. The
   folders above are asked about themselves, never where a link leads: behind a
   junction whose target is not connected, a file is `source_unreadable`,
   never "gone" *(v0.14.0-rc2)*.
@@ -255,15 +255,16 @@ normal backup never does (`--move-orphans` only sets it aside). Every rule in fu
   keeps what is still on the disk; only a `selection` line removes what it no
   longer selects.
 - **What only happened in a shoot takes nothing out that came along whole**
-  *(not yet released)***.** In a `selection` line a copy leaves because of a rule you set or an export you
+  *(v0.14.2)***.** In a `selection` line a copy leaves because of a rule you set or an export you
   withdrew; not because of a first export, the loss of the shoot's exports (deleted, emptied, renamed), a
   renamed shoot or photos with new file names (these two in a `disk` line neither). What cannot be told, as in a backup
   of an older version, stays. All of it is named with its size, and leaves only by
   `--follow` and the typed number, never unattended
   ([mirror.md](mirror.md#what-stays-although-its-line-no-longer-selects-it)).
-- **A listed folder that is gone keeps its backup** *(not yet released)*, also in a total mirror; the run
+- **A listed folder that is gone keeps its backup** *(v0.14.2)*, also in a total mirror; the run
   names it and exits 1. Its photos found under another line are not copied a second time: they wait until the
-  manifest is right, and are then moved inside the backup, where their bytes prove to be the same.
+  manifest is right, and are then moved inside the backup, where a larger line covers the old place and their
+  bytes prove to be the same; else they are copied again and the old copy stays.
 - **Only its scope:** the scoped mirror never touches what came from folders
   that are not in its run; only `--total` does, after the typed number.
 - **Nothing behind a link** the backup does not follow; **nothing in a line

@@ -3,6 +3,21 @@
 The short notes of each recent release, newest first; the README keeps the
 current one. Every release in detail: [version_history.md](version_history.md).
 
+## v0.14.2
+
+2026-12-28. A shoot that is exported from or renamed keeps its copies in a mirror. The release after [v0.14.1](#v0141): a backup made with it is used as it is.
+
+- **A first export no longer takes the rest of the shoot out of a mirror** (`Mirror=selection`), nor does an export folder that is deleted, emptied or renamed. What stays is named with its size; `--follow <shoot>` lets it go. [What stays](mirror.md#what-stays-although-its-line-no-longer-selects-it)
+- **Photos and shoots with new names are not "gone"**, in any mirror line and with `--move-orphans`: also numbered anew, also `.jpeg` to `.jpg`.
+- **A manifest folder that is gone no longer stops the run** when its disk is there: the other lines go on, its backup is not touched, exit 1. [How](per_folder_modes.md#lines-inside-other-lines)
+- **What stays out is named**: a folder beside the listed ones that no line covers, the videos of a shoot with exports, chosen photos without their original.
+
+[Everything in detail](version_history.md#v0142)
+
+### If you use the mirror
+
+v0.14.0 and v0.14.1 could move copies of a shoot you had exported from or renamed to the trash. They are there for 30 days: [how to get them back](mirror.md#lost-a-file-getting-it-back). Plain backups took nothing out.
+
 ## v0.14.1
 
 2026-12-23. What the backup says is what it did, and a photo that changed is asked about, not passed over. The release after [v0.14.0](#v0140): a backup made with it is used as it is. Needs jxl-photo 2.31.2 for TIFF and JPEG kept as JXL (unchanged).

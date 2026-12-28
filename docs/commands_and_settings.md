@@ -98,7 +98,7 @@ default everywhere — the menu reads them from there too.
 | `JPEG_EXTENSIONS` | `.jpg`, `.jpeg` | extensions treated as a camera JPEG (`raw_jpeg` keeps every one) |
 | `ANCHOR_EXTENSIONS` | RAW + `.jpg`, `.tif`, ... | files whose stem can be a photo key |
 | `NOT_ORIGINALS` | `.xmp`, `.dop`, `.pp3`, `.txt`, `.csv`, `.db`, `.ini`, `.log`, `.json` | never taken for the original of an exported photo; any other file beside the export folder is, when no kind above matches (*v0.14.1*) |
-| `VIDEO_EXTENSIONS` | `.mov`, `.mp4`, `.avi`, `.mts`, ... | videos, named in the summary when they stay out of a folder with an export *(not yet released)* |
+| `VIDEO_EXTENSIONS` | `.mov`, `.mp4`, `.avi`, `.mts`, ... | videos, named in the summary when they stay out of a folder with an export *(v0.14.2)* |
 | `SIDECAR_EXTENSIONS` | `.xmp`, `.dop`, `.pp3` | sidecars copied with an unselected RAW |
 | `NAME_SEPARATORS` | `_-. (` | a key must be followed by one of these |
 | `UNSELECTED` | `skip` | default `--unselected` |
@@ -217,7 +217,7 @@ Every run writes `<LOG_DIR>\<YYMMDD_HHMMSS>_backup` (or `_verify`) plus:
   *v0.12.1*);
 - `_unmatched.csv` — `session,export_file`;
 - `_chosen_alone.csv` — `shoot,picture,why`: pictures that look chosen while no original of them is
-  copied or in the backup, written when there are any *(not yet released)*
+  copied or in the backup, written when there are any *(v0.14.2)*
   ([which](how_it_selects.md#does-it-fit-your-archive));
 - `_inside.csv` — `session,subfolder,files,bytes`: every direct subfolder of a
   session left out ("inside sessions"), with what it holds *(v0.12.1)*; with a
@@ -297,7 +297,7 @@ manifest still writes its 83 MB every time.
 | Code | Meaning |
 |---|---|
 | 0 | everything fine (also a dry-run without read errors). Changed photos that keep their old version because you said so (`--changed keep`, `never` in the menu) are named, and it is still 0, unless they are far too many |
-| 1 | changed photos were not copied and nobody said so (`NOT UP TO DATE`; `MORE THAN USUAL` when they are far too many; `NOT REPLACED` when they are now empty or far smaller), or a file's place in the backup could not be looked at (`NOT LOOKED AT`), *v0.14.1*; finished with file errors or unreadable folders (a dry-run too; a `--resume` of a plan whose run had unreadable folders too, *v0.14.0-rc10*), the destination stopped taking writes, a listed folder of the manifest is gone while its disk is there *(not yet released)*, or verify found a problem |
+| 1 | changed photos were not copied and nobody said so (`NOT UP TO DATE`; `MORE THAN USUAL` when they are far too many; `NOT REPLACED` when they are now empty or far smaller), or a file's place in the backup could not be looked at (`NOT LOOKED AT`), *v0.14.1*; finished with file errors or unreadable folders (a dry-run too; a `--resume` of a plan whose run had unreadable folders too, *v0.14.0-rc10*), the destination stopped taking writes, a listed folder of the manifest is gone while its disk is there *(v0.14.2)*, or verify found a problem |
 | 2 | aborted before copying: usage error (a `--space-margin-gb` or `--max-gb` that is not a number, *v0.13.2*), not enough space, destination not available, a destination that is really inside a source (a junction or a `subst` letter, *v0.13.2*), no confirmation, bad or damaged catalog (a row leading outside the backup too, *v0.13.2*), a plan that would write into `_photo_backup`; 2 also when the Python is older than 3.12 (the message names the Python that ran); a `--resume` that is refused (no saved plan, nothing to resume, a plan that does not match), *v0.14.0-rc10* |
 | 130 | interrupted with Ctrl+C (partial summary; the temp file is removed; a verify keeps what it had checked). Since *v0.14.0-rc5* it says so at once, ends the conversions running instead of waiting for them, writes the catalog and ends with `Stopped (Ctrl+C) ... the disk can be removed` ([safety.md](safety.md)) |
 
