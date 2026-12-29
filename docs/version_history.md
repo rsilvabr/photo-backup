@@ -54,11 +54,11 @@ year that the manifest did not list yet, whatever its dates. The copies went to 
 trash (30 days as shipped) or to `orphans\`; the photos on the source were never touched.
 [What to do](whats_new.md#if-you-use-the-mirror)
 
-**Verification.** 3,918 tests (58 skipped, most of them for want of a real jxl-photo). About 10,500 random nights of saving,
+**Verification.** 3,921 tests (57 skipped, most of them for want of a real jxl-photo). About 10,900 random nights of saving,
 dating, renaming, moving, joining, deleting and exporting: no copy left for being gone while its photo was there, but those of
-pictures that had been edited themselves and got another place; every deleted photo was out of the backup after three nights at
-most. 346 runs ended in the middle: the next one mended each. 4,000 photos of one size in one folder, all with new names and
-dates: 6 seconds the first night, 3 after.
+pictures that had been edited themselves and got another place. Every deleted photo left the backup, nearly all in the first
+night; a few waited while other shoots with photos of the same names and sizes were renamed. 375 runs ended in the middle: the next
+one mended each. 4,000 photos of one size in one folder, all with new names and dates: 6 seconds the first night, 3 after.
 
 ---
 
