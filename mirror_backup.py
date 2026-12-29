@@ -824,6 +824,20 @@ class MirrorJob:
         lines = [""] + _wrap(text + (f". {_n(old)} of these shoots as last time; new:" if old else ":"), indent=2)
         return lines + self._stay_lines(staying, only=fresh) + _wrap(todo, indent=2)
 
+    def _unproven_lines(self):
+        """What is not at its place and stays, because it is not proven that its photo is gone."""
+        items = [item for item in self._items("keep") if item.note == _UNPROVEN]
+        if not items:
+            return []
+        one = len(items) == 1
+        whys = collections.Counter((self.proof.get(item.row.key) or "seen a moment ago").partition(": ")[0]
+                                   for item in items)
+        return [""] + _wrap(f"{_files(len(items))} ({_size(sum(item.size for item in items))}) {'is' if one else 'are'} "
+                            f"not at {'its' if one else 'their'} place on the source and "
+                            f"{'STAYS' if one else 'STAY'}: it is not proven that "
+                            f"{'its photo is' if one else 'their photos are'} gone. Why: {'; '.join(why for why, _count in whys.most_common(3))}. The names: STAYS in "
+                            f"the log.", indent=2)
+
     def _items(self, *actions):
         return [item for item in self.items if item.action in actions]
 
@@ -1402,7 +1416,7 @@ class MirrorJob:
             if not self.allow_mass:
                 lines += _wrap("A real run asks you to type the number of files; unattended, it "
                                "stops and changes nothing.", indent=5)
-        lines += self._staying_lines()
+        lines += self._staying_lines() + self._unproven_lines()
         if self.follow and not any(item.shoot for item in self._items("remove")):
             lines += [""] + _wrap("--follow: the backup keeps nothing under that folder that the line "
                                   "does not select, or it is a Mirror=disk line.", indent=2)
@@ -1901,7 +1915,7 @@ class MirrorJob:
         if self.purged[0] or self.purged[2]:
             lines.append(_table_line("trash deleted for good", self.purged[0], self.purged[1]))
         lines.append(_table_line("errors", errors + self.purged[2] + info.get("errors", 0)))
-        lines += self._staying_lines(done=True)
+        lines += self._staying_lines(done=True) + self._unproven_lines()
         if self.gone_lines:
             lines += ["", "  !! LISTED FOLDERS GONE, nothing of their backup was touched:"]
             lines += [f"     {folder}" for folder in self.gone_lines[:MIRROR_SUMMARY_LINES]]

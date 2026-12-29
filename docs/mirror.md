@@ -143,31 +143,32 @@ trash, and from then on that shoot follows its exports. Never with `--unattended
 
 ## How "gone" is proven
 
-*(v0.14.3)* A copy leaves as *gone from the source* only when no file of this run can be its photo. Its name and its date alone
-do not say that: you set the clock of a shoot right, then you rename the shoot, and neither is left. So, before a
-copy leaves, the mirror looks at the files that this run does not take and that have no copy of their own:
+*(v0.14.3)* **A copy leaves as *gone from the source* only with a proof. What was not asked, could not be read, or cannot be
+told apart stays, and the log says so** (`STAYS`, with the reason).
 
-| The file has | Then the copy |
+A name and a date prove nothing: you set the clock of a shoot right, then you rename the shoot, and neither is left. So,
+before a copy leaves, the mirror asks every file that could be its photo: all files with its ending in the folders of the
+manifest, and in the folders beside them that no line covers (a new year), unless the backup has a copy of that very file.
+It compares the pictures, not the files: dates, tags or a preview that a program wrote into a photo do not matter.
+
+| The files that were asked | Then the copy |
 |---|---|
-| the same name, size and date, or the same size, ending and exact date | stays; nothing is read |
-| the same name and size, or the same size and ending | stays, unless its bytes are others |
-| another size, because a program wrote dates or tags into it | stays, when a piece of the picture is found in it, or when it lies under its name where the other photos of its folder went |
+| one is the photo, wherever it lies and whatever it is called | stays (`NOT GONE` in the log, with the old and the new folder); a photo among your rejects or in a folder a line leaves out leaves as before |
+| all said no | leaves |
+| one could not be read (locked, no rights, only in the cloud), or a folder could not be listed, or a listed folder is not there tonight | stays until it can be read |
+| the time ran out (`ASK_MINUTES`, 10 a run) | stays; the next run goes on where this one ended |
+| one cannot be told from it: a blank picture, a sidecar without a mark of its photo, a photo that is kept as JXL since an earlier version | stays while that file is there without a copy of its own |
 
-It looks in all folders of the manifest, near the old place first, and in the folders beside them that no line covers
-(a new year): there the copy stays as *its place now is under no line of this run*, until you put
-that folder into the manifest. Outside the old folder and those near it, it asks at most 2,000 files a run that have another name **and**
-another date, those of the same size first. A photo moved to any other place on the disk counts as gone.
+Each file is read once, and only a small part of it; what it said is kept in `_photo_backup\asked.sqlite`. You can delete that file:
+then they are asked again. On a night when nothing is gone from its place, nothing is asked.
 
-A copy whose photo was found this way shows as *on the source, name or date changed (disk)*, or with the shoots that stay in a
-`selection` line; the log has a line `NOT GONE` with the old and the new folder.
+**What this does not cover**, in one line each:
 
-**A copy can stay longer than it must**: when its photo is deleted, and a file with its name and size cannot be
-read, or cannot be told from it (a blank scan); when a whole shoot is deleted, and one whose
-name contains its name (`Aso` and `Aso 2`) holds JPEG or TIFF files of the same names that are not in the backup. It leaves when
-that file is gone or in the backup itself.
-
-**A copy can still leave although its photo is there**: when the *picture* itself was edited, not only
-dates and tags, and the photo also got another place, with no neighbour that shows the way. The copy is then an older version of the photo.
+- An edited picture (retouched, turned, saved anew) is another picture. It is known by its name where its neighbours went, or beside its RAW; with another name and place its copy, the older version, leaves. A RAW is never judged by its name.
+- Of two versions of one picture (a scan and its retouched copy), the copies of both stay while one of them is there under a new name.
+- A photo moved to a place that is neither in the manifest nor beside its folders is gone; so is one in a folder your lines skip or exclude, or behind a link inside your folders.
+- When an exported photo takes the name another photo had, the copy of that name is replaced and goes to `trash_versions\` ([more](#what-stays-although-its-line-no-longer-selects-it)).
+- A deleted JPEG or TIFF stays while a file of its name that has no copy lies in the folder its neighbours went to, or in one whose name contains the old one's (`Aso` and `Aso 2`).
 
 ## What leaves the backup and what never does
 
@@ -177,6 +178,7 @@ dates and tags, and the photo also got another place, with no neighbour that sho
 | gone from its place, but it lies in another place of this run that is not selected, under its name or another, with its date *(v0.14.2)* or another *(v0.14.3)* | as the next row, for its new place | the same |
 | no longer selected by its line | only in a `selection` line, and only when [a rule of yours or a withdrawn export](#what-stays-although-its-line-no-longer-selects-it) took it out | the same |
 | of a manifest line whose folder is gone while its disk is there *(v0.14.2)* | **never** | **never** |
+| not at its place, and [not proven gone](#how-gone-is-proven) *(v0.14.3)* | **never** | **never** |
 | the source cannot be read (a drive not connected, access denied) | **never** | **never** |
 | from a source that is not in this run (same folder names on another disk) | never | leaves |
 | in a folder that is not in this run (the `B` above) | never | leaves |
@@ -208,8 +210,8 @@ And in every mode:
 - **Never behind a link**: a file whose source is behind a link or junction
   the backup does not follow stays.
 - **A line with read errors removes nothing** in that run (without a
-  manifest, an error anywhere stops every removal). Nor does another line remove what lay in a folder
-  that is gone: it may lie where the run could not read *(v0.14.3)*.
+  manifest, an error anywhere stops every removal). The other lines remove nothing as *gone* either: the photo
+  may lie where the run could not read *(v0.14.3)*.
 - **Only what the summary showed**: right before removing, each source is
   asked again; a file whose reason changed stays, and one that appeared after
   the summary waits for the next run.

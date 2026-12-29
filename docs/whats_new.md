@@ -9,7 +9,8 @@ current one. Every release in detail: [version_history.md](version_history.md).
 
 - **Dates changed, then a new name: not gone any more**, in every mirror line and with `--move-orphans`. A clock set right by an hour, a time zone, a program that writes into the photos; then the shoot is renamed, moved to another year, split or joined, or its photos get new names. [How "gone" is proven](mirror.md#how-gone-is-proven)
 - **A shoot moved to a year that is in no line yet** (`2027` beside `2026`) keeps its copies too, until you put the year in the manifest.
-- **What you deleted leaves as before**, the first night, also in a renamed shoot.
+- **A copy leaves only with a proof.** What was not asked, could not be read, or cannot be told apart stays, and the log says so. Files are asked for at most 10 minutes a run (`ASK_MINUTES`); the next run goes on.
+- **What you deleted leaves as before**, also in a renamed shoot: the first night, or when every file that could be it was asked.
 
 [Everything in detail](version_history.md#v0143)
 
@@ -18,8 +19,8 @@ current one. Every release in detail: [version_history.md](version_history.md).
 v0.14.0 to v0.14.2 could move good copies to the trash, and end as if all was well, when both of these had happened to a shoot: its dates were changed, and it (or its photos) got another name, folder or year. The same when a shoot was moved to a year that the manifest did not list yet, also with its old dates. Your photos on the source were never touched. Plain backups without `--move-orphans` took nothing out.
 
 1. **Look into the trash**: menu `[8]` → `[3]`, or `python mirror_backup.py --dest "H:\BACKUP" --show-trash`. It keeps 30 days, unless you changed that. Look for a shoot you renamed or moved.
-2. **Update first, then put the copies back**: copy the files from `_photo_backup\trash\<run>\...` into the folder of the shoot in the backup, under the name it has today. The mirror never removes files put there by hand. [Where the trash is](mirror.md#lost-a-file-getting-it-back)
-3. **Or copy the shoot again from the source**, at any time, also after 30 days: give it a mode that takes the photos you did not export (`2` or more, `6` for the whole folder).
+2. **Update first, then put the copies back**: copy the files from `_photo_backup\trash\<run>\...` into the folder of the shoot in the backup, under the name it has today. The mirror never removes files put there by hand, but the backup has no record of them, and [the restore leaves them out](restoring.md#files-without-a-record) and names them. [Where the trash is](mirror.md#lost-a-file-getting-it-back)
+3. **Then let the backup record them**: give the shoot a mode that takes the photos you did not export (`2` or more, `6` for the whole folder) for one run. That works at any time, also after 30 days without step 2: it copies the shoot again from the source.
 
 With `--move-orphans` the copies are in `_photo_backup\orphans\`; nothing deletes them.
 

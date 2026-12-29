@@ -386,6 +386,7 @@ def test_row13_what_cannot_be_read_keeps_the_copy(env, monkeypatch, dates, how):
         log = latest_log(env.logs)
         assert "NOT READ" in log and "STAYS" in log and "a file that could be it cannot be read" in log
         assert "not at its place, not proven gone" in env.text
+        assert "it is not proven that their photos are gone. Why: a file that could be it cannot be read" in env.text
     nights(env, 1)
     assert not lost(env) and "STAYS" not in latest_log(env.logs)
 

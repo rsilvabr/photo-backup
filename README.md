@@ -265,8 +265,8 @@ One line each; every rule in full: [docs/safety.md](docs/safety.md).
 
 2026-12-29. A mirror keeps the copy of a photo whose date and name both changed. A backup made with v0.14.2 is used as it is.
 
-- **Dates changed, then a new name: not gone any more.** Set the camera's clock right on a shoot, rename it, move it to another year, split it: the copies stay. Before a copy leaves, the mirror looks for its photo under other names and dates, and compares bytes where names and dates do not tell. [How](docs/mirror.md#how-gone-is-proven)
-- **What you deleted leaves as before**, the first night, also in a renamed shoot.
+- **Dates changed, then a new name: not gone any more.** Set the camera's clock right on a shoot, rename it, move it to another year, split it: the copies stay. A copy leaves only when every file that could be its photo was asked and said no; what cannot be asked or told apart stays. [How](docs/mirror.md#how-gone-is-proven)
+- **What you deleted leaves as before**, also in a renamed shoot.
 - **If you use the mirror**: v0.14.0 to v0.14.2 could move such copies to the trash, where they stay 30 days. Have a look. [What to do](docs/whats_new.md#if-you-use-the-mirror)
 
 [Technical notes](docs/version_history.md#v0143) · [earlier releases, in short](docs/whats_new.md) · [every release](docs/version_history.md#release-history)
