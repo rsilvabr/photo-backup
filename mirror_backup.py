@@ -831,8 +831,8 @@ class MirrorJob:
             return []
         since = f", since {self.blind_since}" if self.blind_since else ""
         one = len(self.not_listed) == 1
-        lines = ["", f"  !! NOTHING WAS TAKEN OUT FOR BEING GONE{since}: "
-                     f"{'this' if one else 'these'} could not be read or {'is' if one else 'are'} not there"]
+        lines = [""] + _wrap(f"!! NOTHING WAS TAKEN OUT FOR BEING GONE{since}: {'this' if one else 'these'} could not be "
+                             f"read or {'is' if one else 'are'} not there", indent=2)
         for what in self.not_listed[:MIRROR_SUMMARY_LINES]:
             lines += _wrap(what, indent=5)
         if len(self.not_listed) > MIRROR_SUMMARY_LINES:
