@@ -479,6 +479,27 @@ def test_row18_into_a_year_that_is_newly_listed(env, policy, dates_first, new):
     assert not lost(env)
 
 
+@pytest.mark.parametrize("dates", [hours, clock_longer])
+@pytest.mark.parametrize("listed", [True, False])
+def test_row9_everything_at_once_and_the_empty_folder_stays(env, dates, listed):
+    """Written into, new names, moved in among another shoot of another year: the old folder is there, empty."""
+    for n in range(1, 6):
+        photo(env.src / f"2026/Trip/DSC_{n:04d}.NEF", 300 + n)
+    export(env, 1, shoot="2026/Trip")
+    manifest(env, *((year, "1+", "", "") for year in ("2025", "2026")[:1 + listed]))
+    nights(env, 1)
+    export(env, 1, 2, 3)
+    nights(env, 1)
+    copies = set(ids(place(env)))
+    dates(env)
+    nights(env, 1)
+    new_names(env)
+    for path in photos(env):
+        path.rename(env.src / "2026/Trip" / path.name)
+    nights(env)
+    assert copies <= set(ids(place(env))) | {f"<{n:06d}>".encode() for n in (101, 102, 103)}
+
+
 def test_row19_moved_out_and_back(env):
     """To a new year in no line: the copies wait there. To any other place: gone, and what comes back is a new shoot."""
     backed_up(env)

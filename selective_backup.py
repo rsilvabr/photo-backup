@@ -7589,7 +7589,7 @@ _PIECE = 256                        # bytes of a piece of a photo that is looked
 _PIECES = 3                         # ... so many of them, from the middle of the photo
 _PIECE_AROUND = 64 * 1024           # a program that writes dates or tags into a photo moves its picture by less
 _PIECE_FAR = 8 * 1024 * 1024        # sizes further apart than this: looked for at both ends of the way only
-_ASK_FAR_MAX = 2000                 # files of another name asked outside the neighbourhood, the nearest first
+_ASK_FAR_MAX = 2000                 # files of another name asked outside the neighbourhood, those of its size first
 
 
 class _Elsewhere:
@@ -7609,6 +7609,7 @@ class _Elsewhere:
         self.went, self.gone, self.pieces, self.hashes = {}, {}, {}, {}
         self.far, self.asked, self.started, self.said = _ASK_FAR_MAX, 0, time.monotonic(), time.monotonic()
         self.rows = [row for row in rows if row.key not in places]
+        self.here = None                        # the listing of this run (search)
         self.settings = {ext.casefold() for ext in (*SIDECAR_EXTENSIONS, *AUTO_UPDATE_EXTENSIONS)}
         self.raws = {ext.casefold() for ext in RAW_EXTENSIONS}
         self.stems = {}
@@ -7804,14 +7805,14 @@ class _Elsewhere:
     def search(self, listed):
         """Look for what is left of the rows among the files of `listed` ({folder: (files, ...)})."""
         rows = self.rest()
+        self.here = listed if self.here is None else self.here
         if not rows:
             return
         facts = {row.key: _source_facts(row, self.converted) for row in rows}
         names = {_even_name(facts[row.key][0]) for row in rows}
         slots = {(_one_ending(folded), size // _PIECE_AROUND + step) for folded, size, _date in facts.values()
                  for step in (-1, 0, 1) if size > _PIECE_AROUND}
-        small = {(_one_ending(folded), size) for folded, size, _date in facts.values() if size <= _PIECE_AROUND
-                 and os.path.splitext(folded)[1] not in self.settings}
+        small = {(_one_ending(folded), size) for folded, size, _date in facts.values() if 0 < size <= _PIECE_AROUND}
         by_name, by_size = {}, {}
         for files, *_rest in listed.values():
             for there in files:
@@ -7831,16 +7832,18 @@ class _Elsewhere:
         self._neighbours(groups, listed)
         for folder, group in groups.items():
             self._same_names(folder, group, facts, by_name, listed)
-            if self.is_gone(folder):
+            if self.is_gone(folder) or not self.here.get(folder, ((),))[0]:     # or it is empty now
                 self._other_folder(folder, group, by_name, listed)
             self._changed(group, facts, by_name)
         self._neighbours(groups, listed)
         inside = {}
         for place in listed:
             inside.setdefault(os.path.dirname(place), []).append(place)
-        for folder, group in groups.items():
-            self._other_names(folder, group, facts, by_size, listed, inside)
-        self._neighbours(groups, listed)
+        for settings in False, True:            # the photos first: what lies beside them goes along
+            for folder, group in groups.items():
+                self._other_names(folder, [row for row in group if self.is_settings(row) == settings], facts,
+                                  by_size, listed, inside)
+            self._neighbours(groups, listed)
 
     def _nearest(self, row, files):
         """The files in the order they are asked: near the old place first, those among rejects last."""
@@ -7929,14 +7932,12 @@ class _Elsewhere:
             close = [there for place in near for there in listed.get(place, ((),))[0]
                      if _one_ending(there[0].casefold()) == ending and abs(there[2] - size) <= _PIECE_AROUND]
             seen = {there[1] for there in close}
-            slots = [size // _PIECE_AROUND + step for step in ((-1, 0, 1) if self.is_gone(folder) else (0,))]
-            far = [there for slot in slots for there in by_size.get((ending, slot), ())
-                   if there[1] not in seen and (there[2] == size or self.is_gone(folder)
-                                                and abs(there[2] - size) <= _PIECE_AROUND)]
-            if len(far) > self.far:             # as many as may still be asked, the nearest (all of one size)
-                old = folder + os.sep
-                far = heapq.nsmallest(self.far, far, key=lambda there: -len(os.path.commonprefix(
-                    (old, os.path.normcase(there[1])))))
+            far = [there for step in (-1, 0, 1) for there in by_size.get((ending, size // _PIECE_AROUND + step), ())
+                   if there[1] not in seen and abs(there[2] - size) <= (_PIECE_AROUND if size > _PIECE_AROUND else 0)]
+            most = max(0, min(self.far, max(50, _ASK_FAR_MAX // len(group))))
+            if len(far) > most:                 # those of its size, then the nearest
+                far = heapq.nsmallest(most, far, key=lambda there, size=size, old=folder + os.sep: (
+                    there[2] != size, -len(os.path.commonprefix((old, os.path.normcase(there[1]))))))
             perhaps = None
             for there in self._nearest(row, close) + self._nearest(row, far):
                 if not self._free(there) or there[0].casefold() == folded and there[2] == size:
@@ -7952,13 +7953,14 @@ class _Elsewhere:
                 self._note(row, perhaps[0], "another name, the same " + (
                     ("size" if perhaps[0][2] == size else "picture") if perhaps[1]
                     else "size; its bytes do not tell"), perhaps[1])
+                near |= self.went.get(folder, set())        # the next ones are looked for there first
 
-    def outside(self, beside, inside):
+    def outside(self, beside):
         """The same in the folders beside the listed ones that no line covers (Plan.beside: a new year). One
         that cannot be read keeps the copies of a folder that is gone, or empty now: it may lie there. A very large one, which was not
-        counted to its end either, is read only for those (`inside`: the listing of this run)."""
+        counted to its end either, is read only for those."""
         rows = self.rest()
-        whole = [row for row in rows if not inside.get(self.folder(row), ((),))[0]] if beside else []
+        whole = [row for row in rows if not self.here.get(self.folder(row), ((),))[0]] if beside else []
         small = [folder for folder, files, note in beside if files is not None and note != " or more"]
         large = [folder for folder, files, note in beside if files is not None and note == " or more"]
         for wanted, folders in (rows, small), (whole, large):
@@ -8102,7 +8104,7 @@ def _renamed_places(rows, converted, planned, every_row, statuses, args, log=Non
                 held_size == size and abs(held_date - date) <= _NAME_DATE_NS for held_size, held_date in copies)
         elsewhere = _Elsewhere(rows, places, found.values(), converted, taken, own, is_poor, args, log)
         elsewhere.search(listed)
-        elsewhere.outside(planned.beside, listed)
+        elsewhere.outside(planned.beside)
         elsewhere.say()
         places.update(elsewhere.found)
         if asked is not None:
