@@ -667,14 +667,18 @@ def test_tags_written_in_and_new_names(env, ending, longer):
     assert not lost(env)
 
 
-@pytest.mark.parametrize("profile, ending", [("Tiff", ".tif"), ("Jpeg", ".jpg")])
-@pytest.mark.parametrize("noted", [True, False])
-def test_kept_as_jxl_tagged_and_renamed(env, profile, ending, noted, monkeypatch):
-    """`noted`: a backup of this version knows what its photos looked like; of an older one, it cannot tell, and
-    keeps them all."""
+@pytest.mark.parametrize("profile, ending, noted, djxl", [
+    ("Tiff", ".tif", True, False), ("Jpeg", ".jpg", True, False), ("Tiff", ".tif", False, False),
+    ("Jpeg", ".jpg", False, False), ("Jpeg", ".jpg", False, True)])
+def test_kept_as_jxl_tagged_and_renamed(env, profile, ending, noted, djxl, monkeypatch):
+    """`noted`: a backup of this version knows what its photos looked like; of an older one, it rebuilds a JPEG with
+    `djxl`, or cannot tell, and keeps them all."""
     fake = Path(__file__).with_name("fake_jxlphoto.py")
     if not noted:
         monkeypatch.setattr(sb, "_look_at_photo", lambda *_args: None)
+    if djxl:
+        monkeypatch.setattr(sb, "DJXL", str(Path(__file__).with_name("fake_djxl.py")))
+        noted = True
     for path in photos(env):
         path.unlink()
     for n in range(1, 9):

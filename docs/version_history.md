@@ -54,8 +54,11 @@ year that the manifest did not list yet, whatever its dates. The copies went to 
 trash (30 days as shipped) or to `orphans\`; the photos on the source were never touched.
 [What to do](whats_new.md#if-you-use-the-mirror)
 
-**Verification.** 3,809 tests (57 skipped, most of them for want of a real jxl-photo). 3,264 cases of five changes of dates, or none, with
-seventeen ways to rename, move, split or join, in `disk` and `selection` lines: the only copies replaced were those of [the case known since v0.14.2](mirror.md#what-stays-although-its-line-no-longer-selects-it). 8,016 random nights, and 432 more with 231 runs ended in the middle: no copy lost of a photo that had only new dates, names or places.
+**Verification.** 3,846 tests (57 skipped, most of them for want of a real jxl-photo). About 9,500 random nights of saving,
+dating, renaming, moving, joining, deleting and exporting: no copy left for being gone while its photo was there, but those of
+pictures that had been edited themselves and got another place; every deleted photo was out of the backup after three nights at
+most. 275 runs ended in the middle: the next one mended each. 4,000 photos of one size in one folder, all with new names and
+dates: 6 seconds the first night, 3 after.
 
 ---
 
