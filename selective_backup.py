@@ -7643,7 +7643,9 @@ def _same_sketch(kind, least, shared):
     False: another picture; None: that cannot be told."""
     if kind != "p":
         return True if 2 * shared >= least else None
-    if least < _SKETCH_FEW or shared < 3:
+    if least < _SKETCH_FEW:
+        return None if shared else False
+    if shared < 3:
         return False
     return True if 5 * shared >= least else None if 16 * shared >= least else False
 
@@ -8082,7 +8084,7 @@ class _Elsewhere:
                         if item.open and "t" in (item.sketch.kind, sketch.kind) and (
                                 not self._of_another_photo(item, there)):
                             self._perhaps(item, there, "a sidecar says nothing of its photo")
-                elif len(sketch.marks) < _SKETCH_FEW:
+                elif 2 * len(sketch.marks) < _SKETCH_MARKS:     # as good as nothing in it, but for tags
                     for item in blank.get(ending, ()):
                         if item.open:
                             self._blank(item, there, key, sketch)

@@ -412,14 +412,17 @@ from the command line. A future job (e.g. a full mirror) is a new
   `args.gone_lines` (listed folders that are gone): their backup is `line_gone`, out of the moves and out of
   `--total`, exit 1; new files that such a backup holds wait (`_wait_for_the_manifest`). What was said is remembered in
   the catalog's meta (`said_*`): in full when new, else one sentence. `Plan.chosen_alone` / `_chosen_alone_text` is a hint: it never changes the plan.
-  **v0.14.3 (state table `_AI_tools/photo-backup/261229_mend4_table.md`; `tests/test_mend4.py`, one test per row).**
-  What `_renamed_places` cannot tell by name, size and date goes to `_Elsewhere`: its dates were changed AND it got another
-  name. It asks the bytes (`same`: True, False, None = cannot be told or read, which keeps the copy) of the files that are
-  not taken and have no copy of their own (`own`: the same place, size and date). **The same size needs a proof AGAINST, another
-  size a proof FOR**: a piece of 256 bytes from the middle of the copy, found near its place (a program that writes dates moves
-  the picture, it does not change it). `went`: the folder the photos of a folder went to; only a photo that is sure leads there,
-  never a sidecar (the same bytes in many shoots) nor a "cannot be told". Nothing is remembered: each night asks again and must find
-  the same, so no rule may lean on what is only seen in the first night (a move just planned). `Plan.beside` is searched too.
+  **v0.14.3 (state table `_AI_tools/photo-backup/261229_mend4_table.md`; `tests/test_mend4.py`, one test per row).
+  What was not asked, could not be read, or could not be told apart stays, and the log says so.** One gate before the
+  mirror's trash and `orphans\`: `_orphan_reason` lets a row be `source_missing` only when `proof[key] == ""`; else it is
+  `unproven`. Never add a second way round it, and never let a name, a limit or an error count as an answer. `proof` comes from
+  `_Elsewhere` (called by `_renamed_places`): every file with the photo's ending that has no copy of its own (`own`: the
+  same place, size and date, and another size than the photo) is asked for its `_sketch`: marks of the picture from four
+  blocks at a power of two from the beginning and the end of the file, so that what a program writes before or behind the
+  picture changes few of them. `_ask` goes once over the files against an index of the photos (never all with all).
+  `_Answers` (`_photo_backup\asked.sqlite`) remembers them; a run that stops before it changes the backup writes it only when the
+  asking took longer than `_ASK_KEEP_S`. `_by_name` only keeps a copy. A JXL has other bytes than its photo: `_look_at_photo`
+  notes the sketch when it is made. Nothing else is remembered: each night must find the same again.
 - `manifest_backup.py` — per-folder modes, read from `backup_manifest.csv`
   (gitignored; `backup_manifest.example.csv` is versioned) and
   `backup_modes.csv` (versioned, UTF-8; `--modes` reads another). The code

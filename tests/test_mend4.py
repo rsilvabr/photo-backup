@@ -820,6 +820,28 @@ def test_what_a_file_said_is_remembered(env, monkeypatch):
     assert not lost(env)
 
 
+@pytest.mark.parametrize("tags", [0, 40, 3000])
+def test_blank_scans_cannot_be_told_apart(env, tags):
+    """Nothing but black: tags written in, a new name. The deleted one stays too, named; one with a picture leaves."""
+    for n in range(1, 7):
+        path = env.src / SHOOT / f"scan{n}.tif"
+        photo(path, 500 + n, 300_000)
+        if n < 5:
+            path.write_bytes(path.read_bytes()[:300] + bytes(300_000 + n))
+    export(env, 1)
+    whole_then_less(env)
+    (env.src / SHOOT / "scan4.tif").unlink()
+    (env.src / SHOOT / "scan6.tif").unlink()
+    for n in (1, 2, 3, 5):
+        path = env.src / SHOOT / f"scan{n}.tif"
+        path.write_bytes(path.read_bytes() + random.Random(n).randbytes(tags))
+        os.utime(path, ns=(WHEN + n * HOUR,) * 2)
+        path.rename(env.src / SHOOT / f"Aso {n}.tif")
+    nights(env)
+    assert {name for name in held(env) if name.startswith("scan")} == {f"scan{n}.tif" for n in range(1, 6)}
+    assert "nothing in the picture to know it by" in latest_log(env.logs)
+
+
 def test_a_retouched_copy_does_not_hide_its_own(env):
     """Uncompressed scans and their retouched versions, of one size and alike but for a corner."""
     for n in range(1, 5):
