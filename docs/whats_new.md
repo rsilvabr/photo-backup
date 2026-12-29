@@ -20,7 +20,7 @@ v0.14.0 to v0.14.2 could move good copies to the trash, and end as if all was we
 
 1. **Look into the trash**: menu `[8]` → `[3]`, or `python mirror_backup.py --dest "H:\BACKUP" --show-trash`. It keeps 30 days, unless you changed that. Look for a shoot you renamed or moved.
 2. **Update first, then put the copies back**: copy the files from `_photo_backup\trash\<run>\...` into the folder of the shoot in the backup, under the name it has today. The mirror never removes files put there by hand, but the backup has no record of them, and [the restore leaves them out](restoring.md#files-without-a-record) and names them. [Where the trash is](mirror.md#lost-a-file-getting-it-back)
-3. **Then let the backup record them**: give the shoot a mode that takes the photos you did not export (`2` or more, `6` for the whole folder) for one run. That works at any time, also after 30 days without step 2: it copies the shoot again from the source.
+3. **Then let the backup record them**: add a line for that shoot alone to the manifest, with mode `6` (the whole folder), and run it once. If your line says `Mirror=selection`, say so in the new line too and leave it there: without it the copies leave again. Step 3 also works without step 2, at any time: it copies the shoot again from the source.
 
 With `--move-orphans` the copies are in `_photo_backup\orphans\`; nothing deletes them.
 

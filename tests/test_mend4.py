@@ -865,6 +865,193 @@ def test_a_retouched_copy_does_not_hide_its_own(env):
     assert not lost(env)
 
 
+def scans(env, count=5):
+    """Scans and their retouched versions: one size, alike but for a corner."""
+    for n in range(1, count):
+        photo(env.src / SHOOT / f"scan{n}.tif", 500 + n, 300_000)
+        data = (env.src / SHOOT / f"scan{n}.tif").read_bytes()
+        edited = env.src / SHOOT / f"scan{n}_edit.tif"
+        edited.write_bytes(f"<{600 + n:06d}>".encode() + data[8:200_000] + bytes(range(200)) * 20 + data[204_000:])
+        os.utime(edited, ns=(WHEN + n * HOUR,) * 2)
+    export(env, 1)
+    whole_then_less(env)
+
+
+# ---- the second look of 29 December ------------------------------------------------------------
+def test_a_version_that_is_copied_does_not_end_the_search(env):
+    """The plain scans are chosen under their new names, the retouched ones are not."""
+    scans(env)
+    hours(env)
+    for n in range(1, 5):
+        (env.src / SHOOT / f"scan{n}.tif").rename(env.src / SHOOT / f"Aso{n}.tif")
+        (env.src / SHOOT / f"scan{n}_edit.tif").rename(env.src / SHOOT / f"Best {n}.tif")
+        photo(env.src / SHOOT / f"_EXPORT/Aso{n}.jpg", 700 + n)
+    nights(env)
+    assert not lost(env)
+
+
+def test_one_big_profile_in_every_jpeg(env):
+    """More of the file than the picture is the same in all of them."""
+    profile = random.Random(99).randbytes(550_000)
+    for n in range(1, 11):
+        path = env.src / SHOOT / f"IMG_{n:04d}.jpg"
+        photo(path, 500 + n, 600_000 + 991 * n)
+        data = path.read_bytes()
+        path.write_bytes(data[:8] + profile + data[8:])
+        os.utime(path, ns=(WHEN + n * HOUR,) * 2)
+    photo(env.src / SHOOT / "_EXPORT/x.tif", 599)
+    whole_then_less(env)
+    hours(env)
+    for n in range(1, 11):
+        (env.src / SHOOT / f"IMG_{n:04d}.jpg").rename(env.src / SHOOT / f"Aso-{n:03d}.jpg")
+    for n in (1, 2):
+        photo(env.src / SHOOT / f"_EXPORT/Aso-{n:03d}_v1.jpg", 700 + n)
+    nights(env)
+    assert not lost(env)
+
+
+@pytest.mark.parametrize("dates", [None, hours])
+def test_a_version_among_the_rejects_does_not_hide_the_other(env, dates):
+    """The plain scans go into the shoot's own _OUTTAKES, the retouched ones get new names."""
+    scans(env)
+    if dates:
+        dates(env)
+    (env.src / SHOOT / "_OUTTAKES").mkdir()
+    for n in range(1, 5):
+        (env.src / SHOOT / f"scan{n}.tif").rename(env.src / SHOOT / f"_OUTTAKES/scan{n}.tif")
+        (env.src / SHOOT / f"scan{n}_edit.tif").rename(env.src / SHOOT / f"Best {n}.tif")
+    nights(env)
+    assert not [path for path in lost(env) if "Best" in path]
+
+
+@pytest.mark.parametrize("dates", [None, hours])
+@pytest.mark.parametrize("readable", [True, False])
+def test_a_second_file_among_the_rejects_does_not_hide_the_photo(env, monkeypatch, dates, readable):
+    backed_up(env)
+    manifest(env, ("2025", "1", "", ""))
+    if dates:
+        dates(env)
+    (env.src / SHOOT / "_OUTTAKES").mkdir()
+    for n in range(5, 9):
+        path = env.src / SHOOT / f"DSC_{n:04d}.NEF"
+        shutil.copy2(path, env.src / SHOOT / "_OUTTAKES" / path.name)
+        if not readable:            # and no date tells it either
+            os.utime(path, ns=(WHEN - n * HOUR,) * 2)
+        path.rename(env.src / SHOOT / f"Trip {n}.NEF")
+    with monkeypatch.context() as held_now:
+        if not readable:
+            locked(held_now, *(f"Trip {n}.NEF" for n in range(5, 9)))
+        nights(env)
+        assert {f"DSC_{n:04d}.NEF" for n in range(5, 9)} <= held(env)
+    nights(env)
+    assert {f"DSC_{n:04d}.NEF" for n in range(5, 9)} <= held(env)
+
+
+def test_bursts_with_one_date_culled_and_numbered_anew(env):
+    """What a file said counts for that file only: another one with its name, size and date is another one."""
+    for n in range(1, 11):
+        (env.src / SHOOT / f"DSC_{n:04d}.NEF").unlink()
+    for n in range(1, 25):
+        photo(env.src / SHOOT / f"DSC_{n:04d}.NEF", 500 + n, 300_000)
+    photo(env.src / SHOOT / "_EXPORT/none.jpg", 599)
+    whole_then_less(env)
+
+    def number():
+        files = sorted((env.src / SHOOT).glob("*.NEF"))
+        for n, path in enumerate(files, 1):
+            path.rename(path.with_name(f"~{n:03d}.NEF"))
+        for path in sorted((env.src / SHOOT).glob("~*.NEF")):
+            path.rename(path.with_name(f"Aso-{path.stem[1:]}.NEF"))
+    for n, path in enumerate(sorted((env.src / SHOOT).glob("*.NEF"))):
+        data = path.read_bytes()
+        path.write_bytes(data[:20] + b"\1" * 40 + data[20:])
+        os.utime(path, ns=(WHEN + n // 3 * HOUR,) * 2)
+    number()
+    nights(env, 1)
+    assert not lost(env)
+    for n, path in enumerate(sorted((env.src / SHOOT).glob("*.NEF"))):
+        if n % 3 < 2:
+            path.unlink()
+    number()
+    nights(env)
+    assert not lost(env)
+
+
+@pytest.mark.parametrize("policy", ["disk", "selection"])
+@pytest.mark.parametrize("by_hand", [True, False])
+def test_the_steps_of_whats_new(env, monkeypatch, policy, by_hand):
+    """Step 3 as it is written: a line of its own for the shoot, mode 6; it stays there in a selection line."""
+    backed_up(env, policy)
+    hours(env)
+    move(env, SHOOT + " FINAL")
+    with monkeypatch.context() as old:
+        old.setattr(sb, "_orphan_reason", lambda reason, *_args: reason)
+        nights(env, 1)
+    assert len(lost(env)) == 7
+    if by_hand:
+        trash = next((env.dest / "_photo_backup/trash").iterdir())
+        for path in list(trash.rglob("*.NEF")):
+            shutil.copy2(path, place(env) / (SHOOT + " FINAL") / path.name)
+    others = held(env, OTHER)
+    lines = [("2025", "1+", "", policy), (SHOOT + " FINAL", "6", "", policy)]
+    manifest(env, *lines)
+    nights(env, 1)
+    assert not lost(env)
+    if policy == "disk":
+        manifest(env, lines[0])
+    nights(env, 3)
+    assert not lost(env) and held(env, OTHER) == others
+    catalogued = sb._Catalog(str(env.dest), create=False, readonly=True)
+    try:
+        assert len([row for row in catalogued.all_rows() if " FINAL" in row.rel and row.rel.endswith(".NEF")]) >= 10
+    finally:
+        catalogued.close()
+
+
+def test_the_screen_names_what_could_not_be_read_and_since_when(env, monkeypatch):
+    photo(env.src / "2026/260101_X/DSC_0900.NEF", 90)
+    backed_up(env, years=("2025", "2026"))
+    (env.src / SHOOT / "DSC_0008.NEF").unlink()
+    scandir, today = os.scandir, sb.datetime
+
+    def refused(path):
+        if "260101_X" in str(path):
+            raise PermissionError(13, "denied", str(path))
+        return scandir(path)
+
+    def on(day):
+        class Day(today):
+            @classmethod
+            def now(cls, tz=None):
+                return today(2027, 1, day, 22, 0, 0, tzinfo=tz)
+        return Day
+    with monkeypatch.context() as denied:
+        denied.setattr(os, "scandir", refused)
+        for day in (3, 4, 6):
+            denied.setattr(sb, "datetime", on(day))
+            assert mirror(env) == 1
+            assert "NOTHING WAS TAKEN OUT FOR BEING GONE" in env.text and "260101_X" in env.text
+            assert env.text.count("since 2027-01-03") >= 1 and "these lines remove nothing" not in env.text
+        assert "DSC_0008.NEF" in held(env)
+    nights(env, 1)
+    assert "NOTHING WAS TAKEN OUT" not in env.text and "DSC_0008.NEF" not in held(env)
+    (env.src / "2026").rename(env.root / "away")
+    assert mirror(env) == 1
+    assert "NOTHING WAS TAKEN OUT FOR BEING GONE" in env.text and "since 2027-01-03" not in env.text
+
+
+def test_a_plain_backup_asks_nothing(env):
+    """It takes nothing out: only the mirror and --move-orphans need a proof."""
+    from test_mend import backup
+    backed_up(env)
+    clock_longer(env)
+    move(env, "2025/Aso")
+    assert backup(env, "--changed", "replace") == 0
+    assert "ASKED" not in latest_log(env.logs) and "STAYS" not in latest_log(env.logs)
+    nights(env)
+    assert not lost(env)
+
+
 def test_an_edited_sidecar_goes_along_with_its_photo(env):
     ids = 'xmpMM:DocumentID="xmp.did:{0:08x}-1111-4222-8333-{0:012x}" xmpMM:InstanceID="xmp.iid:{1:08x}-1111-4222-8333-{1:012x}"'
     for n in range(1, 11):

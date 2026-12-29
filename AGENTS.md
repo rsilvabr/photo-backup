@@ -421,7 +421,9 @@ from the command line. A future job (e.g. a full mirror) is a new
   blocks at a power of two from the beginning and the end of the file, so that what a program writes before or behind the
   picture changes few of them. `_ask` goes once over the files against an index of the photos (never all with all).
   `_Answers` (`_photo_backup\asked.sqlite`) remembers them; a run that stops before it changes the backup writes it only when the
-  asking took longer than `_ASK_KEEP_S`. `_by_name` only keeps a copy. A JXL has other bytes than its photo: `_look_at_photo`
+  asking took longer than `_ASK_KEEP_S`. `_by_name` only keeps a copy. Only the same bytes, or a place beside its photo, end the search
+  at a file this run copies (`coming`); the same picture there is `likely`: a retouched version looks the same. A place among
+  rejects counts when nothing was left to ask. A plain backup has no `proof` (None) and asks nothing. A JXL has other bytes than its photo: `_look_at_photo`
   notes the sketch when it is made. Nothing else is remembered: each night must find the same again.
 - `manifest_backup.py` — per-folder modes, read from `backup_manifest.csv`
   (gitignored; `backup_manifest.example.csv` is versioned) and

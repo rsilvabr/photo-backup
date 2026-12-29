@@ -326,7 +326,8 @@ def test_t9_read_errors_block_every_removal_for_being_gone(env, monkeypatch, cap
     # v0.14.3: the photo of the other line may lie in the folder that could not be read
     assert trashed(env.dest) == set()
     out = capsys.readouterr().out
-    assert "READ ERRORS: these lines remove nothing" in out and "not at its place, not proven gone" in out
+    assert "READ ERRORS in these lines" in out and "NOTHING WAS TAKEN OUT FOR BEING GONE" in out
+    assert "not at its place, not proven gone" in out
 
 
 def test_t10_a_copy_changed_by_hand_stays(env, photobackup_log_dir):

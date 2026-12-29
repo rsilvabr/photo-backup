@@ -164,6 +164,7 @@ then they are asked again. On a night when nothing is gone from its place, nothi
 
 **What this does not cover**, in one line each:
 
+- A photo into which a program wrote more than 64 KB before *and* behind the picture, and that also got a new name, is not known again.
 - An edited picture (retouched, turned, saved anew) is another picture. It is known by its name where its neighbours went, or beside its RAW; with another name and place its copy, the older version, leaves. A RAW is never judged by its name.
 - Of two versions of one picture (a scan and its retouched copy), the copies of both stay while one of them is there under a new name.
 - A photo moved to a place that is neither in the manifest nor beside its folders is gone; so is one in a folder your lines skip or exclude, or behind a link inside your folders.
@@ -211,7 +212,8 @@ And in every mode:
   the backup does not follow stays.
 - **A line with read errors removes nothing** in that run (without a
   manifest, an error anywhere stops every removal). The other lines remove nothing as *gone* either: the photo
-  may lie where the run could not read *(v0.14.3)*.
+  may lie where the run could not read *(v0.14.3)*. The box names what could not be read, and since which day
+  nothing leaves for being gone; as long as a folder can never be read, or a listed one is not there, nothing does.
 - **Only what the summary showed**: right before removing, each source is
   asked again; a file whose reason changed stays, and one that appeared after
   the summary waits for the next run.

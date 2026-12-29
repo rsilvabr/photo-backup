@@ -7861,11 +7861,13 @@ class _Asked:
         self.sketch = self.shape = None
         self.state = self.path = self.why = None
         # state: None nothing found yet; "there" its photo lies at `path`; "apart" ... among rejects, or
-        # where no line takes it; "coming" ... at a place this run copies from; "doubt" cannot be told (`why`)
+        # where no line takes it; "coming" ... at a place this run copies from; "likely" the same picture lies at
+        # such a place, but it may be another version of it (retouched), and its own file elsewhere;
+        # "doubt" cannot be told (`why`)
 
     @property
     def open(self):
-        return self.state in (None, "apart")
+        return self.state in (None, "apart", "likely")
 
 
 class _Elsewhere:
@@ -7873,8 +7875,8 @@ class _Elsewhere:
     backup only with a positive proof: every file of the run's folders, and of those beside them that no line
     covers, that could be its photo was asked for its bytes and said no. Those are all files of its
     ending that have no copy of their own (`own`: the same place, size and date) or have its size.
-    **What was not asked, could not be read, or cannot be told apart keeps the copy, and the log says so**: `proof` ({row.key: "", or why
-    not}) is what _find_orphans looks at, the one gate before the mirror's trash and orphans\\. Names and
+    **What was not asked, could not be read, or cannot be told apart keeps the copy, and the log says so**:
+    `proof` ({row.key: "", or why not}) is what _find_orphans looks at, the one gate before the mirror's trash and orphans\\. Names and
     places only say who is asked first, and may keep a copy; they never let one go."""
 
     def __init__(self, rows, every_row, converted, taken, coming, own, is_poor, args, log):
@@ -7917,16 +7919,11 @@ class _Elsewhere:
         return self.gone_folders[folder]
 
     # -- the bytes -----------------------------------------------------------------------------
-    def _of_file(self, there, settings, known, alone):
-        """(path folded, size, date, number, sketch or None, why not) of a file on the source. `alone`: no other file
-        has its size and date, so that its name, size and date are enough to know it again."""
+    def _of_file(self, there, settings, known):
+        """(path folded, size, date, number, sketch or None, why not) of a file on the source."""
         path = there[1]
         key = os.path.normcase(path)
         try:
-            if alone and known is not None and known[:2] == (there[2], _db_ns(there[3])):
-                sketch = _Answers.unpack(known[3])
-                if sketch is not None:
-                    return key, there[2], there[3], known[2], sketch, ""
             stat = os.stat(_io(path), follow_symlinks=False)
             facts = stat.st_size, stat.st_mtime_ns, f"{stat.st_dev:x}:{stat.st_ino:x}"
             if known is not None and known[:3] == (facts[0], _db_ns(facts[1]), facts[2]):
@@ -8043,16 +8040,13 @@ class _Elsewhere:
             return (order.get(_even_name(there[0].casefold()), 2) + order.get(there[2], 2),
                     min(order.get(folder, 3), order.get(os.path.dirname(folder), 3)), there[1])
         files = sorted(files, key=first)
-        alike = collections.Counter(there[2:4] for there in files)
-        sizes = {item.size for item in items}
         for at in range(0, len(files), _ASK_AT_ONCE):
             some = files[at:at + _ASK_AT_ONCE]
             if not any(item.open for item in items) or self._tell():
                 break
             known = self.answers.of_files([os.path.normcase(there[1]) for there in some])
             jobs = [(there, os.path.splitext(there[0])[1].casefold() in self.settings,
-                     known.get(os.path.normcase(there[1])), alike[there[2:4]] == 1 and there[2] not in sizes)
-                    for there in some]
+                     known.get(os.path.normcase(there[1]))) for there in some]
             answers = pool.map(lambda job: self._of_file(*job), jobs)
             for there, (key, size, date, number, sketch, why) in zip(some, answers):
                 self.count += 1
@@ -8097,9 +8091,12 @@ class _Elsewhere:
         if not item.open:
             return
         if key in self.coming or self._sha256(item.row) in self.holds.get(key, ()):
-            item.state, item.path, item.why = "coming", there[1], why       # or the backup has it from there too
+            if why in ("the same bytes", "beside its photo"):
+                item.state, item.path, item.why = "coming", there[1], why   # or the backup has it from there too
+            elif item.state is None:
+                item.state, item.path, item.why = "likely", there[1], why
         elif self.is_poor(there[1], item.row):
-            if item.state is None:
+            if item.state in (None, "likely"):
                 item.state, item.path, item.why = "apart", there[1], why
         else:
             item.state, item.path, item.why = "there", there[1], why
@@ -8255,7 +8252,8 @@ class _Elsewhere:
     def _decide(self, item):
         """The answer for one photo. `proof` is "" only when nothing was left open."""
         ending = _one_ending(item.folded)
-        if item.state == "there" or item.state == "apart":
+        if item.state == "there" or item.state == "apart" and not (     # only when nothing was left to ask
+                self.late or self.unread.get(ending) or self.blind):
             why = None
             for row in item.rows:
                 self.found[row.key] = item.path
@@ -8364,6 +8362,12 @@ def _even_name(folded):
     return os.path.splitext(folded)[0] + _one_ending(folded)
 
 
+def _not_listed(planned, args):
+    """What of the run's folders could not be listed: a photo that is gone from its place may lie there."""
+    return [error.partition("ERROR scan ")[2] for error in planned.errors if error.startswith("ERROR scan ")] + list(
+        getattr(args, "gone_lines", None) or ())
+
+
 def _renamed_places(rows, converted, planned, every_row, statuses, args, log=None, asked=None,
                     proof=None):
     """{row.key: path}: the backup files whose source is gone from its place while the photo lies
@@ -8404,8 +8408,8 @@ def _renamed_places(rows, converted, planned, every_row, statuses, args, log=Non
         lines = _Lines(args, planned)
 
         def is_poor(path, row):
-            return (lines.place(path)[1] is not None and not _is_under(path, os.path.dirname(row.source_path))
-                    and (lines.barred(path) or lines.put_apart(path, row.source_path)))
+            return lines.place(path)[1] is not None and (
+                lines.barred(path) or lines.put_apart(path, row.source_path))
 
         def note(places, poor_ones, row, path):
             if row.key not in places:
@@ -8465,9 +8469,7 @@ def _renamed_places(rows, converted, planned, every_row, statuses, args, log=Non
             coming = {os.path.normcase(status.planned.src) for status in statuses
                       if status.status in (ST_NEW, ST_CHANGED) and _will_copy(status, args)}
             elsewhere = _Elsewhere(ask, every_row, converted, taken, coming, own, is_poor, args, log)
-            elsewhere.run(listed, planned.beside, guessed, [error.partition("ERROR scan ")[2] for error in planned.errors
-                                                   if error.startswith("ERROR scan ")]
-                          + list(getattr(args, "gone_lines", None) or ()))
+            elsewhere.run(listed, planned.beside, guessed, _not_listed(planned, args))
             for row in ask:
                 if row.key in elsewhere.found:
                     places[row.key] = elsewhere.found[row.key]
@@ -8657,6 +8659,19 @@ def _read_said(catalog, what, args):
         return {}
 
 
+def _write_blind(catalog, args, not_listed):
+    """Since which day the runs over these sources could not list every folder, so that nothing leaves the backup
+    for being gone; forgotten by the first one that could. A run in which nothing changed writes nothing."""
+    before = _read_said(catalog, "blind", args)
+    if bool(before) != bool(not_listed):
+        key = _said_key("blind", args)
+        if not_listed:
+            catalog.set_meta(key, json.dumps({"since": f"{datetime.now():%Y-%m-%d}"}))
+        else:
+            catalog.conn.execute("DELETE FROM meta WHERE k=?", (key,))
+        catalog.commit()
+
+
 def _write_said(catalog, what, args, counts):
     text = json.dumps(_said_now(counts), sort_keys=True) if counts else None
     if text != catalog.meta(_said_key(what, args)):
@@ -8670,12 +8685,13 @@ def _write_said(catalog, what, args, counts):
 def _orphan_reason(reason, row, renamed, proof):
     """The one gate before the mirror's trash and orphans\\ (v0.14.3): a source that is not at its place is
     `source_missing` only when it is proven that its photo lies nowhere else (`proof`, _Elsewhere); `renamed` when
-    it was found; else `unproven`: not asked, not readable, not to be told apart. That copy stays."""
+    it was found; else `unproven`: not asked, not readable, not to be told apart. That copy stays. `proof` is None
+    in a plain backup, which takes nothing out and asks nothing."""
     if reason != "source_missing":
         return reason
     if row.key in renamed:
         return "renamed"
-    return reason if proof.get(row.key) == "" else "unproven"
+    return reason if proof is None or proof.get(row.key) == "" else "unproven"
 
 
 def _find_orphans(rows, statuses, prefixes, used_keys, sources=None, states=None, renamed=None,
@@ -8690,8 +8706,7 @@ def _find_orphans(rows, statuses, prefixes, used_keys, sources=None, states=None
     as JXL, and a TIFF copy its JXL replaces, count as planned (extra_keys).
     `renamed` (_renamed_places): one that is gone from its place and lies at another one
     that this run does not take is `renamed`, not gone, as long as it is there. `gone`
-    (_gone_prefixes): the backup of a listed folder that is not there is `line_gone`. `proof`: _orphan_reason;
-    None: not asked yet."""
+    (_gone_prefixes): the backup of a listed folder that is not there is `line_gone`. `proof`: _orphan_reason."""
     planned_keys = {status.planned.rel.casefold() for status in statuses}
     planned_keys.update(key for status in statuses for key in status.extra_keys)
     orphans = []
@@ -8711,8 +8726,8 @@ def _find_orphans(rows, statuses, prefixes, used_keys, sources=None, states=None
                 if states is not None:
                     states[row.source_path] = state
             reason = ORPHAN_REASONS[state]
-            if proof is not None:
-                reason = _orphan_reason(reason, row, renamed or {}, proof)
+            if renamed is not None:
+                reason = _orphan_reason(reason, row, renamed, proof)
                 if reason == "renamed" and _source_state(renamed[row.key]) != SOURCE_PRESENT:
                     reason = "unproven"         # it was there a moment ago
         orphans.append((reason, row))
@@ -12720,7 +12735,7 @@ def _run_backup(args, log, stamp, plan_fn=None, mirror=None, plan_extra=None):
     originals = []
     notes = {}
     came = {}
-    said = {"chosen": {}, "stays": {}}
+    said = {"chosen": {}, "stays": {}, "blind": {}}
     candidates = {}
     try:
         read_only_catalog = _Catalog(dest, create=False, readonly=True)
@@ -12746,7 +12761,7 @@ def _run_backup(args, log, stamp, plan_fn=None, mirror=None, plan_extra=None):
             originals = read_only_catalog.originals_rows()
             notes = read_only_catalog.source_notes()
             came = read_only_catalog.came_notes()
-            said = {what: _read_said(read_only_catalog, what, args) for what in ("chosen", "stays")}
+            said = {what: _read_said(read_only_catalog, what, args) for what in ("chosen", "stays", "blind")}
         except sqlite3.Error as exc:
             message = f"cannot read catalog {read_only_catalog.path}: {exc}"
             print(message, file=sys.stderr)
@@ -12972,13 +12987,14 @@ def _run_backup(args, log, stamp, plan_fn=None, mirror=None, plan_extra=None):
     # reuses the answers of the first, one question per orphan instead of two.
     # With --move-orphans every source is asked again, right before the copy.
     orphan_states = {}
-    renamed, asked_places, proof = {}, set(), _Proof()
+    renamed, asked_places = {}, set()
+    proof = _Proof() if mirror is not None or args.move_orphans else None
     tentative_orphans = (_find_orphans(rows, statuses, prefixes, tentative_used, planned.sources,
                                        orphan_states, gone=gone_prefixes)
                          if rows and resume is None else [])
     renamed = _renamed_places([row for reason, row in tentative_orphans
                                if reason == "source_missing"], converted, planned, rows, statuses, args,
-                              log, asked_places, proof)
+                              log if proof is not None else None, asked_places, proof)
     tentative_orphans = [(_orphan_reason(reason, row, renamed, proof), row) for reason, row in tentative_orphans]
     extra_lines = []
     lists = [(os.path.basename(log_paths["plan"]), "every planned file and what happens to it")]
@@ -13218,6 +13234,7 @@ def _run_backup(args, log, stamp, plan_fn=None, mirror=None, plan_extra=None):
     if mirror is not None:
         mirror.renamed, mirror.gone_prefixes, mirror.takes = renamed, gone_prefixes, takes
         mirror.asked_places, mirror.proof = asked_places, proof
+        mirror.not_listed, mirror.blind_since = _not_listed(planned, args), said["blind"].get("since")
         mirror.said, mirror.notices, mirror.converted = said["stays"], behind_lines, converted
         mirror_lines, freed = mirror.review(planned, statuses, rows, prefixes, tentative_orphans,
                                             tentative_used, listings, dest, log, possible,
@@ -13643,7 +13660,8 @@ def _run_backup(args, log, stamp, plan_fn=None, mirror=None, plan_extra=None):
                 quiet.notes.pop(key, None)
                 catalog.forget_notes(key, status.recorded_sha256)
         catalog.commit()
-        proof.keep()
+        if proof is not None:
+            proof.keep()
         if resume is None:              # the run that planned has said it
             _note_came(catalog, statuses, candidates, rows_by_key, converted, came, tentative_orphans,
                        renamed, takes, mirror.follows if mirror is not None else None)
@@ -13866,7 +13884,9 @@ def _run_backup(args, log, stamp, plan_fn=None, mirror=None, plan_extra=None):
             if chosen_text:
                 log.out(chosen_text)
             _write_said(catalog, "chosen", args, chosen_now)
+            _write_blind(catalog, args, _not_listed(planned, args))
             if mirror is not None:
+                mirror.blind_since = mirror.blind_since or f"{datetime.now():%Y-%m-%d}"
                 _write_said(catalog, "stays", args, mirror.stay_counts())
         if gone_lines:
             log.out(gone_text)

@@ -697,6 +697,7 @@ class MirrorJob:
         self.follow = [_fold(folder) for folder in getattr(args, "follow", None) or ()]
         self.renamed = {}                   # {row.key: where its source is now} (_run_backup sets these)
         self.proof = {}                     # {row.key: "" when proven gone, else why not} (selective_backup._Elsewhere)
+        self.not_listed, self.blind_since = [], None    # what of the run's folders could not be listed, since when
         self.asked_places = set()           # the keys of `renamed` that no date told (selective_backup._Elsewhere)
         self.gone_prefixes = []             # where the backup keeps the listed folders that are gone
         self.gone_lines = list(getattr(backend_args, "gone_lines", None) or ())
@@ -824,6 +825,21 @@ class MirrorJob:
         lines = [""] + _wrap(text + (f". {_n(old)} of these shoots as last time; new:" if old else ":"), indent=2)
         return lines + self._stay_lines(staying, only=fresh) + _wrap(todo, indent=2)
 
+    def _blind_lines(self):
+        """What could not be listed: until it can, no copy leaves for being gone, in no line."""
+        if not self.not_listed:
+            return []
+        since = f", since {self.blind_since}" if self.blind_since else ""
+        one = len(self.not_listed) == 1
+        lines = ["", f"  !! NOTHING WAS TAKEN OUT FOR BEING GONE{since}: "
+                     f"{'this' if one else 'these'} could not be read or {'is' if one else 'are'} not there"]
+        for what in self.not_listed[:MIRROR_SUMMARY_LINES]:
+            lines += _wrap(what, indent=5)
+        if len(self.not_listed) > MIRROR_SUMMARY_LINES:
+            lines.append(f"     ... and {_n(len(self.not_listed) - MIRROR_SUMMARY_LINES)} more (the log)")
+        return lines + _wrap("A photo that is not at its place may lie there. The first run that can read every folder "
+                             "takes out what is gone.", indent=5)
+
     def _unproven_lines(self):
         """What is not at its place and stays, because it is not proven that its photo is gone."""
         items = [item for item in self._items("keep") if item.note == _UNPROVEN]
@@ -835,7 +851,8 @@ class MirrorJob:
         return [""] + _wrap(f"{_files(len(items))} ({_size(sum(item.size for item in items))}) {'is' if one else 'are'} "
                             f"not at {'its' if one else 'their'} place on the source and "
                             f"{'STAYS' if one else 'STAY'}: it is not proven that "
-                            f"{'its photo is' if one else 'their photos are'} gone. Why: {'; '.join(why for why, _count in whys.most_common(3))}. The names: STAYS in "
+                            f"{'its photo is' if one else 'their photos are'} gone. Why: "
+                            f"{'; '.join(why for why, _count in whys.most_common(3))}. The names: STAYS in "
                             f"the log.", indent=2)
 
     def _items(self, *actions):
@@ -1403,8 +1420,9 @@ class MirrorJob:
             lines += _wrap(self.trash_problem, indent=5)
         errored = [line for line in self.lines if line.errors]
         if errored:
-            lines += ["", "  !! READ ERRORS: these lines remove nothing in this run (see the log):"]
+            lines += ["", "  !! READ ERRORS in these lines (see the log):"]
             lines += [f"     {_short(line.name, 74)}" for line in errored[:MIRROR_SUMMARY_LINES]]
+        lines += self._blind_lines()
         if self.over_limit:
             lines += ["", f"  !! CHECK: these lines would remove or replace more than "
                           f"{MIRROR_MAX_DELETE_PERCENT}% of their files"]
@@ -1915,7 +1933,7 @@ class MirrorJob:
         if self.purged[0] or self.purged[2]:
             lines.append(_table_line("trash deleted for good", self.purged[0], self.purged[1]))
         lines.append(_table_line("errors", errors + self.purged[2] + info.get("errors", 0)))
-        lines += self._staying_lines(done=True) + self._unproven_lines()
+        lines += self._blind_lines() + self._staying_lines(done=True) + self._unproven_lines()
         if self.gone_lines:
             lines += ["", "  !! LISTED FOLDERS GONE, nothing of their backup was touched:"]
             lines += [f"     {folder}" for folder in self.gone_lines[:MIRROR_SUMMARY_LINES]]
