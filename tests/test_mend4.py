@@ -4,11 +4,13 @@ import csv
 import os
 import random
 import shutil
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 from conftest import latest_csv, latest_log, snapshot
-from test_mend import answers, closed_console, held, manifest, mirror, place  # noqa: F401
+from test_mend import closed_console, manifest, mirror, place, sql  # noqa: F401
+from test_mend import held as held_below
 
 import mirror_backup as mir
 import selective_backup as sb
@@ -42,6 +44,10 @@ def env(tmp_path, capsys, monkeypatch):
         photo(src / OTHER / f"IMG_{n:04d}.NEF", n)
     return SimpleNamespace(root=tmp_path, src=src, dest=tmp_path / "dest", logs=tmp_path / "logs", capsys=capsys,
                            man=tmp_path / "manifest.csv")
+
+
+def held(env, folder=SHOOT):
+    return held_below(env, folder)
 
 
 def ids(root):
@@ -315,6 +321,25 @@ def test_row11_what_is_deleted_leaves_the_first_night(env, dates, how):
     assert not lost(env) and b"<000008>" not in ids(place(env))
 
 
+def test_row11_deleted_from_a_shoot_joined_with_one_of_its_names(env):
+    """The other shoot has photos of the same names, never copied: they do not stand for what was deleted."""
+    for n in range(1, 11):
+        photo(env.src / OTHER / f"DSC_{n:04d}.NEF", 200 + n)
+    export(env, 1, shoot=OTHER)
+    manifest(env, ("2025", "1+", "", ""))
+    nights(env, 1)
+    export(env, 1, 2, 3)
+    nights(env, 1)
+    hours(env)
+    for n in range(4, 8):
+        (env.src / SHOOT / f"DSC_{n:04d}.NEF").rename(env.src / OTHER / f"DSC_{n:04d} (2).NEF")
+    for n in range(8, 11):
+        (env.src / SHOOT / f"DSC_{n:04d}.NEF").unlink()
+    nights(env)
+    assert {name for name in held(env) if name.startswith("DSC") and name.endswith("NEF")} == {
+        f"DSC_{n:04d}.NEF" for n in range(1, 8)}
+
+
 @pytest.mark.parametrize("size", [None, 90_000])
 def test_row12_a_deleted_shoot_and_others_with_its_names(env, size):
     """Never chosen, never copied, and the same file names: the numbers of a camera come round."""
@@ -328,10 +353,8 @@ def test_row12_a_deleted_shoot_and_others_with_its_names(env, size):
     for shoot in ("2025/B", "2025/Roll 12"):        # these copies are of other shoots
         shutil.rmtree(place(env) / shoot)
     with_copies = {"2025/A", "2025/Roll 1"}
-    sql = "DELETE FROM files WHERE rel LIKE ?"
-    from test_mend import sql as run_sql
     for shoot in ("B", "Roll 12"):
-        run_sql(env, sql, (f"%\\{shoot}\\%",))
+        sql(env, "DELETE FROM files WHERE rel LIKE ?", (f"%\\{shoot}\\%",))
     for shoot in with_copies:
         shutil.rmtree(env.src / shoot)
     nights(env)         # a new file of its name and size could be the chosen one, moved: it leaves the night after
@@ -394,6 +417,85 @@ def test_row16_nothing_is_read_where_nothing_is_gone(env, monkeypatch):
     assert not lost(env) and "ASKED" not in latest_log(env.logs)
 
 
+def test_row12_a_sidecar_leads_nowhere(env):
+    """The same settings lie beside photos of the same names in many shoots."""
+    for shoot, first in ((SHOOT, 1), ("2025/Never chosen", 300)):
+        for n in range(1, 11):
+            if first > 1:
+                photo(env.src / shoot / f"DSC_{n:04d}.NEF", first + n)
+            photo(env.src / shoot / f"DSC_{n:04d}.xmp", 777)
+    export(env, 1, shoot="2025/Never chosen")
+    manifest(env, ("2025", "1+", "", ""))
+    nights(env, 1)
+    export(env, 1, 2, 3)
+    nights(env, 1)
+    hours(env, 2, "2025/Never chosen")
+    shutil.rmtree(env.src / SHOOT)
+    nights(env)
+    assert not [name for name in held(env) if name.endswith(".NEF")]
+
+
+def moved_inside(env, folder, numbers):
+    (env.src / SHOOT / folder).mkdir()
+    for n in numbers:
+        (env.src / SHOOT / f"DSC_{n:04d}.NEF").rename(env.src / SHOOT / folder / f"DSC_{n:04d}.NEF")
+
+
+@pytest.mark.parametrize("dates_first", [True, False])
+@pytest.mark.parametrize("mode", ["1", "1+"])
+@pytest.mark.parametrize("policy", ["disk", "selection"])
+@pytest.mark.parametrize("folder, numbers", [("_Rejected", range(5, 11)), ("Day 1", range(1, 8)), ("_OUTTAKES", (5, 6))])
+def test_row17_moved_inside_the_shoot(env, folder, numbers, policy, mode, dates_first):
+    """Some photos go into a folder of the shoot, before or after the dates are changed. In a line without the + it
+    had come whole through a wider one."""
+    backed_up(env, policy)
+    if mode == "1":
+        manifest(env, ("2025", "1", "", "disk"))
+        policy = "disk"
+    for step in (0, 1):
+        if (step == 0) == dates_first:
+            hours(env)
+        else:
+            moved_inside(env, folder, numbers)
+        nights(env)
+    if mode == "1+" or folder != "_OUTTAKES":       # rejects of a line without the + leave, as ever
+        assert not lost(env)
+
+
+@pytest.mark.parametrize("dates_first", [True, False])
+@pytest.mark.parametrize("policy", POLICIES)
+@pytest.mark.parametrize("new", ["2026/" + SHOOT[5:], "2026/Aso"])
+def test_row18_into_a_year_that_is_newly_listed(env, policy, dates_first, new):
+    backed_up(env, policy)
+    if dates_first:
+        hours(env)
+        nights(env, 1)
+    move(env, new)
+    manifest(env, ("2025", "1+", "", policy), ("2026", "1+", "", policy))
+    nights(env)
+    if not dates_first:
+        hours(env, shoot=new)
+        nights(env)
+    assert not lost(env)
+
+
+def test_row19_moved_out_and_back(env):
+    """To a new year in no line: the copies wait there. To any other place: gone, and what comes back is a new shoot."""
+    backed_up(env)
+    hours(env)
+    move(env, "2026/Aso")
+    nights(env)
+    move(env, SHOOT + " FINAL", "2026/Aso")
+    nights(env)
+    assert not lost(env)
+    move(env, "../Elsewhere/Aso", SHOOT + " FINAL")
+    nights(env, 1)
+    assert held(env) == set()
+    move(env, SHOOT, "../Elsewhere/Aso")
+    nights(env)
+    assert {f"DSC_{n:04d}.NEF" for n in (1, 2, 3)} <= held(env)
+
+
 @pytest.mark.parametrize("dates", [hours, clock_longer])
 def test_move_orphans_asks_too(env, dates):
     def run():
@@ -410,6 +512,71 @@ def test_move_orphans_asks_too(env, dates):
     apart = [path.name for path in (env.dest / "_photo_backup").rglob("*.NEF") if "orphans" in path.parts]
     # the chosen ones a program wrote into are copied new: their old versions go
     assert set(apart) == {"DSC_0008.NEF"} | ({f"DSC_{n:04d}.NEF" for n in (1, 2, 3)} if dates is clock_longer else set())
+
+
+@pytest.mark.parametrize("dates", [hours, clock, clock_longer])
+@pytest.mark.parametrize("how", ["FINAL", "Aso", "year"])
+def test_photos_kept_as_jxl(env, dates, how, monkeypatch):
+    """Their copy has other bytes than they: the catalog's SHA-256 of the JPEG tells, or their names and sizes."""
+    fake = Path(__file__).with_name("fake_jxlphoto.py")
+    for old in list((env.src / SHOOT).rglob("*.*")):
+        if old.is_file():
+            old.unlink()
+    monkeypatch.setitem(globals(), "photos", lambda env, shoot=SHOOT: sorted((env.src / shoot).glob("*.JPG")))
+
+    def picture(shoot, n, uid):
+        path = env.src / shoot / f"IMG_{n:04d}.JPG"
+        photo(path, uid, 80_000 + (uid if dates is clock else 0))
+        data = path.read_bytes()
+        path.write_bytes(b"\xff\xd8\xff" + data[3:])
+        os.utime(path, ns=(WHEN + uid * 60 * 10 ** 9,) * 2)
+
+    def run(count=1):
+        for _ in range(count):
+            assert mirror(env, "--jxlphoto", fake) == 0, env.text
+    (env.src / "2026").mkdir()
+    for n in range(1, 9):
+        picture(SHOOT, n, 700 + n)
+        picture("2025/Other", n, 800 + n)          # the same names and sizes, never copied
+    export(env, 1, shoot="2025/Other")
+    with open(env.man, "w", encoding="utf-8", newline="") as handle:
+        handle.write(f"Folder,Mode,Originals,Mirror,Jpeg\n{env.src / '2025'},1+,,,jxl\n{env.src / '2026'},1+,,,jxl\n")
+    run()
+    photo(env.src / SHOOT / "_EXPORT/IMG_0001_v1.jpg", 101)
+    run()
+    copies = {name for name in held(env) if name.endswith(".JPG.jxl")}
+    assert len(copies) == 8, (held(env), latest_log(env.logs)[-3000:])
+    for path in photos(env):
+        data = path.read_bytes()
+        if dates is not hours:
+            path.write_bytes(data[:40] + b"\1" * (57 if dates is clock_longer else 8) + data[40 + 8 * (dates is clock):])
+        os.utime(path, ns=(path.stat().st_mtime_ns + 5 * HOUR,) * 2)
+    run()
+    (env.src / SHOOT / "IMG_0008.JPG").unlink()
+    RENAMES[how](env)
+    run(2)
+    assert {name for name in held(env)} >= copies - {"IMG_0001.JPG.jxl", "IMG_0008.JPG.jxl"}
+    assert "IMG_0008.JPG.jxl" not in held(env)
+
+
+def test_what_an_earlier_version_took_out_can_be_put_back(env, monkeypatch):
+    """docs/whats_new.md: from the trash to the shoot's name of today; the mirror leaves it there."""
+    backed_up(env)
+    hours(env)
+    move(env, SHOOT + " FINAL")
+    with monkeypatch.context() as old:
+        old.setattr(sb._Elsewhere, "search", lambda *_args: None)
+        old.setattr(sb._Elsewhere, "outside", lambda *_args: None)
+        nights(env, 1)
+    assert len(lost(env)) == 7
+    trash = next((env.dest / "_photo_backup/trash").iterdir())
+    for path in list(trash.rglob("*.NEF")):
+        shutil.copy2(path, place(env) / (SHOOT + " FINAL") / path.name)
+    nights(env)
+    assert not lost(env)
+    export(env, 8, shoot=SHOOT + " FINAL")
+    nights(env)
+    assert not lost(env)
 
 
 def test_a_piece_is_found_where_a_program_moved_it(tmp_path):

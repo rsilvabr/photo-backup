@@ -57,7 +57,7 @@ from concurrent.futures import (FIRST_COMPLETED, ThreadPoolExecutor, TimeoutErro
 from dataclasses import dataclass, field, replace as _replace_fields
 from datetime import datetime, timedelta, timezone
 
-__version__ = "0.14.2"
+__version__ = "0.14.3"
 
 # ---- Export folders -------------------------------------------------------
 EXPORT_NAME_CONTAINS = "export"     # a folder whose name contains this (any case) is an export folder
@@ -7609,7 +7609,8 @@ class _Elsewhere:
         self.went, self.gone, self.pieces, self.hashes = {}, {}, {}, {}
         self.far, self.asked, self.started, self.said = _ASK_FAR_MAX, 0, time.monotonic(), time.monotonic()
         self.rows = [row for row in rows if row.key not in places]
-        self.settings = _fold_set(SIDECAR_EXTENSIONS + AUTO_UPDATE_EXTENSIONS)
+        self.settings = {ext.casefold() for ext in (*SIDECAR_EXTENSIONS, *AUTO_UPDATE_EXTENSIONS)}
+        self.raws = {ext.casefold() for ext in RAW_EXTENSIONS}
         self.stems = {}
         for row in rows:
             self.stems.setdefault(os.path.splitext(os.path.normcase(row.source_path))[0], []).append(row)
@@ -7652,8 +7653,10 @@ class _Elsewhere:
             self.said = time.monotonic()
         copy = os.path.join(self.dest, row.rel)
         try:
-            if row.key in self.converted:       # its copy is a JXL: only the whole file tells
-                return size == old_size and self._same_hash(self.converted[row.key].source_sha256, path, size)
+            if row.key in self.converted:       # its copy is a JXL: only the whole file tells, unless
+                if size != old_size:            # a program wrote something small into it
+                    return None if abs(size - old_size) <= _PIECE_AROUND else False
+                return self._same_hash(self.converted[row.key].source_sha256, path, size)
             settings = self.is_settings(row)
             if settings or size == old_size <= _PIECE_AROUND:
                 if size != old_size or size > _PIECE_FAR:
@@ -7748,12 +7751,16 @@ class _Elsewhere:
             short[0].isdigit() and long[:at][-1:].isdigit())
 
     def _sweep(self, rows, folder, listed):
-        """The files of the same names in the folder their neighbours went to, whatever was written into them."""
+        """The files of the same names in the folder their neighbours went to, whatever was written into them. A
+        RAW of another size is asked: nobody draws in it, so another picture is another photo (two shoots joined)."""
         names = {there[0].casefold(): there for there in listed.get(folder, ((),))[0]}
         for row in rows:
-            there = names.get(_source_facts(row, self.converted)[0])
+            folded, size, _date = _source_facts(row, self.converted)
+            there = names.get(folded)
             if (row.key not in self.found and there is not None and self._free(there)
-                    and not self.own(os.path.normcase(there[1]))):
+                    and not self.own(os.path.normcase(there[1]))
+                    and (there[2] == size or row.key in self.converted
+                         or os.path.splitext(folded)[1] not in self.raws or self.same(row, there, True) is not False)):
                 self._note(row, there, "the same name, where the others of its folder went", False)
 
     def _neighbours(self, groups, listed):
@@ -7780,7 +7787,8 @@ class _Elsewhere:
         """What lay beside a photo under its name (a sidecar, the camera's JPEG) went along with it."""
         for rows in self.stems.values():
             tops = {os.path.splitext(path)[0] for path in (
-                self.found.get(row.key) or self.places.get(row.key) for row in rows) if path}
+                self.found.get(row.key) or self.places.get(row.key) for row in rows
+                if not self.is_settings(row)) if path}
             for row in rows if tops else ():
                 if row.key in self.found or row.key in self.places:
                     continue
@@ -7875,20 +7883,26 @@ class _Elsewhere:
                 if (there[0].casefold() == os.path.basename(row.source_path).casefold() and self._free(there)
                         and not self.own(os.path.normcase(there[1]))):
                     places.setdefault(os.path.normcase(os.path.dirname(there[1])), []).append((row, there))
-        half = (len(group) + 1) // 2
-        order = sorted(((not self._alike(folder, to), -len(pairs), to) for to, pairs in places.items()))
+        half, doubtful = (len(group) + 1) // 2, []
+        order = sorted((not self._alike(folder, to), -len(pairs), to) for to, pairs in places.items())
         for other, count, to in order[:200]:
             if other and -count < half:
                 continue
-            sample = sorted(places[to], key=lambda pair: (self.is_settings(pair[0]), -pair[1][2]))[:3]
-            sample = [pair for pair in sample if not self.is_settings(pair[0])] or sample
-            answers = [(self.same(row, there, True), os.path.splitext(there[0])[1].casefold() in RAW_EXTENSIONS
+            photos = [(row, there) for row, there in places[to] if not self.is_settings(row)]
+            sample = sorted(photos or places[to], key=lambda pair: -pair[1][2])[:3]
+            answers = [(self.same(row, there, True), os.path.splitext(there[0])[1].casefold() in self.raws
                         and row.key not in self.converted) for row, there in sample]
-            if ((all if self.is_settings(sample[0][0]) else any)(same for same, _raw in answers)
-                    or not other and not any(same is False and raw for same, raw in answers)
-                    or all(same is None for same, _raw in answers) and -count >= min(3, len(group))):
+            sizes = {there[2] for row, there in photos if there[2] == _source_facts(row, self.converted)[1]}
+            if (len(sizes) > 1          # the same names with the same sizes, each of its own: no chance
+                    or (any if photos else all)(same for same, _raw in answers)
+                    or not other and not any(same is False and raw for same, raw in answers)):
                 self._leads(sample[0][0], sample[0][1][1])
                 self._sweep(group, to, listed)
+            elif all(same is None for same, _raw in answers) and -count >= 3:
+                doubtful.append((sample[0], to))
+        for (row, there), to in doubtful if folder not in self.went else ():
+            self._leads(row, there[1])
+            self._sweep(group, to, listed)
 
     def _changed(self, group, facts, by_name):
         """One file that a program wrote into, and that lies elsewhere under its name."""
