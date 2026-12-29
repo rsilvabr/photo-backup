@@ -34,6 +34,7 @@ import errno
 import functools
 import gzip
 import hashlib
+import heapq
 import io
 import json
 import math
@@ -7584,7 +7585,418 @@ def _one_ending(folded):
     return {".jpeg": ".jpg", ".tiff": ".tif"}.get(ending, ending)
 
 
-def _renamed_places(rows, converted, planned, every_row, statuses, args):
+_PIECE = 256                        # bytes of a piece of a photo that is looked for in another file
+_PIECES = 3                         # ... so many of them, from the middle of the photo
+_PIECE_AROUND = 64 * 1024           # a program that writes dates or tags into a photo moves its picture by less
+_PIECE_FAR = 8 * 1024 * 1024        # sizes further apart than this: looked for at both ends of the way only
+_ASK_FAR_MAX = 2000                 # files of another name asked outside the neighbourhood, the nearest first
+
+
+class _Elsewhere:
+    """Where the photo of a backup file may lie that is gone from its place and that its date does not tell any
+    more (v0.14.3): its dates were changed -- a clock set right, a time zone, a program that wrote into it --
+    and then it, its folder or its shoot got another name. "Gone" needs a proof: a file of its name and size,
+    or of its size, is asked for its bytes; what cannot be told apart, or not be read, keeps the copy.
+    One whose size changed as well is known by a piece of its picture, or by the folder its neighbours went to.
+    Files this run takes, and those the backup has a copy of (`own`), are no such place."""
+
+    def __init__(self, rows, places, sure, converted, taken, own, is_poor, args, log):
+        self.places, self.converted, self.taken, self.own = places, converted, taken, own
+        self.is_poor, self.dest, self.log = is_poor, os.path.abspath(args.dest), log
+        self.hash_left = getattr(args, "check_gb", CHECK_MAX_GB) * 1e9 or float("inf")
+        self.found, self.groups = {}, {}        # {row.key: path}; {(old folder, new folder, why): [names]}
+        self.claimed = {os.path.normcase(path) for path in sure}     # known to be the photo of another copy
+        self.went, self.gone, self.pieces, self.hashes = {}, {}, {}, {}
+        self.far, self.asked, self.started, self.said = _ASK_FAR_MAX, 0, time.monotonic(), time.monotonic()
+        self.rows = [row for row in rows if row.key not in places]
+        self.settings = _fold_set(SIDECAR_EXTENSIONS + AUTO_UPDATE_EXTENSIONS)
+        self.stems = {}
+        for row in rows:
+            self.stems.setdefault(os.path.splitext(os.path.normcase(row.source_path))[0], []).append(row)
+            if row.key in places and not self.is_settings(row):
+                self._leads(row, places[row.key])
+
+    @staticmethod
+    def folder(row):
+        return os.path.normcase(os.path.dirname(row.source_path))
+
+    def is_settings(self, row):
+        """Whether a file is a sidecar or a program's settings: the same bytes in many shoots, no proof of a photo."""
+        return os.path.splitext(_source_facts(row, self.converted)[0])[1] in self.settings
+
+    def _leads(self, row, path):
+        """The folder of a row went to that of `path`: its neighbours are looked for there by their names."""
+        self.went.setdefault(self.folder(row), set()).add(os.path.normcase(os.path.dirname(path)))
+
+    def rest(self):
+        return [row for row in self.rows if row.key not in self.found]
+
+    def is_gone(self, folder):
+        """Whether a folder itself is proven not to be there any more."""
+        if folder not in self.gone:
+            self.gone[folder] = _source_state(folder) == SOURCE_MISSING
+        return self.gone[folder]
+
+    # -- the bytes -----------------------------------------------------------------------------
+    def same(self, row, there, named):
+        """True: this file is, or holds, the photo of the copy; False: it is another one; None: that cannot be
+        told, or not be read."""
+        _name, path, size, mtime_ns = there
+        _folded, old_size, old_date = _source_facts(row, self.converted)
+        if size == old_size and abs(_db_ns(mtime_ns) - old_date) <= (
+                int(MTIME_TOLERANCE_S * 1_000_000_000) if named else _NAME_DATE_NS):
+            return True
+        self.asked += 1
+        if time.monotonic() - self.said >= PROGRESS_EVERY_S:
+            print(f"Looking for photos that are not at their place any more: {_num(self.asked)} files asked")
+            self.said = time.monotonic()
+        copy = os.path.join(self.dest, row.rel)
+        try:
+            if row.key in self.converted:       # its copy is a JXL: only the whole file tells
+                return size == old_size and self._same_hash(self.converted[row.key].source_sha256, path, size)
+            settings = self.is_settings(row)
+            if settings or size == old_size <= _PIECE_AROUND:
+                if size != old_size or size > _PIECE_FAR:
+                    return False
+                if self._read(copy, 0, size + 1) == self._read(path, 0, size + 1):
+                    return True
+                return None if named and not settings else False
+            return self._same_picture(row.key, copy, old_size, path, size)
+        except OSError as exc:
+            if _group_file_state(copy) == "gone":
+                return False                    # the backup has no copy to lose
+            self.log.log(f"NOT READ {path}: {exc}; whether it is the photo of {row.rel} is not known")
+            return None
+
+    @staticmethod
+    def _read(path, at, count):
+        with open(_io(path), "rb") as handle:
+            handle.seek(at)
+            return handle.read(count)
+
+    def _same_hash(self, sha256, path, size):
+        key = os.path.normcase(path)
+        if key not in self.hashes:
+            if not sha256 or size > self.hash_left:
+                return None
+            self.hash_left -= size
+            self.hashes[key] = _sha256_file(path)
+        return self.hashes[key] == sha256
+
+    def _same_picture(self, key, copy, old_size, path, size):
+        if key not in self.pieces:
+            self.pieces[key] = found = []
+            with open(_io(copy), "rb") as handle:
+                for part in (50, 35, 65, 80, 25, 90, 42, 58, 73):
+                    at = old_size * part // 100
+                    handle.seek(at)
+                    piece = handle.read(_PIECE)
+                    # black, white or empty tells nothing
+                    if len(piece) == _PIECE and len(set(piece)) >= 16 and len(found) < _PIECES:
+                        found.append((at, piece))
+        if not self.pieces[key]:
+            return None
+        moved = size - old_size
+        around = _PIECE_AROUND if moved else 4096
+        with open(_io(path), "rb") as handle:
+            for at, piece in self.pieces[key]:
+                ways = [(min(at, at + moved), max(at, at + moved))] if abs(moved) <= _PIECE_FAR else [
+                    (at, at), (at + moved, at + moved)]
+                for first, last in ways:
+                    first = max(0, first - around)
+                    handle.seek(first)
+                    if last + around > first and piece in handle.read(last + around + _PIECE - first):
+                        return True
+        return False
+
+    # -- the places ----------------------------------------------------------------------------
+    def _free(self, there):
+        """Whether a file can be the photo of a copy that is gone from its place: not taken, not known as
+        another one's, no copy of its own."""
+        key = os.path.normcase(there[1])
+        return key not in self.taken and key not in self.claimed and not self.own(key, there[2], _db_ns(there[3]))
+
+    def _note(self, row, there, why, sure):
+        self.found[row.key] = there[1]
+        if sure:
+            self.claimed.add(os.path.normcase(there[1]))
+            if not self.is_settings(row):
+                self._leads(row, there[1])
+        self.groups.setdefault((os.path.dirname(row.source_path), os.path.dirname(there[1]), why), []).append(
+            f"{os.path.basename(row.source_path)}"
+            + ("" if there[0].casefold() == os.path.basename(row.source_path).casefold() else f" = {there[0]}"))
+
+    def _alike(self, old, new):
+        """Whether `new` is the place of the folder `old`, which is gone, under a name that contains its own:
+        `250310_A` as `250310_A FINAL`, also with folders below it, or the same name in another year."""
+        rest = []
+        while os.path.dirname(old) != old and self.is_gone(os.path.dirname(old)):
+            rest.append(os.path.basename(old))
+            old = os.path.dirname(old)
+        for name in rest:
+            new, last = os.path.split(new)
+            if last != name:
+                return False
+        one, two = (re.sub(r"[\W_]+", "", os.path.basename(path)) for path in (old, new))
+        if len(one) < 3 or len(two) < 3:
+            return False
+        short, long = sorted((one, two), key=len)
+        if os.path.dirname(old) != os.path.dirname(new):
+            return one == two
+        at = long.find(short)
+        return at >= 0 and not (short[-1].isdigit() and long[at + len(short):][:1].isdigit()) and not (
+            short[0].isdigit() and long[:at][-1:].isdigit())
+
+    def _sweep(self, rows, folder, listed):
+        """The files of the same names in the folder their neighbours went to, whatever was written into them."""
+        names = {there[0].casefold(): there for there in listed.get(folder, ((),))[0]}
+        for row in rows:
+            there = names.get(_source_facts(row, self.converted)[0])
+            if (row.key not in self.found and there is not None and self._free(there)
+                    and not self.own(os.path.normcase(there[1]))):
+                self._note(row, there, "the same name, where the others of its folder went", False)
+
+    def _neighbours(self, groups, listed):
+        """The rest of the folders some files of which were found: with a folder went those below it and, as far
+        as it is gone too, the one above it."""
+        tops = set()
+        for old, places in self.went.items():
+            for new in places:
+                top, to = old, new
+                while (os.path.basename(top) == os.path.basename(to) and self.is_gone(top)
+                       and self.is_gone(os.path.dirname(top))):
+                    top, to = os.path.dirname(top), os.path.dirname(to)
+                if self.is_gone(top):
+                    tops.add((top, to))
+        for folder, group in groups.items():
+            for top, to in tops:
+                if folder == top or folder.startswith(top + os.sep):
+                    self.went.setdefault(folder, set()).add(to + folder[len(top):])
+            for to in sorted(self.went.get(folder, ())):
+                self._sweep(group, to, listed)
+        self._beside_a_photo(listed)
+
+    def _beside_a_photo(self, listed):
+        """What lay beside a photo under its name (a sidecar, the camera's JPEG) went along with it."""
+        for rows in self.stems.values():
+            tops = {os.path.splitext(path)[0] for path in (
+                self.found.get(row.key) or self.places.get(row.key) for row in rows) if path}
+            for row in rows if tops else ():
+                if row.key in self.found or row.key in self.places:
+                    continue
+                ending = os.path.splitext(row.source_path)[1]
+                for top in tops:
+                    name = (os.path.basename(top) + ending).casefold()
+                    there = next((there for there in listed.get(os.path.normcase(os.path.dirname(top)), ((),))[0]
+                                  if there[0].casefold() == name), None)
+                    if there is not None and self._free(there) and not self.own(os.path.normcase(there[1])):
+                        self._note(row, there, "beside its photo", False)
+                        break
+
+    def search(self, listed):
+        """Look for what is left of the rows among the files of `listed` ({folder: (files, ...)})."""
+        rows = self.rest()
+        if not rows:
+            return
+        facts = {row.key: _source_facts(row, self.converted) for row in rows}
+        names = {_even_name(facts[row.key][0]) for row in rows}
+        slots = {(_one_ending(folded), size // _PIECE_AROUND + step) for folded, size, _date in facts.values()
+                 for step in (-1, 0, 1) if size > _PIECE_AROUND}
+        small = {(_one_ending(folded), size) for folded, size, _date in facts.values() if size <= _PIECE_AROUND
+                 and os.path.splitext(folded)[1] not in self.settings}
+        by_name, by_size = {}, {}
+        for files, *_rest in listed.values():
+            for there in files:
+                folded, size = there[0].casefold(), there[2]
+                even, ending = _even_name(folded), _one_ending(folded)
+                slot = (ending, size // _PIECE_AROUND)
+                known = even in names
+                near = slot in slots if size > _PIECE_AROUND else (ending, size) in small
+                if (known or near) and self._free(there):
+                    if known:
+                        by_name.setdefault(even, []).append(there)
+                    if near:
+                        by_size.setdefault(slot, []).append(there)
+        groups = {}
+        for row in rows:
+            groups.setdefault(self.folder(row), []).append(row)
+        self._neighbours(groups, listed)
+        for folder, group in groups.items():
+            self._same_names(folder, group, facts, by_name, listed)
+            if self.is_gone(folder):
+                self._other_folder(folder, group, by_name, listed)
+            self._changed(group, facts, by_name)
+        self._neighbours(groups, listed)
+        inside = {}
+        for place in listed:
+            inside.setdefault(os.path.dirname(place), []).append(place)
+        for folder, group in groups.items():
+            self._other_names(folder, group, facts, by_size, listed, inside)
+        self._neighbours(groups, listed)
+
+    def _nearest(self, row, files):
+        """The files in the order they are asked: near the old place first, those among rejects last."""
+        old, went = self.folder(row) + os.sep, self.went.get(self.folder(row), ())
+
+        def order(there):
+            place = os.path.normcase(os.path.dirname(there[1]))
+            return (self.is_poor(there[1], row), place not in went,
+                    -len(os.path.commonprefix((old, place + os.sep))), there[1])
+        return sorted(files, key=order)
+
+    def _same_names(self, folder, group, facts, by_name, listed):
+        for row in group:
+            folded, size, _date = facts[row.key]
+            if row.key in self.found:
+                continue
+            perhaps = None
+            for there in self._nearest(row, [there for there in by_name.get(_even_name(folded), ())
+                                             if there[2] == size]):
+                if not self._free(there):
+                    continue
+                same = self.same(row, there, True)
+                if same:
+                    perhaps = there, True
+                    break
+                if same is None and perhaps is None:
+                    perhaps = there, False
+            if perhaps is not None:
+                self._note(row, perhaps[0], "the same name and size, another date" + (
+                    "" if perhaps[1] else "; its bytes do not tell"), perhaps[1])
+                if perhaps[1] and not self.is_settings(row) and not self.is_poor(perhaps[0][1], row):
+                    self._sweep(group, os.path.normcase(os.path.dirname(perhaps[0][1])), listed)
+
+    def _other_folder(self, folder, group, by_name, listed):
+        """A folder that is gone, and one that holds files of its names, all of them written into."""
+        group = [row for row in group if row.key not in self.found]
+        places = {}
+        for row in group:
+            for there in by_name.get(_even_name(os.path.basename(row.source_path).casefold()), ()):
+                if (there[0].casefold() == os.path.basename(row.source_path).casefold() and self._free(there)
+                        and not self.own(os.path.normcase(there[1]))):
+                    places.setdefault(os.path.normcase(os.path.dirname(there[1])), []).append((row, there))
+        half = (len(group) + 1) // 2
+        order = sorted(((not self._alike(folder, to), -len(pairs), to) for to, pairs in places.items()))
+        for other, count, to in order[:200]:
+            if other and -count < half:
+                continue
+            sample = sorted(places[to], key=lambda pair: (self.is_settings(pair[0]), -pair[1][2]))[:3]
+            sample = [pair for pair in sample if not self.is_settings(pair[0])] or sample
+            answers = [(self.same(row, there, True), os.path.splitext(there[0])[1].casefold() in RAW_EXTENSIONS
+                        and row.key not in self.converted) for row, there in sample]
+            if ((all if self.is_settings(sample[0][0]) else any)(same for same, _raw in answers)
+                    or not other and not any(same is False and raw for same, raw in answers)
+                    or all(same is None for same, _raw in answers) and -count >= min(3, len(group))):
+                self._leads(sample[0][0], sample[0][1][1])
+                self._sweep(group, to, listed)
+
+    def _changed(self, group, facts, by_name):
+        """One file that a program wrote into, and that lies elsewhere under its name."""
+        for row in group:
+            if row.key in self.found:
+                continue
+            folded, size, _date = facts[row.key]
+            for there in self._nearest(row, [there for there in by_name.get(_even_name(folded), ())
+                                             if 0 < abs(there[2] - size) <= _PIECE_AROUND]):
+                if self._free(there) and self.same(row, there, True):
+                    self._note(row, there, "the same name and picture, another size", True)
+                    break
+
+    def _other_names(self, folder, group, facts, by_size, listed, inside):
+        """Another name and another date: a file of the same size, or one that holds the same picture."""
+        near = {folder, os.path.dirname(folder), *self.went.get(folder, ()), *inside.get(folder, ())}
+        if self.is_gone(folder):
+            near.update(place for place in inside.get(os.path.dirname(folder), ()) if self._alike(folder, place))
+        for row in group:
+            if row.key in self.found:
+                continue
+            folded, size, _date = facts[row.key]
+            ending = _one_ending(folded)
+            close = [there for place in near for there in listed.get(place, ((),))[0]
+                     if _one_ending(there[0].casefold()) == ending and abs(there[2] - size) <= _PIECE_AROUND]
+            seen = {there[1] for there in close}
+            slots = [size // _PIECE_AROUND + step for step in ((-1, 0, 1) if self.is_gone(folder) else (0,))]
+            far = [there for slot in slots for there in by_size.get((ending, slot), ())
+                   if there[1] not in seen and (there[2] == size or self.is_gone(folder)
+                                                and abs(there[2] - size) <= _PIECE_AROUND)]
+            if len(far) > self.far:             # as many as may still be asked, the nearest (all of one size)
+                old = folder + os.sep
+                far = heapq.nsmallest(self.far, far, key=lambda there: -len(os.path.commonprefix(
+                    (old, os.path.normcase(there[1])))))
+            perhaps = None
+            for there in self._nearest(row, close) + self._nearest(row, far):
+                if not self._free(there) or there[0].casefold() == folded and there[2] == size:
+                    continue                    # one of its name and size was asked already
+                self.far -= there[1] not in seen
+                same = self.same(row, there, False)
+                if same:
+                    perhaps = there, True
+                    break
+                if same is None and there[2] == size and perhaps is None:
+                    perhaps = there, False
+            if perhaps is not None:
+                self._note(row, perhaps[0], "another name, the same " + (
+                    ("size" if perhaps[0][2] == size else "picture") if perhaps[1]
+                    else "size; its bytes do not tell"), perhaps[1])
+
+    def outside(self, beside, inside):
+        """The same in the folders beside the listed ones that no line covers (Plan.beside: a new year). One
+        that cannot be read keeps the copies of a folder that is gone, or empty now: it may lie there. A very large one, which was not
+        counted to its end either, is read only for those (`inside`: the listing of this run)."""
+        rows = self.rest()
+        whole = [row for row in rows if not inside.get(self.folder(row), ((),))[0]] if beside else []
+        small = [folder for folder, files, note in beside if files is not None and note != " or more"]
+        large = [folder for folder, files, note in beside if files is not None and note == " or more"]
+        for wanted, folders in (rows, small), (whole, large):
+            left = [row for row in wanted if row.key not in self.found]
+            if left and folders:
+                self._outside(left, folders, {row.key for row in whole})
+
+    def _outside(self, rows, folders, whole):
+        listed, unread = {}, []
+        for folder in folders:
+            stack = [folder]
+            while stack:
+                path = stack.pop()
+                files = []
+                try:
+                    with os.scandir(_io(path)) as entries:
+                        for entry in entries:
+                            place = os.path.join(path, entry.name)
+                            if entry.is_symlink() or entry.is_junction():
+                                continue
+                            if entry.is_dir(follow_symlinks=False):
+                                stack.append(place)
+                            else:
+                                stat = entry.stat(follow_symlinks=False)
+                                files.append((entry.name, place, stat.st_size, stat.st_mtime_ns))
+                except OSError as exc:
+                    self.log.log(f"NOT READ {path}: {exc}; what is gone from its place may lie there")
+                    unread.append(path)
+                listed[os.path.normcase(path)] = files, (), ()
+        every, self.rows = self.rows, rows
+        self.search(listed)
+        self.rows = every
+        for row in rows if unread else ():
+            if row.key not in self.found and row.key in whole:
+                self._note(row, (os.path.basename(row.source_path), os.path.join(unread[0], ""), 0, 0),
+                           "a folder that cannot be read", False)
+
+    def say(self):
+        for (old, new, why), names in self.groups.items():
+            self.log.log(f"NOT GONE {old}: {_num(len(names))} files may lie in {new} now ({why}): "
+                         + "; ".join(names[:5]) + (" ..." if len(names) > 5 else ""))
+        if self.asked:
+            self.log.log(f"ASKED {_num(self.asked)} files whether they are photos that are gone from their place: "
+                         f"{time.monotonic() - self.started:.1f} s")
+
+
+def _even_name(folded):
+    """A folded name with its ending written one way (_one_ending)."""
+    return os.path.splitext(folded)[0] + _one_ending(folded)
+
+
+def _renamed_places(rows, converted, planned, every_row, statuses, args, log=None, asked=None):
     """{row.key: path}: the backup files whose source is gone from its place while the photo lies
     elsewhere in this run's folders, where this run does not take it: a file of the same name, size and
     date (a shoot renamed and exported from: its other photos), or one of the same size, ending and
@@ -7596,7 +8008,8 @@ def _renamed_places(rows, converted, planned, every_row, statuses, args):
     is dropped here: 0.5 GB for 1.2 M files. A place this run takes is a copy or a move, but not
     when its photo changed and waits for an answer: what lies there now is in the backup only
     under its old name. Of two places, one among the rejects of another shoot, or that no line takes,
-    counts only when there is no other."""
+    counts only when there is no other. What none of this tells is asked for its bytes (`log`: _Elsewhere;
+    `asked`, a set, gets the keys found that way)."""
     named, alike = {}, {}
     for row in rows:
         folded, size, mtime_ns = _source_facts(row, converted)
@@ -7665,10 +8078,24 @@ def _renamed_places(rows, converted, planned, every_row, statuses, args):
                 for other, path, _size, _mtime_ns in listed.get(os.path.normcase(folder), ((),))[0]:
                     if other.casefold() == name and os.path.normcase(path) not in taken:
                         found[row.key] = path
+    better = {key: other_name[key] for key in poor if key in other_name and key not in poor_name}
+    places = {**other_name, **found, **better}
+    if named and listed and log is not None and len(places) < len(rows):
+        def own(path, size=None, date=None):
+            """Whether the backup has a copy of this very file (without a size: any copy from this place)."""
+            copies = held.get(path, ())
+            return bool(copies) if size is None else path not in others and any(
+                held_size == size and abs(held_date - date) <= _NAME_DATE_NS for held_size, held_date in copies)
+        elsewhere = _Elsewhere(rows, places, found.values(), converted, taken, own, is_poor, args, log)
+        elsewhere.search(listed)
+        elsewhere.outside(planned.beside, listed)
+        elsewhere.say()
+        places.update(elsewhere.found)
+        if asked is not None:
+            asked.update(elsewhere.found)
     if listed is not None:
         listed.clear()
-    better = {key: other_name[key] for key in poor if key in other_name and key not in poor_name}
-    return {**other_name, **found, **better}
+    return places
 
 
 def _gone_prefixes(args):
@@ -12142,12 +12569,13 @@ def _run_backup(args, log, stamp, plan_fn=None, mirror=None, plan_extra=None):
     # reuses the answers of the first, one question per orphan instead of two.
     # With --move-orphans every source is asked again, right before the copy.
     orphan_states = {}
-    renamed = {}
+    renamed, asked_places = {}, set()
     tentative_orphans = (_find_orphans(rows, statuses, prefixes, tentative_used, planned.sources,
                                        orphan_states, gone=gone_prefixes)
                          if rows and resume is None else [])
     renamed = _renamed_places([row for reason, row in tentative_orphans
-                               if reason == "source_missing"], converted, planned, rows, statuses, args)
+                               if reason == "source_missing"], converted, planned, rows, statuses, args,
+                              log, asked_places)
     if renamed:
         tentative_orphans = [("renamed" if reason == "source_missing" and row.key in renamed
                               else reason, row) for reason, row in tentative_orphans]
@@ -12384,6 +12812,7 @@ def _run_backup(args, log, stamp, plan_fn=None, mirror=None, plan_extra=None):
     mirror_lines = []
     if mirror is not None:
         mirror.renamed, mirror.gone_prefixes, mirror.takes = renamed, gone_prefixes, takes
+        mirror.asked_places = asked_places
         mirror.said, mirror.notices, mirror.converted = said["stays"], behind_lines, converted
         mirror_lines, freed = mirror.review(planned, statuses, rows, prefixes, tentative_orphans,
                                             tentative_used, listings, dest, log, possible,

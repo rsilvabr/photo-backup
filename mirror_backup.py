@@ -695,8 +695,10 @@ class MirrorJob:
         self.adoptable = {}                 # ... without a row: {key: (size, mtime_ns) of the source}
         self.follow = [_fold(folder) for folder in getattr(args, "follow", None) or ()]
         self.renamed = {}                   # {row.key: where its source is now} (_run_backup sets these)
+        self.asked_places = set()           # the keys of `renamed` that no date told (selective_backup._Elsewhere)
         self.gone_prefixes = []             # where the backup keeps the listed folders that are gone
         self.gone_lines = list(getattr(backend_args, "gone_lines", None) or ())
+        self.folders_gone = {}              # {folder: whether it is not there} (_folder_gone)
         self.takes = None                   # sb._Lines: what the lines take, and why a file is not selected
         self.converted = {}                 # the catalog's JXL
         self.said = {}                      # the shoots whose copies stay, as they were said last
@@ -756,11 +758,19 @@ class MirrorJob:
                                    or self.takes.put_apart(path, row.source_path)):
             return None, "", here           # moved to where its line takes nothing: gone from its place
         if here.policy != "selection":
-            return ("on the source under a new name (disk)" if renamed
+            return ("on the source, name or date changed (disk)" if row.key in self.asked_places
+                    else "on the source under a new name (disk)" if renamed
                     else "still on the source (Mirror=disk)"), "", here
         if leaves:
             return None, "", here
         return (why if why in _STAYS else _STAYS_LATE), self.takes.shoot_of(path), here
+
+    def _folder_gone(self, row):
+        """Whether the whole folder of a file is not at its place: it may lie where this run could not read."""
+        folder = os.path.dirname(row.source_path)
+        if folder not in self.folders_gone:
+            self.folders_gone[folder] = sb._source_state(folder) != sb.SOURCE_PRESENT
+        return self.folders_gone[folder]
 
     def _shoot_names(self, items):
         """{the folder of a shoot, folded: as it is written on the disk}."""
@@ -944,6 +954,8 @@ class MirrorJob:
                 self._keep(reason, line, row, "its line had read errors in this run")
             elif line is None and self.run_errors:
                 self._keep(reason, line, row, "this run had read errors")
+            elif reason == "source_missing" and self.run_errors and self._folder_gone(row):
+                self._keep(reason, line, row, "its folder is gone, another could not be read")
             else:
                 candidates.append((reason, line, row, shoot))
         if self.total:
