@@ -4,7 +4,7 @@ Backs up the photos you kept, found through the exports you already make: each e
 
 Also keeps **Capture One itself**: the ICC profiles, film curves and styles your edits name, with your presets and workspaces, and a double-click restore for a new computer. [Details](docs/captureone.md).
 
-**Current version: v0.14.2** (2026-12-28) · [What's new](#whats-new-in-v0142) · [All releases](docs/version_history.md)
+**Current version: v0.14.3** (2026-12-29) · [What's new](#whats-new-in-v0143) · [All releases](docs/version_history.md)
 
 **Windows program, no Python needed:** [photo-backup-exe](https://github.com/rsilvabr/photo-backup-exe/releases/latest) — unzip and double-click.
 
@@ -73,7 +73,7 @@ A `--dry-run` on one of your folders shows what it would take before anything is
 - **Your edits come along**: Capture One `Settings*` and NX Studio `NKSC_PARAM`. Changed `.xmp`, `.cos` and `.nksc` files are updated on every run, the previous version kept in a `versions\` folder ([re-runs](docs/reruns_and_moves.md)).
 - **Different rules per folder, in one run**: a manifest gives each folder its own mode, and `--analyze` shows how many TB each mode would take first ([modes](docs/per_folder_modes.md)).
 - **Careful with every file**: the source is read-only, the backup deletes only what [a short list](#safety-guarantees) allows, and each copy goes to a temp file, is verified, then renamed ([safety](docs/safety.md)).
-- **A mirror when you want one**: `mirror_backup.py` makes the backup follow a manifest — what is gone from the source leaves the backup too, kept 30 days in a trash first ([mirror](docs/mirror.md)).
+- **A mirror when you want one**: `mirror_backup.py` makes the backup follow a manifest — what is proven gone from the source leaves the backup too, kept 30 days in a trash first; a photo with another name or date is not gone ([mirror](docs/mirror.md)).
 - **TIFF and JPEG on the computer, JPEG XL in the backup**: a developed TIFF, a film scan or any JPEG can be kept as JXL, made by [jxl-photo](https://github.com/rsilvabr/jxl-photo) and proven before it counts; the restore gives the original format back — a JPEG byte for byte ([smaller with jxl-photo](#smaller-with-jxl-photo)).
 - **Checks the space before the first byte.**
 - **Verify any day later**: the SHA-256 recorded at copy time tells a damaged backup copy from an original that changed without changing its date (bit rot); `--max-gb` checks a big backup over several nights ([verify](docs/verifying.md)).
@@ -261,17 +261,15 @@ One line each; every rule in full: [docs/safety.md](docs/safety.md).
 
 ---
 
-## What's new in v0.14.2
+## What's new in v0.14.3
 
-2026-12-28. A shoot that is exported from or renamed keeps its copies in a mirror. A backup made with v0.14.1 is used as it is.
+2026-12-29. A mirror keeps the copy of a photo whose date and name both changed. A backup made with v0.14.2 is used as it is.
 
-- **A first export no longer takes the rest of the shoot out of a mirror** (`Mirror=selection`), nor does an export folder that is deleted, emptied or renamed. What stays is named with its size. [What stays](docs/mirror.md#what-stays-although-its-line-no-longer-selects-it)
-- **Photos and shoots with new names are not "gone"**, also when they were numbered anew.
-- **A manifest folder that is gone no longer stops the run** when its disk is there: the other lines go on, its backup is not touched, exit 1. [How](docs/per_folder_modes.md#lines-inside-other-lines)
-- **What stays out is named**: a new year that no line covers, the videos of a shoot with exports, chosen photos without their original.
-- **If you use the mirror**: v0.14.0 and v0.14.1 could move such copies to the trash, where they stay 30 days. [More](docs/whats_new.md#if-you-use-the-mirror)
+- **Dates changed, then a new name: not gone any more.** Set the camera's clock right on a shoot, rename it, move it to another year, split it: the copies stay. Before a copy leaves, the mirror looks for its photo under other names and dates, and compares bytes where names and dates do not tell. [How](docs/mirror.md#how-gone-is-proven)
+- **What you deleted leaves as before**, the first night, also in a renamed shoot.
+- **If you use the mirror**: v0.14.0 to v0.14.2 could move such copies to the trash, where they stay 30 days. Have a look. [What to do](docs/whats_new.md#if-you-use-the-mirror)
 
-[Technical notes](docs/version_history.md#v0142) · [earlier releases, in short](docs/whats_new.md) · [every release](docs/version_history.md#release-history)
+[Technical notes](docs/version_history.md#v0143) · [earlier releases, in short](docs/whats_new.md) · [every release](docs/version_history.md#release-history)
 
 ---
 

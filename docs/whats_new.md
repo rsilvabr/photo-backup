@@ -3,6 +3,26 @@
 The short notes of each recent release, newest first; the README keeps the
 current one. Every release in detail: [version_history.md](version_history.md).
 
+## v0.14.3
+
+2026-12-29. A mirror keeps the copy of a photo whose date and name both changed. The release after [v0.14.2](#v0142): a backup made with it is used as it is.
+
+- **Dates changed, then a new name: not gone any more**, in every mirror line and with `--move-orphans`. A clock set right by an hour, a time zone, a program that writes into the photos; then the shoot is renamed, moved to another year, split or joined, or its photos get new names. [How "gone" is proven](mirror.md#how-gone-is-proven)
+- **A shoot moved to a year that is in no line yet** (`2027` beside `2026`) keeps its copies too, until you put the year in the manifest.
+- **What you deleted leaves as before**, the first night, also in a renamed shoot.
+
+[Everything in detail](version_history.md#v0143)
+
+### If you use the mirror
+
+v0.14.0 to v0.14.2 could move good copies to the trash, and end as if all was well, when both of these had happened to a shoot: its dates were changed, and it (or its photos) got another name, folder or year. The same when a shoot was moved to a year that the manifest did not list yet, also with its old dates. Your photos on the source were never touched. Plain backups without `--move-orphans` took nothing out.
+
+1. **Look into the trash**: menu `[8]` → `[3]`, or `python mirror_backup.py --dest "H:\BACKUP" --show-trash`. It keeps 30 days, unless you changed that. Look for a shoot you renamed or moved.
+2. **Update first, then put the copies back**: copy the files from `_photo_backup\trash\<run>\...` into the folder of the shoot in the backup, under the name it has today. The mirror never removes files put there by hand. [Where the trash is](mirror.md#lost-a-file-getting-it-back)
+3. **Or copy the shoot again from the source**, at any time, also after 30 days: give it a mode that takes the photos you did not export (`2` or more, `6` for the whole folder).
+
+With `--move-orphans` the copies are in `_photo_backup\orphans\`; nothing deletes them.
+
 ## v0.14.2
 
 2026-12-28. A shoot that is exported from or renamed keeps its copies in a mirror. The release after [v0.14.1](#v0141): a backup made with it is used as it is.
@@ -14,7 +34,7 @@ current one. Every release in detail: [version_history.md](version_history.md).
 
 [Everything in detail](version_history.md#v0142)
 
-### If you use the mirror
+### If you use the mirror (v0.14.2)
 
 v0.14.0 and v0.14.1 could move copies of a shoot you had exported from or renamed to the trash. They are there for 30 days: [how to get them back](mirror.md#lost-a-file-getting-it-back). Plain backups without `--move-orphans` took nothing out.
 

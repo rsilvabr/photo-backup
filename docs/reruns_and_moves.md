@@ -328,7 +328,8 @@ reason for each:
   not include it any more (for example you changed `--export-formats`);
 - `renamed` *(v0.14.2)* — it is gone from its place, but lies elsewhere in the folders of this run, not
   selected there: the same name, size and date (a shoot renamed and exported from between two runs), or
-  the same size, ending and exact date under a new name: not gone, never moved to `orphans\`. Also when
+  the same size, ending and exact date under a new name, or its bytes under another name and date
+  *(v0.14.3, [how](mirror.md#how-gone-is-proven))*: not gone, never moved to `orphans\`. Also when
   the photo now has a name the backup knows from another one, and waits there for an answer as changed;
 - `line_gone` *(v0.14.2)* — of a manifest line whose folder is not there: not touched;
 - `source_unreadable` *(v0.12.1)* — the original could not be checked (access

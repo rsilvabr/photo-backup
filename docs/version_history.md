@@ -9,7 +9,8 @@ the tool works today; the releases are also published as
 
 | Version | Date | Highlights |
 |---------|------|------------|
-| **[v0.14.2](#v0142)** | 2026-12-28 | A shoot that is exported from or renamed keeps its copies in a mirror; a manifest folder that is gone no longer stops the run; what stays out (videos, folders beside the listed ones, chosen photos without an original) is named |
+| **[v0.14.3](#v0143)** | 2026-12-29 | A mirror keeps the copy of a photo whose dates were changed and that then got another name, folder or year: before a copy leaves, its photo is looked for, and asked for its bytes where name and date do not tell |
+| [v0.14.2](#v0142) | 2026-12-28 | A shoot that is exported from or renamed keeps its copies in a mirror; a manifest folder that is gone no longer stops the run; what stays out (videos, folders beside the listed ones, chosen photos without an original) is named |
 | [v0.14.1](#v0141) | 2026-12-23 | A photo that changed on the source is asked about, an edit that keeps size and date is seen (`exiftool -P`); damaged copies are copied again; the restore names files without a record; more kinds of originals; `mobile_backup.py` 0.1.5 |
 | [v0.14.0](#v0140) | 2026-12-22 | The mirror; TIFF and JPEG kept as JPEG XL in the backup through jxl-photo 2.31.2, each proven against its source; pause and resume; the backup follows the manifest; the export selection reads what jxl-photo says |
 | [v0.13.2](#v0132) | 2026-11-12 | Third bug sweep: a destination or a restore target reached through a junction or a `subst` letter can no longer land in the source or the backup; `--revert-last` trusts a journal line only where Capture One keeps that part; an empty `--to` no longer restores into the current folder; nothing in `versions\` or `orphans\` is ever replaced; a quicker `--verify quick`; the Capture One cache junctions get their own line; `mobile_backup.py` 0.1.4 |
@@ -31,6 +32,27 @@ the tool works today; the releases are also published as
 | v0.1.0 | 2026-10-06 | First implementation, not released |
 
 `mobile_backup.py` has its own version: [see the end of this page](#mobile_backuppy).
+
+---
+
+## v0.14.3
+
+**Released 2026-12-29.** "Gone from the source" needs a better proof than a name and a date. The release after v0.14.2:
+a backup made with it is used as it is, and both open each other's backups. The catalog is the same.
+
+- **A photo whose dates were changed and that then got another name is not "gone".** v0.14.2 knew a photo at its new place by its name, size and date, or by its size and exact date. With both changed it took the copies of the photos that nobody had exported to the trash, exit 0: 19 of 20 in our test (a shoot that had come whole in a `1+` line, three exports, its clock set right by one hour, then the name `250310_A FINAL`). Now, before a copy leaves, its photo is looked for among all files of the run that are neither taken nor known as another copy's: by name and size, by size alone, by the names of its neighbours. Where that does not tell, pieces from the middle of the copy are looked for in the file, so that a photo into which a program wrote new dates is known too. Other bytes: gone. The same, or not to be told, or not to be read: the copy stays, and the log says where its photo may lie (`NOT GONE`). In `disk` and `selection` lines and with `--move-orphans`. [How](mirror.md#how-gone-is-proven)
+- **A shoot moved to a folder beside the listed ones that is in no line** (`2027` beside `2026`) keeps its copies: *its place now is under no line of this run*.
+- **A shoot that is gone from its line while another line had read errors** keeps its copies in that run: it may lie where the run could not read.
+- **What is deleted leaves as before**, in the first night, also when the rest of the shoot was renamed, dated anew or joined with another. [What stays longer](mirror.md#how-gone-is-proven)
+
+**What earlier versions could do to a copy.** v0.14.0 to v0.14.2, in every mirror line, and with `--move-orphans`: a shoot, or
+photos, with other dates **and** another name, folder or year, when the line did not select them there; and a shoot moved to a
+year that the manifest did not list yet, whatever its dates. The copies went to the
+trash (30 days as shipped) or to `orphans\`; the photos on the source were never touched.
+[What to do](whats_new.md#if-you-use-the-mirror)
+
+**Verification.** 3,809 tests (57 skipped, most of them for want of a real jxl-photo). 3,264 cases of five changes of dates, or none, with
+seventeen ways to rename, move, split or join, in `disk` and `selection` lines: the only copies replaced were those of [the case known since v0.14.2](mirror.md#what-stays-although-its-line-no-longer-selects-it). 8,016 random nights, and 432 more with 231 runs ended in the middle: no copy lost of a photo that had only new dates, names or places.
 
 ---
 

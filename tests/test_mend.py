@@ -1266,4 +1266,4 @@ def test_the_older_program_in_the_same_second_is_told_by_its_version(env, progra
 def test_one_version_everywhere():
     import captureone_backup
     assert {module.__version__ for module in (sb, mb, mir, photo_backup, restore_backup, captureone_backup)} == {
-        "0.14.2"}
+        "0.14.3"}

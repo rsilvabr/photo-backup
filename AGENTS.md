@@ -412,6 +412,14 @@ from the command line. A future job (e.g. a full mirror) is a new
   `args.gone_lines` (listed folders that are gone): their backup is `line_gone`, out of the moves and out of
   `--total`, exit 1; new files that such a backup holds wait (`_wait_for_the_manifest`). What was said is remembered in
   the catalog's meta (`said_*`): in full when new, else one sentence. `Plan.chosen_alone` / `_chosen_alone_text` is a hint: it never changes the plan.
+  **v0.14.3 (state table `_AI_tools/photo-backup/261229_mend4_table.md`; `tests/test_mend4.py`, one test per row).**
+  What `_renamed_places` cannot tell by name, size and date goes to `_Elsewhere`: its dates were changed AND it got another
+  name. It asks the bytes (`same`: True, False, None = cannot be told or read, which keeps the copy) of the files that are
+  not taken and have no copy of their own (`own`: the same place, size and date). **The same size needs a proof AGAINST, another
+  size a proof FOR**: a piece of 256 bytes from the middle of the copy, found near its place (a program that writes dates moves
+  the picture, it does not change it). `went`: the folder the photos of a folder went to; only a photo that is sure leads there,
+  never a sidecar (the same bytes in many shoots) nor a "cannot be told". Nothing is remembered: each night asks again and must find
+  the same, so no rule may lean on what is only seen in the first night (a move just planned). `Plan.beside` is searched too.
 - `manifest_backup.py` — per-folder modes, read from `backup_manifest.csv`
   (gitignored; `backup_manifest.example.csv` is versioned) and
   `backup_modes.csv` (versioned, UTF-8; `--modes` reads another). The code

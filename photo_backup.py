@@ -40,7 +40,7 @@ import string
 import subprocess
 import tempfile
 
-__version__ = "0.14.2"
+__version__ = "0.14.3"
 
 # ---- Settings ------------------------------------------------------------------
 CONFIG_PATH = os.environ.get("PHOTOBACKUP_CONFIG") or os.path.join(

@@ -124,7 +124,7 @@ added the newer parts. The restore has its own guarantees
   answer: `source_unreadable`, never moved by `--move-orphans` or by the move
   detection. A file of another source (a second drive with the same folder
   names) is `other_source`. A photo that lies elsewhere in the folders of this run with the same name, size
-  and date, or with the same size, ending and exact date under a new name, is `renamed`, not gone *(v0.14.2)*. A run with read errors moves no orphan at all. The
+  and date, or with the same size, ending and exact date under a new name, is `renamed`, not gone *(v0.14.2)*. So is one whose date was changed as well: files of its name or size are asked for their bytes before a copy may leave *(v0.14.3)* ([how](mirror.md#how-gone-is-proven)). A run with read errors moves no orphan at all. The
   folders above are asked about themselves, never where a link leads: behind a
   junction whose target is not connected, a file is `source_unreadable`,
   never "gone" *(v0.14.0-rc2)*.
@@ -254,6 +254,8 @@ normal backup never does (`--move-orphans` only sets it aside). Every rule in fu
   could be read); a source that cannot be read keeps its files. A `disk` line
   keeps what is still on the disk; only a `selection` line removes what it no
   longer selects.
+- **"Gone" is never said of a photo that only has another name and another date** *(v0.14.3)*: its bytes are asked, and
+  what cannot be told or read keeps the copy ([mirror.md](mirror.md#how-gone-is-proven)).
 - **What only happened in a shoot takes nothing out that came along whole**
   *(v0.14.2)***.** In a `selection` line a copy leaves because of a rule you set or an export you
   withdrew; not because of a first export, the loss of the shoot's exports (deleted, emptied, renamed), a
