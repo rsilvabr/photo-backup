@@ -243,9 +243,9 @@ def test_row4_a_new_year_that_cannot_be_read(env, monkeypatch):
         if "Aso" in str(path):
             raise PermissionError(13, "denied", str(path))
         return scandir(path)
-    monkeypatch.setattr(os, "scandir", refused)
-    assert mirror(env) == 0
-    monkeypatch.undo()
+    with monkeypatch.context() as denied:           # (undo() would take the tests' log folder away too)
+        denied.setattr(os, "scandir", refused)
+        assert mirror(env) == 0
     assert not lost(env) and "NOT READ" in latest_log(env.logs)
 
 
@@ -400,9 +400,9 @@ def test_row15_another_line_could_not_be_read(env, monkeypatch):
         if "Aso" in str(path):
             raise PermissionError(13, "denied", str(path))
         return scandir(path)
-    monkeypatch.setattr(os, "scandir", refused)
-    assert mirror(env) == 1
-    monkeypatch.undo()
+    with monkeypatch.context() as denied:           # (undo() would take the tests' log folder away too)
+        denied.setattr(os, "scandir", refused)
+        assert mirror(env) == 1
     assert not lost(env)
     nights(env)
     assert not lost(env)
