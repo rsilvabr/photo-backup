@@ -7602,6 +7602,8 @@ _ASK_KEEP_S = 5.0                   # what was asked is written down at least th
 _ASK_COMMON = 20                    # a mark that more photos than this have in common tells nothing
 _IN_THE_CLOUD = 0x1000 | 0x40000 | 0x400000     # OFFLINE, RECALL_ON_OPEN, RECALL_ON_DATA_ACCESS: to read is to download
 
+_FILE_NOT_READ = "a file that could be it cannot be read"
+
 _Sketch = collections.namedtuple("_Sketch", "kind digest marks")
 # kind: "p" a picture (or any other file), "i" a sidecar with ids of its photo in it, "t" one without;
 # digest: of the whole file when it was read whole, else b""; marks: a frozenset of numbers
@@ -7881,11 +7883,11 @@ class _Elsewhere:
 
     def __init__(self, rows, every_row, converted, taken, coming, own, is_poor, args, log):
         self.converted, self.own, self.taken, self.coming = converted, own, taken, coming
-        self.holds = {}                         # {place on the source: the SHA-256 of the copies from there}
+        self.holds = {}                         # {place on the source: {SHA-256: [the copies from there]}}
         for row in every_row:
             sha256 = self._sha256(row)
             if sha256:
-                self.holds.setdefault(os.path.normcase(row.source_path), set()).add(sha256)
+                self.holds.setdefault(os.path.normcase(row.source_path), {}).setdefault(sha256, []).append(row.rel)
         self.is_poor, self.dest, self.log, self.args = is_poor, os.path.abspath(args.dest), log, args
         self.settings = {ext.casefold() for ext in (*SIDECAR_EXTENSIONS, *AUTO_UPDATE_EXTENSIONS)}
         self.raws = {ext.casefold() for ext in RAW_EXTENSIONS}
@@ -8090,7 +8092,11 @@ class _Elsewhere:
     def _is(self, item, there, key, why):
         if not item.open:
             return
-        if key in self.coming or self._sha256(item.row) in self.holds.get(key, ()):
+        copies = self.holds.get(key, {}).get(self._sha256(item.row), ())
+        in_backup = any(_group_file_state(os.path.join(self.dest, rel)) == "file" for rel in copies)
+        if copies and not in_backup and key not in self.coming:
+            why += "; its copy from there is not in the backup"
+        if key in self.coming or in_backup:
             if why in ("the same bytes", "beside its photo"):
                 item.state, item.path, item.why = "coming", there[1], why   # or the backup has it from there too
             elif item.state is None:
@@ -8265,7 +8271,7 @@ class _Elsewhere:
         elif self.late:
             why = self._no_time()
         elif self.unread.get(ending):
-            why = f"a file that could be it cannot be read: {self.unread[ending][0]}"
+            why = f"{_FILE_NOT_READ}: {self.unread[ending][0]}"
         elif self.blind:
             why = f"a folder it may lie in cannot be read: {self.blind[0]}"
         else:

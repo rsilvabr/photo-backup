@@ -1040,6 +1040,43 @@ def test_the_screen_names_what_could_not_be_read_and_since_when(env, monkeypatch
     assert "NOTHING WAS TAKEN OUT FOR BEING GONE" in env.text and "since 2027-01-03" not in env.text
 
 
+@pytest.mark.parametrize("there", [True, False])
+def test_the_other_copy_must_be_in_the_backup(env, there):
+    """A photo twice on the disk, both copied; one copy was deleted in the backup by hand, then the other's file."""
+    (env.src / OTHER).mkdir(exist_ok=True)
+    for n in range(5, 9):
+        shutil.copy2(env.src / SHOOT / f"DSC_{n:04d}.NEF", env.src / OTHER / f"DSC_{n:04d}.NEF")
+    export(env, 1)
+    photo(env.src / OTHER / "_EXPORT/z.jpg", 599)
+    whole_then_less(env)
+    for n in range(5, 9):
+        (env.src / SHOOT / f"DSC_{n:04d}.NEF").unlink()
+        if not there:
+            (place(env) / OTHER / f"DSC_{n:04d}.NEF").unlink()
+        os.utime(env.src / OTHER / f"DSC_{n:04d}.NEF", ns=(WHEN + n * HOUR,) * 2)
+    nights(env)
+    assert not lost(env)
+    copies = {f"DSC_{n:04d}.NEF" for n in range(5, 9)}
+    assert copies & held(env) == (set() if there else copies)
+    assert ("its copy from there is not in the backup" in latest_log(env.logs)) != there
+
+
+def test_the_screen_names_a_file_that_holds_the_others_back(env, monkeypatch):
+    photo(env.src / OTHER / "Broken.NEF", 98)
+    export(env, 1)
+    whole_then_less(env)
+    clock(env, shoot=OTHER)
+    (env.src / SHOOT / "DSC_0008.NEF").unlink()
+    with monkeypatch.context() as held_now:
+        locked(held_now, "Broken.NEF")
+        for _ in range(2):
+            nights(env, 1)
+            assert "Broken.NEF cannot be read: until it can, no .NEF leaves for being gone" in env.text
+        assert "DSC_0008.NEF" in held(env)
+    nights(env, 1)
+    assert "cannot be read" not in env.text and "DSC_0008.NEF" not in held(env)
+
+
 def test_a_plain_backup_asks_nothing(env):
     """It takes nothing out: only the mirror and --move-orphans need a proof."""
     from test_mend import backup

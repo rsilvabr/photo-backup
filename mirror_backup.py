@@ -848,7 +848,12 @@ class MirrorJob:
         one = len(items) == 1
         whys = collections.Counter((self.proof.get(item.row.key) or "seen a moment ago").partition(": ")[0]
                                    for item in items)
-        return [""] + _wrap(f"{_files(len(items))} ({_size(sum(item.size for item in items))}) {'is' if one else 'are'} "
+        lines = []
+        for path in sorted({why.partition(": ")[2] for why in (self.proof.get(item.row.key) or "" for item in items)
+                            if why.startswith(sb._FILE_NOT_READ)})[:MIRROR_SUMMARY_LINES]:
+            lines += [""] + _wrap(f"!! {path} cannot be read: until it can, no {os.path.splitext(path)[1]} leaves for "
+                                  f"being gone", indent=2)
+        return lines + [""] + _wrap(f"{_files(len(items))} ({_size(sum(item.size for item in items))}) {'is' if one else 'are'} "
                             f"not at {'its' if one else 'their'} place on the source and "
                             f"{'STAYS' if one else 'STAY'}: it is not proven that "
                             f"{'its photo is' if one else 'their photos are'} gone. Why: "
