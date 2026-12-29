@@ -313,7 +313,7 @@ def _unreadable_day(monkeypatch):
     monkeypatch.setattr(sb._Planner, "_scan_dir", scan)
 
 
-def test_t9_read_errors_block_their_line_only(env, monkeypatch, capsys):
+def test_t9_read_errors_block_every_removal_for_being_gone(env, monkeypatch, capsys):
     (env.src / "A/trip/DSC_0003.NEF").unlink()
     (env.src / "B/party/DSC_0100.NEF").unlink()
     _unreadable_day(monkeypatch)
@@ -323,9 +323,10 @@ def test_t9_read_errors_block_their_line_only(env, monkeypatch, capsys):
     assert trashed(env.dest) == set()
     capsys.readouterr()
     assert mirror("--manifest", env.man, "--dest", env.dest, "--yes") == 1
-    assert "A/trip/DSC_0003.NEF" in backed(env.dest)
-    assert trashed(env.dest) == {"B/party/DSC_0100.NEF"}
-    assert "READ ERRORS: these lines remove nothing" in capsys.readouterr().out
+    # v0.14.3: the photo of the other line may lie in the folder that could not be read
+    assert trashed(env.dest) == set()
+    out = capsys.readouterr().out
+    assert "READ ERRORS: these lines remove nothing" in out and "not at its place, not proven gone" in out
 
 
 def test_t10_a_copy_changed_by_hand_stays(env, photobackup_log_dir):

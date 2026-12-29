@@ -361,22 +361,33 @@ def test_row12_a_deleted_shoot_and_others_with_its_names(env, size):
     assert not any(held(env, shoot) for shoot in with_copies)
 
 
-def test_row13_what_cannot_be_read_keeps_the_copy(env, monkeypatch):
-    backed_up(env)
-    hours(env)
-    nights(env, 1)
-    move(env, "2025/Aso")
-    read = sb._Elsewhere._read, sb._Elsewhere._same_picture
+def locked(monkeypatch, *names):
+    """The files of these names cannot be opened (another program holds them)."""
+    real = sb._Elsewhere._of_file
 
-    def refused(*_args):
-        raise PermissionError(13, "denied")
-    monkeypatch.setattr(sb._Elsewhere, "_same_picture", refused)
+    def of_file(self, there, *rest):
+        if not names or there[0] in names:
+            return os.path.normcase(there[1]), 0, 0, "", None, "[Errno 13] denied"
+        return real(self, there, *rest)
+    monkeypatch.setattr(sb._Elsewhere, "_of_file", of_file)
+
+
+@pytest.mark.parametrize("dates", [hours, clock_longer])
+@pytest.mark.parametrize("how", ["Aso", "names"])
+def test_row13_what_cannot_be_read_keeps_the_copy(env, monkeypatch, dates, how):
+    backed_up(env)
+    dates(env)
     nights(env, 1)
-    assert not lost(env) and "NOT READ" in latest_log(env.logs) and "its bytes do not tell" in latest_log(
-        env.logs)
-    monkeypatch.setattr(sb._Elsewhere, "_same_picture", read[1])
+    RENAMES[how](env)
+    with monkeypatch.context() as held_now:
+        locked(held_now)
+        nights(env)
+        assert not lost(env)
+        log = latest_log(env.logs)
+        assert "NOT READ" in log and "STAYS" in log and "a file that could be it cannot be read" in log
+        assert "not at its place, not proven gone" in env.text
     nights(env, 1)
-    assert not lost(env)
+    assert not lost(env) and "STAYS" not in latest_log(env.logs)
 
 
 def test_row14_rejects_leave_as_ever(env):
@@ -586,8 +597,7 @@ def test_what_an_earlier_version_took_out_can_be_put_back(env, monkeypatch):
     hours(env)
     move(env, SHOOT + " FINAL")
     with monkeypatch.context() as old:
-        old.setattr(sb._Elsewhere, "search", lambda *_args: None)
-        old.setattr(sb._Elsewhere, "outside", lambda *_args: None)
+        old.setattr(sb, "_orphan_reason", lambda reason, *_args: reason)
         nights(env, 1)
     assert len(lost(env)) == 7
     trash = next((env.dest / "_photo_backup/trash").iterdir())
@@ -600,19 +610,270 @@ def test_what_an_earlier_version_took_out_can_be_put_back(env, monkeypatch):
     assert not lost(env)
 
 
-def test_a_piece_is_found_where_a_program_moved_it(tmp_path):
-    asker = SimpleNamespace(pieces={})
-    data = random.Random(5).randbytes(400_000)
-    (tmp_path / "copy").write_bytes(data)
+# ---- what was not asked, could not be read or could not be told apart stays (the check of 29 December) ----
+def whole_then_less(env, *shoots):
+    """Everything came along whole, then the lines take only what is chosen; what is on the disk stays."""
+    years = sorted({shoot[:4] for shoot in (SHOOT, *shoots)})
+    for year in years:
+        (env.src / year).mkdir(exist_ok=True)
+    for mode in ("6", "1"):
+        manifest(env, *((year, mode, "", "") for year in years))
+        nights(env, 1)
+        assert not lost(env)
 
-    def same(other):
-        (tmp_path / "file").write_bytes(other)
-        return sb._Elsewhere._same_picture(asker, "k", str(tmp_path / "copy"), len(data), str(tmp_path / "file"),
-                                           len(other))
-    assert same(data) and same(data[:50] + b"\0" * 60_000 + data[50:]) and same(data[60_000:])
-    assert same(data + b"\0" * 9_000_000) and same(b"\0" * 9_000_000 + data)
-    assert same(data[:210_000] + b"\0" * 190_000)       # half of the picture painted over
-    assert same(random.Random(6).randbytes(400_000)) is False
-    asker.pieces.clear()
-    (tmp_path / "copy").write_bytes(bytes(400_000))
-    assert same(bytes(400_000)) is None                 # black: that tells nothing
+
+@pytest.mark.parametrize("cameras", [2, 3])
+@pytest.mark.parametrize("dates", [hours, clock, clock_longer])
+def test_cameras_with_the_same_numbers_joined(env, dates, cameras):
+    """The clock of one is set right, then all go into one folder; a name that is taken gets (2), (3)."""
+    others = [f"2025/250310_Z{number}" for number in range(7, 6 + cameras)]
+    for k, other in enumerate(others, 2):
+        for n in range(1, 15):
+            photo(env.src / other / f"DSC_{n:04d}.NEF", 200 * k + n)
+        photo(env.src / other / "_EXPORT/DSC_0002_v1.jpg", 200 * k + 100)
+    export(env, 1)
+    whole_then_less(env)
+    dates(env)
+    to = env.src / "2025/250310_All"
+    for shoot in (SHOOT, *others):
+        for path in photos(env, shoot):
+            new, k = to / path.name, 2
+            while new.exists():
+                new, k = to / f"{path.stem} ({k}){path.suffix}", k + 1
+            to.mkdir(exist_ok=True)
+            path.rename(new)
+        shutil.rmtree(env.src / shoot)
+    nights(env)
+    assert not lost(env)
+
+
+@pytest.mark.parametrize("ending", [".tif", ".jpg", ".heic", ".png", ".dng", ".mov"])
+@pytest.mark.parametrize("longer", [40, 300_000])
+def test_tags_written_in_and_new_names(env, ending, longer):
+    """`longer`: previews made anew are far more than a date."""
+    for n, path in enumerate(photos(env)):
+        path.unlink()
+    for n in range(1, 9):
+        photo(env.src / SHOOT / f"IMG_{n:04d}{ending}", 300 + n)
+    photo(env.src / SHOOT / "_EXPORT/x.jpg", 399)
+    whole_then_less(env)
+    for n in range(1, 9):
+        path = env.src / SHOOT / f"IMG_{n:04d}{ending}"
+        data = path.read_bytes()
+        path.write_bytes(data[:20] + bytes([n]) * longer + data[20:])
+        path.rename(env.src / SHOOT / f"Aso {9 - n}{ending}")
+    nights(env)
+    assert not lost(env)
+
+
+@pytest.mark.parametrize("profile, ending", [("Tiff", ".tif"), ("Jpeg", ".jpg")])
+@pytest.mark.parametrize("noted", [True, False])
+def test_kept_as_jxl_tagged_and_renamed(env, profile, ending, noted, monkeypatch):
+    """`noted`: a backup of this version knows what its photos looked like; of an older one, it cannot tell, and
+    keeps them all."""
+    fake = Path(__file__).with_name("fake_jxlphoto.py")
+    if not noted:
+        monkeypatch.setattr(sb, "_look_at_photo", lambda *_args: None)
+    for path in photos(env):
+        path.unlink()
+    for n in range(1, 9):
+        photo(env.src / SHOOT / f"IMG_{n:04d}{ending}", 300 + n)
+        path = env.src / SHOOT / f"IMG_{n:04d}{ending}"
+        if ending == ".jpg":
+            path.write_bytes(b"\xff\xd8\xff" + path.read_bytes()[3:])
+    photo(env.src / SHOOT / "_EXPORT/x.jpg", 399)
+    for mode in ("6", "1"):
+        with open(env.man, "w", encoding="utf-8", newline="") as handle:
+            handle.write(f"Folder,Mode,Originals,Mirror,{profile}\n{env.src / '2025'},{mode},,,jxl\n")
+        assert mirror(env, "--jxlphoto", fake) == 0, env.text
+    copies = {name for name in held(env) if name.startswith("IMG_")}
+    assert len(copies) == 8 and all(name.endswith(".jxl") for name in copies)
+    (env.src / SHOOT / f"IMG_0008{ending}").unlink()
+    for n in range(1, 8):
+        path = env.src / SHOOT / f"IMG_{n:04d}{ending}"
+        data = path.read_bytes()
+        path.write_bytes(data[:20] + bytes([n]) * 40 + data[20:])
+        path.rename(env.src / SHOOT / f"Aso {9 - n}{ending}")
+    for _ in range(2):
+        assert mirror(env, "--jxlphoto", fake) == 0, env.text
+    left = copies - held(env)
+    assert left == ({f"IMG_0008{ending}.jxl"} if noted else set())
+    assert ("STAYS" in latest_log(env.logs)) != noted
+
+
+def test_every_file_with_one_date_and_numbered_anew(env):
+    """Scans of one size, dated by a program: the name, the size and the date of another one's copy."""
+    for n in range(1, 11):
+        photo(env.src / SHOOT / f"DSC_{n:04d}.NEF", n, 90_000)
+    for path in photos(env):
+        os.utime(path, ns=(WHEN, WHEN))
+    export(env, 1)
+    whole_then_less(env)
+    for n in (5, 6):
+        (env.src / SHOOT / f"DSC_{n:04d}.NEF").unlink()
+    for n in range(7, 11):
+        (env.src / SHOOT / f"DSC_{n:04d}.NEF").rename(env.src / SHOOT / f"DSC_{n - 2:04d}.NEF")
+    nights(env)
+    assert not lost(env)
+
+
+def test_a_file_only_in_the_cloud_is_not_read(env, monkeypatch):
+    """To read it would download it."""
+    backed_up(env)
+    clock_longer(env)
+    nights(env, 1)
+    new_names(env)
+    real = os.stat
+
+    class Online:
+        def __init__(self, stat):
+            self.stat = stat
+
+        def __getattr__(self, name):
+            value = getattr(self.stat, name)
+            return value | 0x400000 if name == "st_file_attributes" else value
+
+    def stat(path, *args, **kwargs):
+        found = real(path, *args, **kwargs)
+        return Online(found) if "Aso-0" in str(path) else found
+    with monkeypatch.context() as cloud:
+        cloud.setattr(os, "stat", stat)
+        nights(env, 1)
+        assert not lost(env) and "only in the cloud" in latest_log(env.logs)
+    nights(env, 1)
+    assert not lost(env)
+
+
+def test_single_photos_moved_where_the_run_cannot_read(env, monkeypatch):
+    """Their old folder is still there; the other line had the error."""
+    photo(env.src / "2026/260101_X/DSC_0900.NEF", 90)
+    backed_up(env, years=("2025", "2026"))
+    for n in (6, 7, 8):
+        (env.src / SHOOT / f"DSC_{n:04d}.NEF").rename(env.src / f"2026/260101_X/DSC_{n:04d}.NEF")
+    scandir = os.scandir
+
+    def refused(path):
+        if "260101_X" in str(path):
+            raise PermissionError(13, "denied", str(path))
+        return scandir(path)
+    with monkeypatch.context() as denied:
+        denied.setattr(os, "scandir", refused)
+        assert mirror(env) == 1
+    assert not lost(env) and "a folder it may lie in cannot be read" in latest_log(env.logs)
+    nights(env)
+    assert not lost(env)
+
+
+def test_a_listed_folder_is_gone_tonight(env):
+    photo(env.src / "2026/260101_X/DSC_0900.NEF", 90)
+    backed_up(env, years=("2025", "2026"))
+    (env.src / SHOOT / "DSC_0006.NEF").rename(env.src / "2026/260101_X/DSC_0006.NEF")
+    (env.src / "2026").rename(env.root / "away")
+    assert mirror(env) == 1
+    (env.root / "away").rename(env.src / "2026")
+    assert not lost(env)
+
+
+def test_time_ran_out_and_the_next_run_goes_on(env, monkeypatch):
+    for n in range(1, 8):
+        photo(env.src / f"2025/250601_Rio/DSC_{n + 700:04d}.NEF", 700 + n)
+    export(env, 1, shoot=OTHER)
+    whole_then_less(env)
+    clock_longer(env)
+    new_names(env)
+    (env.src / OTHER / "DSC_0703.NEF").unlink()
+    with monkeypatch.context() as short:
+        short.setattr(sb, "ASK_MINUTES", 1e-15)
+        nights(env)
+        assert not lost(env)
+        assert "the next run goes on" in latest_log(env.logs) and "not proven gone" in env.text
+        assert "DSC_0703.NEF" in held(env, OTHER)
+    nights(env, 1)
+    assert not lost(env) and "DSC_0703.NEF" not in held(env, OTHER)
+
+
+def test_what_a_file_said_is_remembered(env, monkeypatch):
+    """Read once; thrown away or damaged, it is read again. A dry run writes nothing."""
+    backed_up(env)
+    hours(env)
+    nights(env, 1)
+    move(env, "2025/Aso")
+    asked = env.dest / "_photo_backup" / sb.ASKED_FILE
+    assert mirror(env, "--dry-run") == 0 and not asked.exists()
+    nights(env, 1)
+    assert asked.is_file()
+    reads = []
+    real = sb._sketch
+    monkeypatch.setattr(sb, "_sketch", lambda size, *rest: reads.append(size) or real(size, *rest))
+    nights(env, 1)
+    assert not reads and not lost(env)
+    path = env.src / "2025/Aso/DSC_0007.NEF"
+    os.utime(path, ns=(WHEN, WHEN))
+    nights(env, 1)
+    assert len(reads) == 1 and not lost(env)
+    asked.write_bytes(b"no database" * 1000)
+    nights(env, 1)
+    assert len(reads) > 8 and not lost(env)
+    asked.unlink()
+    nights(env, 1)
+    assert not lost(env)
+
+
+def test_a_retouched_copy_does_not_hide_its_own(env):
+    """Uncompressed scans and their retouched versions, of one size and alike but for a corner."""
+    for n in range(1, 5):
+        photo(env.src / SHOOT / f"scan{n}.tif", 500 + n, 300_000)
+        data = (env.src / SHOOT / f"scan{n}.tif").read_bytes()
+        edited = env.src / SHOOT / f"scan{n}_edit.tif"
+        edited.write_bytes(f"<{600 + n:06d}>".encode() + data[8:200_000] + bytes(range(200)) * 20 + data[204_000:])
+        os.utime(edited, ns=(WHEN + n * HOUR,) * 2)
+    export(env, 1)
+    whole_then_less(env)
+    for n in range(1, 5):
+        (env.src / SHOOT / f"scan{n}.tif").unlink()
+        path = env.src / SHOOT / f"scan{n}_edit.tif"
+        os.utime(path, ns=(WHEN + 9 * n * HOUR,) * 2)
+        path.rename(env.src / SHOOT / f"Aso {n}.tif")
+    nights(env)
+    assert not lost(env)
+
+
+def test_an_edited_sidecar_goes_along_with_its_photo(env):
+    ids = 'xmpMM:DocumentID="xmp.did:{0:08x}-1111-4222-8333-{0:012x}" xmpMM:InstanceID="xmp.iid:{1:08x}-1111-4222-8333-{1:012x}"'
+    for n in range(1, 11):
+        path = env.src / SHOOT / f"DSC_{n:04d}.xmp"
+        path.write_text(f"<{800 + n:06d}> <x:xmpmeta>" + ids.format(n * 7919, n) + " Rating=3 </x:xmpmeta>" * 9, "utf-8")
+        os.utime(path, ns=(WHEN + n * HOUR,) * 2)
+    export(env, 1)
+    whole_then_less(env)
+    for n in range(1, 11):
+        path = env.src / SHOOT / f"DSC_{n:04d}.xmp"
+        path.write_text(path.read_text("utf-8").replace("Rating=3", "Rating=5 Label=Red").replace(
+            "xmp.iid", "stEvt xmp.iid:0a0a0a0a-1111-4222-8333-0a0a0a0a0a0a xmp.iid"), "utf-8")
+        (env.src / "2025/Else").mkdir(exist_ok=True)
+        path.rename(env.src / f"2025/Else/Trip{n}.xmp")
+    nights(env)
+    assert not lost(env)
+    (env.src / "2025/Else/Trip4.xmp").unlink()
+    nights(env)
+    assert len(lost(env)) == 0 and "DSC_0004.xmp" not in held(env) and "DSC_0005.xmp" in held(env)
+
+
+def test_a_photo_is_known_whatever_a_program_put_before_or_behind_it():
+    data = random.Random(5).randbytes(900_000)
+
+    def look(data):
+        return sb._sketch(len(data), lambda at, count: data[at:at + count])
+
+    def same(one, other):
+        one, other = look(one), look(other)
+        return sb._same_sketch("p", min(len(one.marks), len(other.marks)), len(one.marks & other.marks))
+    for before, behind in ((0, 0), (57, 0), (60_000, 0), (0, 60_000), (300_000, 0), (0, 300_000), (40, 40), (3000, 900)):
+        assert same(data, b"\1" * before + data + b"\2" * behind), (before, behind)
+        assert same(data[:9000], b"\1" * (before % 200) + data[:9000] + b"\2" * (behind % 200))
+    for size in (9000, 200_000, 262_144, 262_145, 300_000, 900_000):
+        assert same(data[:size], random.Random(6).randbytes(size)) is False
+        assert same(data[:size], b"\1" * 40 + data[:size]), size
+    assert len(look(bytes(900_000)).marks) < sb._SKETCH_FEW         # black: nothing to know it by
+    assert sb._Answers.unpack(sb._Answers.pack(look(data))) == look(data)
+    assert sb._Answers.unpack(b"p") is None

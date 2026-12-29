@@ -34,7 +34,6 @@ import errno
 import functools
 import gzip
 import hashlib
-import heapq
 import io
 import json
 import math
@@ -165,7 +164,11 @@ AUTO_UPDATE = True                  # default: changed edit settings/sidecars ar
 AUTO_UPDATE_EXTENSIONS = (".xmp", ".dop", ".pp3", ".cos", ".comask", ".nksc")  # small files rewritten by every edit
 
 DETECT_MOVES = True                 # default: a NEW file that is a moved/renamed catalogued file is moved inside the backup (--no-detect-moves)
+ASK_MINUTES = 10                    # before a copy may leave for being gone, every file that could be its photo
+                                    # is asked (read in part, once): at most so long in a run; what was not asked
+                                    # stays, and the next run goes on; 0 = no limit
 ORPHANS_FOLDER = "orphans"          # under CATALOG_FOLDER: where --move-orphans puts backup files whose source is gone
+ASKED_FILE = "asked.sqlite"         # under CATALOG_FOLDER: what those files said; deleted, they are asked again
 BACKUP_ID_FILE = "volume.json"      # under CATALOG_FOLDER: the identity of this backup (F2)
 ORPHANS_MAX_PERCENT = 20            # --move-orphans: more than this % of the catalogued files, and at least
 ORPHANS_MAX_MIN = 5                 # ORPHANS_MAX_MIN, is another disk at the letter more often than a clean-up: a
@@ -7585,425 +7588,772 @@ def _one_ending(folded):
     return {".jpeg": ".jpg", ".tiff": ".tif"}.get(ending, ending)
 
 
-_PIECE = 256                        # bytes of a piece of a photo that is looked for in another file
-_PIECES = 3                         # ... so many of them, from the middle of the photo
-_PIECE_AROUND = 64 * 1024           # a program that writes dates or tags into a photo moves its picture by less
-_PIECE_FAR = 8 * 1024 * 1024        # sizes further apart than this: looked for at both ends of the way only
-_ASK_FAR_MAX = 2000                 # files of another name asked outside the neighbourhood, those of its size first
+_SKETCH_BLOCK = 64 * 1024           # a photo is known by marks from four blocks of this size (_sketch)
+_SKETCH_MARKS = 48                  # ... at least about so many
+_SKETCH_FEW = 6                     # fewer marks than this: black, white or empty, nothing to know it by
+_SKETCH_TINY = 16 * 1024            # a file without marks that is no larger is no photo: other bytes, another file
+_SKETCH_SETTINGS = 8 * 1024 * 1024  # a sidecar is read whole up to this size
+_SKETCH_PIECE = re.compile(rb"(?=([\x5a\xa5\x33\xcc].{24}))", re.DOTALL)
+_SKETCH_PIECE_FEW = re.compile(rb"(?=(\x5a.{24}))", re.DOTALL)
+_SETTINGS_ID = re.compile(rb"(?<![0-9A-Za-z-])[0-9A-Fa-f][0-9A-Fa-f-]{18,}[0-9A-Fa-f](?![0-9A-Za-z-])")
+_ASK_WORKERS = 8                    # files read at a time
+_ASK_AT_ONCE = 128
+_ASK_KEEP_S = 5.0                   # what was asked is written down at least this often
+_ASK_COMMON = 20                    # a mark that more photos than this have in common tells nothing
+_IN_THE_CLOUD = 0x1000 | 0x40000 | 0x400000     # OFFLINE, RECALL_ON_OPEN, RECALL_ON_DATA_ACCESS: to read is to download
+
+_Sketch = collections.namedtuple("_Sketch", "kind digest marks")
+# kind: "p" a picture (or any other file), "i" a sidecar with ids of its photo in it, "t" one without;
+# digest: of the whole file when it was read whole, else b""; marks: a frozenset of numbers
+
+
+def _sketch(size, read, settings=False):
+    """What a photo is known by, wherever it lies and whatever a program wrote into it: marks of its picture. Taken
+    at the same distance from the beginning and from the end of the file, and by what stands there, so
+    that dates, tags or a preview put in or taken out before or behind the picture change few of them."""
+    if settings and size <= _SKETCH_SETTINGS:
+        data = read(0, size + 1)
+        digest = hashlib.blake2b(data, digest_size=8).digest()
+        if b"\0" not in data[:4096]:
+            ids = frozenset(zlib.crc32(found.lower()) for found in _SETTINGS_ID.findall(data)
+                            if len(set(found)) > 4)
+            return _Sketch("i" if ids else "t", digest, ids)
+        return _Sketch("p", digest, _marks([data[size // 8:]]))
+    if size <= 4 * _SKETCH_BLOCK:
+        data = read(0, size + 1)
+        return _Sketch("p", hashlib.blake2b(data, digest_size=8).digest(), _marks([data[size // 8:]]))
+    far = 1 << ((size // 2).bit_length() - 1)
+    return _Sketch("p", b"", _marks([read(at, _SKETCH_BLOCK) for near in (far, far // 2)
+                                     for at in (near, size - near)]))
+
+
+def _marks(blocks):
+    many = sum(map(len, blocks)) > 4 * _SKETCH_TINY
+    pieces = {piece for block in blocks for piece in (_SKETCH_PIECE_FEW if many else _SKETCH_PIECE).findall(block)
+              if len(set(piece)) >= 8}
+    marks, step = {zlib.crc32(piece) for piece in pieces}, 1
+    while len(marks) >= 2 * _SKETCH_MARKS:      # one of two, by the mark itself: the same ones in every file
+        step *= 2
+        marks = {mark for mark in marks if mark % step == 0}
+    return frozenset(marks)
+
+
+def _same_sketch(kind, least, shared):
+    """Whether of two files, the one with fewer marks with `least`, one holds the picture of the other: True;
+    False: another picture; None: that cannot be told."""
+    if kind != "p":
+        return True if 2 * shared >= least else None
+    if least < _SKETCH_FEW or shared < 3:
+        return False
+    return True if 5 * shared >= least else None if 16 * shared >= least else False
+
+
+def _picture_size(path):
+    """{width, height} of a TIFF, a JPEG or a JXL (as a set: a turned one is the same picture), or None."""
+    try:
+        with open(_io(path), "rb") as handle:
+            head = handle.read(65536)
+            if head[:12] == _JXL_CONTAINER:
+                at = 12
+                while at + 16 <= len(head):
+                    length, kind = struct.unpack_from(">I4s", head, at)
+                    start = 16 if length == 1 else 8
+                    length = struct.unpack_from(">Q", head, at + 8)[0] if length == 1 else length
+                    if kind in (b"jxlc", b"jxlp"):
+                        return _jxl_size(head[at + start + (4 if kind == b"jxlp" else 0):][:32])
+                    if length < start:
+                        return None
+                    if at + length + 16 > len(head):
+                        handle.seek(at + length)
+                        head, at = handle.read(65536), 0
+                    else:
+                        at += length
+                return None
+            if head[:2] == b"\xff\x0a":
+                return _jxl_size(head[:32])
+            if head[:3] == b"\xff\xd8\xff":
+                handle.seek(0)
+                head, at = handle.read(4 << 20), 2
+                while at + 9 < len(head) and head[at] == 0xff:
+                    if head[at + 1] in range(0xc0, 0xd0) and head[at + 1] not in (0xc4, 0xc8, 0xcc):
+                        return set(struct.unpack_from(">HH", head, at + 5))
+                    at += 2 + struct.unpack_from(">H", head, at + 2)[0]
+                return None
+            order = {b"II": "<", b"MM": ">"}.get(head[:2])
+            magic = struct.unpack_from(order + "H", head, 2)[0] if order else 0
+            if magic not in (42, 43):
+                return None
+            big = magic == 43
+            handle.seek(struct.unpack_from(order + ("Q" if big else "I"), head, 8 if big else 4)[0])
+            data = handle.read(65536)
+            count = struct.unpack_from(order + ("Q" if big else "H"), data)[0]
+            found = {}
+            for index in range(min(count, 2000)):
+                at = (8 + 20 * index) if big else (2 + 12 * index)
+                tag, kind = struct.unpack_from(order + "HH", data, at)
+                if tag in (256, 257) and kind in (3, 4):
+                    found[tag] = struct.unpack_from(order + ("H" if kind == 3 else "I"), data,
+                                                    at + (12 if big else 8))[0]
+            return set(found.values()) if len(found) == 2 else None
+    except (OSError, struct.error, IndexError):
+        return None
+
+
+def _jxl_size(data):
+    """The size in the head of a JXL codestream (18181-1, SizeHeader), or None."""
+    if data[:2] != b"\xff\x0a" or len(data) < 16:
+        return None
+    bits = int.from_bytes(data[2:], "little")
+
+    def take(count):
+        nonlocal bits
+        value, bits = bits & ((1 << count) - 1), bits >> count
+        return value
+
+    def side(small):
+        return (take(5) + 1) * 8 if small else take((9, 13, 18, 30)[take(2)]) + 1
+    small = take(1)
+    height = side(small)
+    ratio = take(3)
+    if not ratio:
+        return {side(small), height}
+    up, down = ((1, 1), (12, 10), (4, 3), (3, 2), (16, 9), (5, 4), (2, 1))[ratio - 1]
+    return {height * up // down, height}
+
+
+def _reader(handle):
+    def read(at, count):
+        handle.seek(at)
+        return handle.read(count)
+    return read
+
+
+class _Answers:
+    """What the files said that were asked whether they are a photo that is gone (_Elsewhere): asked.sqlite in the
+    backup's own folder, so that a file that did not change -- its size, date and file number -- is read once.
+    Only a memory: without it, or with one that cannot be read or written, everything is asked again."""
+
+    def __init__(self, dest, write):
+        self.conn, self.write, self.files, self.copies = None, write, {}, {}
+        self.dest, self.path = dest, os.path.join(dest, CATALOG_FOLDER, ASKED_FILE)
+        self.began = time.monotonic()
+        self._open(False)
+
+    def _open(self, write):
+        """For reading, or (`write`) made where it is not there. Never through a link."""
+        self.close()
+        with contextlib.suppress(OSError, ValueError, sqlite3.Error):
+            if not _exists(self.path if not write else os.path.dirname(self.path)) or (
+                    _store_problem(self.dest, ASKED_FILE) is not None):
+                return
+            for again in (False, True):
+                conn = sqlite3.connect(self.path, timeout=5)
+                try:
+                    if write:
+                        conn.execute("CREATE TABLE IF NOT EXISTS files(path TEXT PRIMARY KEY, size INTEGER, "
+                                     "mtime INTEGER, number TEXT, said BLOB) WITHOUT ROWID")
+                        conn.execute("CREATE TABLE IF NOT EXISTS copies(name TEXT PRIMARY KEY, said BLOB) "
+                                     "WITHOUT ROWID")
+                    else:
+                        conn.execute("PRAGMA query_only=1")
+                    conn.execute("SELECT path, size, mtime, number, said FROM files LIMIT 1").fetchone()
+                    conn.execute("SELECT name, said FROM copies LIMIT 1").fetchone()
+                    self.conn = conn
+                    return
+                except sqlite3.OperationalError:        # another program holds it
+                    conn.close()
+                    return
+                except sqlite3.DatabaseError:           # damaged: made anew
+                    conn.close()
+                    if again or not write:
+                        return
+                    os.remove(_io(self.path))
+
+    def close(self):
+        if self.conn is not None:
+            with contextlib.suppress(sqlite3.Error):
+                self.conn.close()
+            self.conn = None
+
+    @staticmethod
+    def pack(sketch):
+        return sketch.kind.encode() + sketch.digest.ljust(8, b"\0") + (b"\1" if sketch.digest else b"\0") + b"".join(
+            mark.to_bytes(4, "little") for mark in sketch.marks)
+
+    @staticmethod
+    def unpack(said):
+        if said is None or len(said) < 10 or len(said) % 4 != 2:
+            return None
+        return _Sketch(said[:1].decode("ascii", "replace"), said[1:9] if said[9] else b"",
+                       frozenset(value[0] for value in struct.iter_unpack("<I", said[10:])))
+
+    def _ask(self, table, name, wanted):
+        found = {}
+        if self.conn is not None:
+            with contextlib.suppress(sqlite3.Error):
+                for at in range(0, len(wanted), 500):
+                    some = wanted[at:at + 500]
+                    found.update((row[0], row[1:]) for row in self.conn.execute(
+                        f"SELECT * FROM {table} WHERE {name} IN ({','.join('?' * len(some))})", some))
+        return found
+
+    def of_files(self, paths):
+        """{path: (size, date, file number, what it said)}"""
+        return self._ask("files", "path", paths)
+
+    def of_copies(self, names):
+        return {name: self.unpack(row[0]) for name, row in self._ask("copies", "name", names).items()}
+
+    def keep(self, now=False):
+        """Written once the run goes on (`now`), or when the asking takes long: a run that then stops has changed
+        nothing else in the backup, and the next one goes on where it ended."""
+        if not self.write or not (self.files or self.copies) or (
+                not now and time.monotonic() - self.began < _ASK_KEEP_S):
+            return
+        self._open(True)
+        if self.conn is not None:
+            with contextlib.suppress(sqlite3.Error):
+                self.conn.executemany("INSERT OR REPLACE INTO files VALUES(?, ?, ?, ?, ?)",
+                                      [(path, *row) for path, row in self.files.items()])
+                self.conn.executemany("INSERT OR REPLACE INTO copies VALUES(?, ?)", list(self.copies.items()))
+                self.conn.commit()
+                self.files, self.copies = {}, {}
+                self.began = time.monotonic()
+
+
+class _Proof(dict):
+    """{row.key: "" when its photo is proven gone, else why it is not} (_Elsewhere), and what the files said."""
+    answers = None
+
+    def keep(self):
+        if self.answers is not None:
+            self.answers.keep(now=True)
+            self.answers.close()
+
+
+def _look_at_photo(path, conversion, looks):
+    """What a photo that is kept as JXL looks like, for the night it is not at its place any more: its copy has
+    other bytes. `looks`: {name: ...} of _Answers.copies. Only a note: whatever fails here changes nothing."""
+    with contextlib.suppress(OSError, ValueError), open(_io(path), "rb") as handle:
+        stat = os.fstat(handle.fileno())
+        if (stat.st_size, stat.st_mtime_ns) == (conversion.source_size, conversion.source_mtime_ns):
+            looks["p" + conversion.source_sha256] = _Answers.pack(_sketch(stat.st_size, _reader(handle)))
+
+
+def _keep_looks(dest, looks):
+    if looks:
+        answers = _Answers(dest, True)
+        answers.copies.update(looks)
+        answers.keep(now=True)
+        answers.close()
+        looks.clear()
+
+
+class _Asked:
+    """One photo (or sidecar) that is not at its place: the rows of its copy, and what was found out."""
+    __slots__ = ("folded", "path", "row", "rows", "shape", "size", "sketch", "state", "why")
+
+    def __init__(self, rows, facts):
+        self.rows, self.row = rows, rows[0]
+        self.folded, self.size, _date = facts
+        self.sketch = self.shape = None
+        self.state = self.path = self.why = None
+        # state: None nothing found yet; "there" its photo lies at `path`; "apart" ... among rejects, or
+        # where no line takes it; "coming" ... at a place this run copies from; "doubt" cannot be told (`why`)
+
+    @property
+    def open(self):
+        return self.state in (None, "apart")
 
 
 class _Elsewhere:
-    """Where the photo of a backup file may lie that is gone from its place and that its date does not tell any
-    more (v0.14.3): its dates were changed -- a clock set right, a time zone, a program that wrote into it --
-    and then it, its folder or its shoot got another name. "Gone" needs a proof: a file of its name and size,
-    or of its size, is asked for its bytes; what cannot be told apart, or not be read, keeps the copy.
-    One whose size changed as well is known by a piece of its picture, or by the folder its neighbours went to.
-    Files this run takes, and those the backup has a copy of (`own`), are no such place."""
+    """Whether a photo is gone, or lies elsewhere under another name and date (v0.14.3). A copy may leave the
+    backup only with a positive proof: every file of the run's folders, and of those beside them that no line
+    covers, that could be its photo was asked for its bytes and said no. Those are all files of its
+    ending that have no copy of their own (`own`: the same place, size and date) or have its size.
+    **What was not asked, could not be read, or cannot be told apart keeps the copy, and the log says so**: `proof` ({row.key: "", or why
+    not}) is what _find_orphans looks at, the one gate before the mirror's trash and orphans\\. Names and
+    places only say who is asked first, and may keep a copy; they never let one go."""
 
-    def __init__(self, rows, places, sure, converted, taken, own, is_poor, args, log):
-        self.places, self.converted, self.taken, self.own = places, converted, taken, own
-        self.is_poor, self.dest, self.log = is_poor, os.path.abspath(args.dest), log
-        self.hash_left = getattr(args, "check_gb", CHECK_MAX_GB) * 1e9 or float("inf")
-        self.found, self.groups = {}, {}        # {row.key: path}; {(old folder, new folder, why): [names]}
-        self.claimed = {os.path.normcase(path) for path in sure}     # known to be the photo of another copy
-        self.went, self.gone, self.pieces, self.hashes = {}, {}, {}, {}
-        self.far, self.asked, self.started, self.said = _ASK_FAR_MAX, 0, time.monotonic(), time.monotonic()
-        self.rows = [row for row in rows if row.key not in places]
-        self.here = None                        # the listing of this run (search)
+    def __init__(self, rows, every_row, converted, taken, coming, own, is_poor, args, log):
+        self.converted, self.own, self.taken, self.coming = converted, own, taken, coming
+        self.holds = {}                         # {place on the source: the SHA-256 of the copies from there}
+        for row in every_row:
+            sha256 = self._sha256(row)
+            if sha256:
+                self.holds.setdefault(os.path.normcase(row.source_path), set()).add(sha256)
+        self.is_poor, self.dest, self.log, self.args = is_poor, os.path.abspath(args.dest), log, args
         self.settings = {ext.casefold() for ext in (*SIDECAR_EXTENSIONS, *AUTO_UPDATE_EXTENSIONS)}
         self.raws = {ext.casefold() for ext in RAW_EXTENSIONS}
-        self.stems = {}
-        for row in rows:
-            self.stems.setdefault(os.path.splitext(os.path.normcase(row.source_path))[0], []).append(row)
-            if row.key in places and not self.is_settings(row):
-                self._leads(row, places[row.key])
+        self.answers = _Answers(self.dest, not args.dry_run)
+        self.started = self.said = time.monotonic()
+        self.until = self.started + ASK_MINUTES * 60 if ASK_MINUTES > 0 else float("inf")
+        self.count, self.late, self.gone_folders = 0, False, {}
+        self.unread, self.blind = {}, []        # {ending: [paths that could not be asked]}; [folders not listed]
+        self.found, self.proof, self.groups = {}, {}, {}
+        groups = {}
+        for row in rows:                        # the pages of a TIFF kept as JXL are one photo
+            groups.setdefault(converted[row.key].source_key if row.key in converted else row.key, []).append(row)
+        for group in groups.values():
+            group.sort(key=lambda row: converted[row.key].page if row.key in converted else 0)
+        self.asked = [_Asked(group, _source_facts(group[0], converted)) for group in groups.values()]
+        self.of_stem = {}                       # {place without its ending: the rows of photos from there}
+        stems = {os.path.splitext(os.path.normcase(item.row.source_path))[0] for item in self.asked
+                 if self.is_settings(item)}
+        for row in every_row if stems else ():
+            stem, ending = os.path.splitext(os.path.normcase(row.source_path))
+            if stem in stems and ending not in self.settings:
+                self.of_stem.setdefault(stem, []).append(row.key)
 
-    @staticmethod
-    def folder(row):
-        return os.path.normcase(os.path.dirname(row.source_path))
-
-    def is_settings(self, row):
-        """Whether a file is a sidecar or a program's settings: the same bytes in many shoots, no proof of a photo."""
-        return os.path.splitext(_source_facts(row, self.converted)[0])[1] in self.settings
-
-    def _leads(self, row, path):
-        """The folder of a row went to that of `path`: its neighbours are looked for there by their names."""
-        self.went.setdefault(self.folder(row), set()).add(os.path.normcase(os.path.dirname(path)))
-
-    def rest(self):
-        return [row for row in self.rows if row.key not in self.found]
+    def is_settings(self, item):
+        return os.path.splitext(item.folded)[1] in self.settings
 
     def is_gone(self, folder):
         """Whether a folder itself is proven not to be there any more."""
-        if folder not in self.gone:
-            self.gone[folder] = _source_state(folder) == SOURCE_MISSING
-        return self.gone[folder]
+        if folder not in self.gone_folders:
+            self.gone_folders[folder] = _source_state(folder) == SOURCE_MISSING
+        return self.gone_folders[folder]
 
     # -- the bytes -----------------------------------------------------------------------------
-    def same(self, row, there, named):
-        """True: this file is, or holds, the photo of the copy; False: it is another one; None: that cannot be
-        told, or not be read."""
-        _name, path, size, mtime_ns = there
-        _folded, old_size, old_date = _source_facts(row, self.converted)
-        if size == old_size and abs(_db_ns(mtime_ns) - old_date) <= (
-                int(MTIME_TOLERANCE_S * 1_000_000_000) if named else _NAME_DATE_NS):
-            return True
-        self.asked += 1
-        if time.monotonic() - self.said >= PROGRESS_EVERY_S:
-            print(f"Looking for photos that are not at their place any more: {_num(self.asked)} files asked")
-            self.said = time.monotonic()
-        copy = os.path.join(self.dest, row.rel)
+    def _of_file(self, there, settings, known, alone):
+        """(path folded, size, date, number, sketch or None, why not) of a file on the source. `alone`: no other file
+        has its size and date, so that its name, size and date are enough to know it again."""
+        path = there[1]
+        key = os.path.normcase(path)
         try:
-            if row.key in self.converted:       # its copy is a JXL: only the whole file tells, unless
-                if size != old_size:            # a program wrote something small into it
-                    return None if abs(size - old_size) <= _PIECE_AROUND else False
-                return self._same_hash(self.converted[row.key].source_sha256, path, size)
-            settings = self.is_settings(row)
-            if settings or size == old_size <= _PIECE_AROUND:
-                if size != old_size or size > _PIECE_FAR:
-                    return False
-                if self._read(copy, 0, size + 1) == self._read(path, 0, size + 1):
-                    return True
-                return None if named and not settings else False
-            return self._same_picture(row.key, copy, old_size, path, size)
-        except OSError as exc:
+            if alone and known is not None and known[:2] == (there[2], _db_ns(there[3])):
+                sketch = _Answers.unpack(known[3])
+                if sketch is not None:
+                    return key, there[2], there[3], known[2], sketch, ""
+            stat = os.stat(_io(path), follow_symlinks=False)
+            facts = stat.st_size, stat.st_mtime_ns, f"{stat.st_dev:x}:{stat.st_ino:x}"
+            if known is not None and known[:3] == (facts[0], _db_ns(facts[1]), facts[2]):
+                sketch = _Answers.unpack(known[3])
+                if sketch is not None:
+                    return key, *facts, sketch, ""
+            if getattr(stat, "st_file_attributes", 0) & _IN_THE_CLOUD:
+                return key, *facts, None, "it is not on this disk, only in the cloud"
+            with open(_io(path), "rb") as handle:
+                sketch = _sketch(facts[0], _reader(handle), settings)
+                after = os.fstat(handle.fileno())
+            if (after.st_size, after.st_mtime_ns) != facts[:2]:
+                return key, *facts, None, "it changed while it was read"
+            return key, *facts, sketch, ""
+        except (OSError, ValueError) as exc:
+            return key, 0, 0, "", None, str(exc)
+
+    def _sha256(self, row):
+        """Of the photo that a copy was made from."""
+        return self.converted[row.key].source_sha256 if row.key in self.converted else row.sha256
+
+    def _copy_name(self, item):
+        row = item.row
+        return ("s" if self.is_settings(item) else "p") + (
+            self._sha256(row) or f"{row.key}|{row.size}|{row.mtime_ns}|{row.copied_at}")
+
+    def _of_copy(self, item):
+        """(sketch or None, why not) of a copy in the backup."""
+        row, copy = item.row, os.path.join(self.dest, item.row.rel)
+        try:
+            if row.key in self.converted:
+                if self.converted[row.key].kind != "jpeg" or _djxl_path() is None:
+                    return None, ""             # a JXL has other bytes than its photo
+                data = _rebuild_jpeg(copy, "", "", _jxl_timeout_s())
+                return _sketch(len(data), lambda at, count: data[at:at + count]), ""
+            with open(_io(copy), "rb") as handle:
+                return _sketch(os.fstat(handle.fileno()).st_size, _reader(handle), self.is_settings(item)), ""
+        except _ConvertFailed:
+            return None, ""
+        except (OSError, ValueError) as exc:
             if _group_file_state(copy) == "gone":
-                return False                    # the backup has no copy to lose
-            self.log.log(f"NOT READ {path}: {exc}; whether it is the photo of {row.rel} is not known")
-            return None
+                return None, "gone"             # the backup has no copy that could leave
+            return None, f"its copy cannot be read: {exc}"
+
+    def _tell(self):
+        if time.monotonic() - self.said >= PROGRESS_EVERY_S:
+            print(f"Looking for photos that are not at their place any more: {_num(self.count)} files asked")
+            self.said = time.monotonic()
+        self.late = self.late or time.monotonic() >= self.until
+        return self.late
+
+    def _look_at_copies(self, items, pool):
+        names = {id(item): self._copy_name(item) for item in items}
+        known = self.answers.of_copies(sorted(set(names.values())))
+        left = []
+        for item in items:
+            item.sketch = known.get(names[id(item)])
+            if item.sketch is None:
+                left.append(item)
+        for at in range(0, len(left), _ASK_AT_ONCE):
+            some = left[at:at + _ASK_AT_ONCE]
+            if self._tell():
+                for item in left[at:]:
+                    item.state, item.why = "doubt", self._no_time()
+                break
+            for item, (sketch, why) in zip(some, pool.map(self._of_copy, some)):
+                item.sketch = sketch
+                if sketch is not None:
+                    self.answers.copies[names[id(item)]] = _Answers.pack(sketch)
+                elif why == "gone":
+                    item.state = "coming"
+                elif why:
+                    item.state, item.why = "doubt", why
+            self.answers.keep()
 
     @staticmethod
-    def _read(path, at, count):
-        with open(_io(path), "rb") as handle:
-            handle.seek(at)
-            return handle.read(count)
+    def _no_time():
+        return "not all files could be asked in this run's time (ASK_MINUTES): the next run goes on"
 
-    def _same_hash(self, sha256, path, size):
-        key = os.path.normcase(path)
-        if key not in self.hashes:
-            if not sha256 or size > self.hash_left:
-                return None
-            self.hash_left -= size
-            self.hashes[key] = _sha256_file(path)
-        return self.hashes[key] == sha256
-
-    def _same_picture(self, key, copy, old_size, path, size):
-        if key not in self.pieces:
-            self.pieces[key] = found = []
-            with open(_io(copy), "rb") as handle:
-                for part in (50, 35, 65, 80, 25, 90, 42, 58, 73):
-                    at = old_size * part // 100
-                    handle.seek(at)
-                    piece = handle.read(_PIECE)
-                    # black, white or empty tells nothing
-                    if len(piece) == _PIECE and len(set(piece)) >= 16 and len(found) < _PIECES:
-                        found.append((at, piece))
-        if not self.pieces[key]:
-            return None
-        moved = size - old_size
-        around = _PIECE_AROUND if moved else 4096
-        with open(_io(path), "rb") as handle:
-            for at, piece in self.pieces[key]:
-                ways = [(min(at, at + moved), max(at, at + moved))] if abs(moved) <= _PIECE_FAR else [
-                    (at, at), (at + moved, at + moved)]
-                for first, last in ways:
-                    first = max(0, first - around)
-                    handle.seek(first)
-                    if last + around > first and piece in handle.read(last + around + _PIECE - first):
-                        return True
-        return False
-
-    # -- the places ----------------------------------------------------------------------------
-    def _free(self, there):
-        """Whether a file can be the photo of a copy that is gone from its place: not taken, not known as
-        another one's, no copy of its own."""
-        key = os.path.normcase(there[1])
-        return key not in self.taken and key not in self.claimed and not self.own(key, there[2], _db_ns(there[3]))
-
-    def _note(self, row, there, why, sure):
-        self.found[row.key] = there[1]
-        if sure:
-            self.claimed.add(os.path.normcase(there[1]))
-            if not self.is_settings(row):
-                self._leads(row, there[1])
-        self.groups.setdefault((os.path.dirname(row.source_path), os.path.dirname(there[1]), why), []).append(
-            f"{os.path.basename(row.source_path)}"
-            + ("" if there[0].casefold() == os.path.basename(row.source_path).casefold() else f" = {there[0]}"))
-
-    def _alike(self, old, new):
-        """Whether `new` is the place of the folder `old`, which is gone, under a name that contains its own:
-        `250310_A` as `250310_A FINAL`, also with folders below it, or the same name in another year."""
-        rest = []
-        while os.path.dirname(old) != old and self.is_gone(os.path.dirname(old)):
-            rest.append(os.path.basename(old))
-            old = os.path.dirname(old)
-        for name in rest:
-            new, last = os.path.split(new)
-            if last != name:
-                return False
-        one, two = (re.sub(r"[\W_]+", "", os.path.basename(path)) for path in (old, new))
-        if len(one) < 3 or len(two) < 3:
-            return False
-        short, long = sorted((one, two), key=len)
-        if os.path.dirname(old) != os.path.dirname(new):
-            return one == two
-        at = long.find(short)
-        return at >= 0 and not (short[-1].isdigit() and long[at + len(short):][:1].isdigit()) and not (
-            short[0].isdigit() and long[:at][-1:].isdigit())
-
-    def _sweep(self, rows, folder, listed):
-        """The files of the same names in the folder their neighbours went to, whatever was written into them. A
-        RAW of another size is asked: nobody draws in it, so another picture is another photo (two shoots joined)."""
-        names = {there[0].casefold(): there for there in listed.get(folder, ((),))[0]}
-        for row in rows:
-            folded, size, _date = _source_facts(row, self.converted)
-            there = names.get(folded)
-            if (row.key not in self.found and there is not None and self._free(there)
-                    and not self.own(os.path.normcase(there[1]))
-                    and (there[2] == size or row.key in self.converted
-                         or os.path.splitext(folded)[1] not in self.raws or self.same(row, there, True) is not False)):
-                self._note(row, there, "the same name, where the others of its folder went", False)
-
-    def _neighbours(self, groups, listed):
-        """The rest of the folders some files of which were found: with a folder went those below it and, as far
-        as it is gone too, the one above it."""
-        tops = set()
-        for old, places in self.went.items():
-            for new in places:
-                top, to = old, new
-                while (os.path.basename(top) == os.path.basename(to) and self.is_gone(top)
-                       and self.is_gone(os.path.dirname(top))):
-                    top, to = os.path.dirname(top), os.path.dirname(to)
-                if self.is_gone(top):
-                    tops.add((top, to))
-        for folder, group in groups.items():
-            for top, to in tops:
-                if folder == top or folder.startswith(top + os.sep):
-                    self.went.setdefault(folder, set()).add(to + folder[len(top):])
-            for to in sorted(self.went.get(folder, ())):
-                self._sweep(group, to, listed)
-        self._beside_a_photo(listed)
-
-    def _beside_a_photo(self, listed):
-        """What lay beside a photo under its name (a sidecar, the camera's JPEG) went along with it."""
-        for rows in self.stems.values():
-            tops = {os.path.splitext(path)[0] for path in (
-                self.found.get(row.key) or self.places.get(row.key) for row in rows
-                if not self.is_settings(row)) if path}
-            for row in rows if tops else ():
-                if row.key in self.found or row.key in self.places:
-                    continue
-                ending = os.path.splitext(row.source_path)[1]
-                for top in tops:
-                    name = (os.path.basename(top) + ending).casefold()
-                    there = next((there for there in listed.get(os.path.normcase(os.path.dirname(top)), ((),))[0]
-                                  if there[0].casefold() == name), None)
-                    if there is not None and self._free(there) and not self.own(os.path.normcase(there[1])):
-                        self._note(row, there, "beside its photo", False)
-                        break
-
-    def search(self, listed):
-        """Look for what is left of the rows among the files of `listed` ({folder: (files, ...)})."""
-        rows = self.rest()
-        self.here = listed if self.here is None else self.here
-        if not rows:
+    # -- one round of questions -----------------------------------------------------------------
+    def _ask(self, items, files, pool):
+        """Ask `files` ([(name, path, size, date)], of the endings of `items`) whether they are one of the photos."""
+        items = [item for item in items if item.open]
+        endings = {_one_ending(item.folded) for item in items}
+        files = [there for there in files if _one_ending(there[0].casefold()) in endings]
+        if not items or not files:
             return
-        facts = {row.key: _source_facts(row, self.converted) for row in rows}
-        names = {_even_name(facts[row.key][0]) for row in rows}
-        slots = {(_one_ending(folded), size // _PIECE_AROUND + step) for folded, size, _date in facts.values()
-                 for step in (-1, 0, 1) if size > _PIECE_AROUND}
-        small = {(_one_ending(folded), size) for folded, size, _date in facts.values() if 0 < size <= _PIECE_AROUND}
-        by_name, by_size = {}, {}
+        common = collections.Counter(mark for sketch in {item.sketch for item in items if item.sketch}
+                                     for mark in sketch.marks)
+        index, whole, plain, blank, unknown = {}, {}, {}, {}, {}
+        for item in items:
+            ending, sketch = _one_ending(item.folded), item.sketch
+            if sketch is None:
+                unknown.setdefault(ending, []).append(item)
+                continue
+            if sketch.digest:
+                whole.setdefault((ending, item.size, sketch.digest), []).append(item)
+            marks = [mark for mark in sketch.marks if common[mark] <= _ASK_COMMON]
+            if len(marks) < _SKETCH_FEW:
+                marks = sketch.marks
+            if sketch.kind != "p":
+                plain.setdefault(ending, []).append(item)
+            elif len(marks) < _SKETCH_FEW:
+                blank.setdefault(ending, []).append(item)
+            for mark in marks:
+                index.setdefault((ending, mark), []).append((item, len(marks)))
+        order = {}
+        for item in items:
+            order[_even_name(item.folded)] = order[item.size] = 0
+            order[os.path.dirname(os.path.normcase(item.row.source_path))] = 1
+
+        def first(there):
+            folder = os.path.dirname(os.path.normcase(there[1]))
+            return (order.get(_even_name(there[0].casefold()), 2) + order.get(there[2], 2),
+                    min(order.get(folder, 3), order.get(os.path.dirname(folder), 3)), there[1])
+        files = sorted(files, key=first)
+        alike = collections.Counter(there[2:4] for there in files)
+        sizes = {item.size for item in items}
+        for at in range(0, len(files), _ASK_AT_ONCE):
+            some = files[at:at + _ASK_AT_ONCE]
+            if not any(item.open for item in items) or self._tell():
+                break
+            known = self.answers.of_files([os.path.normcase(there[1]) for there in some])
+            jobs = [(there, os.path.splitext(there[0])[1].casefold() in self.settings,
+                     known.get(os.path.normcase(there[1])), alike[there[2:4]] == 1 and there[2] not in sizes)
+                    for there in some]
+            answers = pool.map(lambda job: self._of_file(*job), jobs)
+            for there, (key, size, date, number, sketch, why) in zip(some, answers):
+                self.count += 1
+                ending = _one_ending(there[0].casefold())
+                if sketch is None:
+                    self.unread.setdefault(ending, []).append(there[1])
+                    self.log.log(f"NOT READ {there[1]}: {why}; whether it is a photo that is gone from its place is "
+                                 f"not known")
+                    continue
+                if known.get(key) is None or known[key][:3] != (size, _db_ns(date), number):
+                    self.answers.files[key] = size, _db_ns(date), number, _Answers.pack(sketch)
+                there = (*there[:2], size, date)
+                same = whole.get((ending, size, sketch.digest), ()) if sketch.digest else ()
+                for item in same:
+                    self._is(item, there, key, "the same bytes")
+                hits = {}
+                for mark in sketch.marks:
+                    for item, many in index.get((ending, mark), ()):
+                        hits[id(item)] = item, many, hits[id(item)][2] + 1 if id(item) in hits else 1
+                for item, many, shared in hits.values():
+                    answer = item.sketch.kind == sketch.kind and _same_sketch(
+                        sketch.kind, min(many, len(sketch.marks)), shared)
+                    if answer:
+                        self._is(item, there, key, "the same picture" if sketch.kind == "p" else "the same ids")
+                    elif answer is None:
+                        self._perhaps(item, there, "part of it is the same")
+                if sketch.kind != "p":
+                    for item in plain.get(ending, ()):
+                        if item.open and "t" in (item.sketch.kind, sketch.kind) and (
+                                not self._of_another_photo(item, there)):
+                            self._perhaps(item, there, "a sidecar says nothing of its photo")
+                elif len(sketch.marks) < _SKETCH_FEW:
+                    for item in blank.get(ending, ()):
+                        if item.open:
+                            self._blank(item, there, key, sketch)
+                for item in unknown.get(ending, ()):
+                    if item.open:
+                        self._kept_as_jxl(item, there, key)
+            self.answers.keep()
+
+    def _is(self, item, there, key, why):
+        if not item.open:
+            return
+        if key in self.coming or self._sha256(item.row) in self.holds.get(key, ()):
+            item.state, item.path, item.why = "coming", there[1], why       # or the backup has it from there too
+        elif self.is_poor(there[1], item.row):
+            if item.state is None:
+                item.state, item.path, item.why = "apart", there[1], why
+        else:
+            item.state, item.path, item.why = "there", there[1], why
+
+    def _perhaps(self, item, there, why):
+        if item.open and os.path.normcase(there[1]) not in self.coming:
+            item.state, item.path, item.why = "doubt", there[1], why
+
+    def _blank(self, item, there, key, sketch):
+        """A picture with nothing in it (a blank scan), and another one."""
+        same = there[2] == item.size
+        if same and not sketch.digest:
+            try:
+                sha256 = self.converted[item.row.key].source_sha256 if item.row.key in self.converted else (
+                    item.row.sha256 or _sha256_file(os.path.join(self.dest, item.row.rel)))
+                if _sha256_file(there[1]) == sha256:
+                    self._is(item, there, key, "the same bytes")
+            except OSError:
+                pass
+        if item.open and min(item.size, there[2]) > _SKETCH_TINY:
+            self._perhaps(item, there, "there is nothing in the picture to know it by")
+
+    def _kept_as_jxl(self, item, there, key):
+        """The copy is a JXL, and what its photo looked like was not noted when it was made."""
+        kept = self.converted.get(item.row.key)
+        if kept is None:
+            return
+        try:
+            if there[2] == item.size and kept.source_sha256 and _sha256_file(there[1]) == kept.source_sha256:
+                self._is(item, there, key, "the same bytes")
+                return
+        except OSError:
+            self._perhaps(item, there, "it cannot be read")
+            return
+        if item.shape is None:
+            item.shape = _picture_size(os.path.join(self.dest, item.row.rel)) or set()
+        shape = _picture_size(there[1])
+        if not item.shape or not shape or item.shape == shape:
+            self._perhaps(item, there, "its copy is a JXL, and the pictures have one size")
+
+    # -- sidecars ------------------------------------------------------------------------------
+    def _photo_of(self, item, states):
+        """Where the photo of a sidecar is: a path, "" when it is at its place or proven gone, None: not known."""
+        stem = os.path.splitext(os.path.normcase(item.row.source_path))[0]
+        rows = self.of_stem.get(stem, ())
+        answers = [states.get(key, ("here", None)) for key in rows]
+        paths = [path for state, path in answers if path]
+        if paths:
+            return paths[0]
+        return "" if answers and all(state in ("here", None) for state, _path in answers) else None
+
+    def _of_another_photo(self, item, there):
+        """Whether a sidecar lies beside a photo of its own name, and the one that is looked for belongs to
+        another photo: one that is at its place, or gone."""
+        return self.photo_at.get(id(item)) == "" and os.path.splitext(os.path.normcase(there[1]))[0] in self.with_photo
+
+    def _sidecars(self, items, files, pool):
+        states = {row.key: (item.state, item.path) for item in self.asked for row in item.rows
+                  if not self.is_settings(item)}
+        self.photo_at = {}
+        for item in items:
+            path = self.photo_at[id(item)] = self._photo_of(item, states)
+            if path:                            # it went along with its photo
+                beside = os.path.splitext(path)[0] + os.path.splitext(item.row.source_path)[1]
+                key = os.path.normcase(beside)
+                there = self.by_path.get(key)
+                if there is not None:
+                    self._is(item, there, key, "beside its photo")
+        self._ask(items, files, pool)
+
+    # -- all of it ------------------------------------------------------------------------------
+    def run(self, listed, beside, guessed, blind):
+        """`listed`: the listing of the run's folders; `beside`: Plan.beside; `guessed`: {row.key: a file of its name
+        in the folder its neighbours went to}; `blind`: [what of the run's folders could not be listed]."""
+        items = [item for item in self.asked]
+        self.blind.extend(blind)
+        with ThreadPoolExecutor(max_workers=_ASK_WORKERS) as pool:
+            self._look_at_copies(items, pool)
+            self._round(items, listed, pool)
+            if beside and any(item.open for item in items):
+                self._round(items, self._outside(beside), pool)
+        self.answers.close()
+        for item in items:
+            self._decide(item)
+        self._by_name(items, listed, guessed)
+        self._say(items)
+
+    def _round(self, items, listed, pool):
+        endings = {}
+        for item in items:
+            if item.open:
+                endings.setdefault(_one_ending(item.folded), set()).add(item.size)
+        photos, sidecars = {}, {}
+        self.by_path, self.with_photo = {}, set()
         for files, *_rest in listed.values():
             for there in files:
-                folded, size = there[0].casefold(), there[2]
-                even, ending = _even_name(folded), _one_ending(folded)
-                slot = (ending, size // _PIECE_AROUND)
-                known = even in names
-                near = slot in slots if size > _PIECE_AROUND else (ending, size) in small
-                if (known or near) and self._free(there):
-                    if known:
-                        by_name.setdefault(even, []).append(there)
-                    if near:
-                        by_size.setdefault(slot, []).append(there)
-        groups = {}
-        for row in rows:
-            groups.setdefault(self.folder(row), []).append(row)
-        self._neighbours(groups, listed)
-        for folder, group in groups.items():
-            self._same_names(folder, group, facts, by_name, listed)
-            if self.is_gone(folder) or not self.here.get(folder, ((),))[0]:     # or it is empty now
-                self._other_folder(folder, group, by_name, listed)
-            self._changed(group, facts, by_name)
-        self._neighbours(groups, listed)
-        inside = {}
-        for place in listed:
-            inside.setdefault(os.path.dirname(place), []).append(place)
-        for settings in False, True:            # the photos first: what lies beside them goes along
-            for folder, group in groups.items():
-                self._other_names(folder, [row for row in group if self.is_settings(row) == settings], facts,
-                                  by_size, listed, inside)
-            self._neighbours(groups, listed)
-
-    def _nearest(self, row, files):
-        """The files in the order they are asked: near the old place first, those among rejects last."""
-        old, went = self.folder(row) + os.sep, self.went.get(self.folder(row), ())
-
-        def order(there):
-            place = os.path.normcase(os.path.dirname(there[1]))
-            return (self.is_poor(there[1], row), place not in went,
-                    -len(os.path.commonprefix((old, place + os.sep))), there[1])
-        return sorted(files, key=order)
-
-    def _same_names(self, folder, group, facts, by_name, listed):
-        for row in group:
-            folded, size, _date = facts[row.key]
-            if row.key in self.found:
-                continue
-            perhaps = None
-            for there in self._nearest(row, [there for there in by_name.get(_even_name(folded), ())
-                                             if there[2] == size]):
-                if not self._free(there):
+                folded = there[0].casefold()
+                ending = _one_ending(folded)
+                settings = os.path.splitext(folded)[1] in self.settings
+                if not settings and self.of_stem:
+                    self.with_photo.add(os.path.splitext(os.path.normcase(there[1]))[0])
+                if ending not in endings:
                     continue
-                same = self.same(row, there, True)
-                if same:
-                    perhaps = there, True
-                    break
-                if same is None and perhaps is None:
-                    perhaps = there, False
-            if perhaps is not None:
-                self._note(row, perhaps[0], "the same name and size, another date" + (
-                    "" if perhaps[1] else "; its bytes do not tell"), perhaps[1])
-                if perhaps[1] and not self.is_settings(row) and not self.is_poor(perhaps[0][1], row):
-                    self._sweep(group, os.path.normcase(os.path.dirname(perhaps[0][1])), listed)
+                key = os.path.normcase(there[1])
+                # a file with a copy of its own is no other photo; one of the same size may be, under a name
+                # that another one had (numbered anew, and every file with one date): it is asked
+                if (key not in self.coming and there[2] not in endings[ending] and (
+                        key in self.taken or self.own(key, there[2], _db_ns(there[3])))):
+                    continue
+                (sidecars if settings else photos).setdefault(key, there)
+        self.by_path = sidecars
+        both = {True: [], False: []}
+        for item in items:
+            both[self.is_settings(item)].append(item)
+        # first what this run copies anyway: a photo found there needs no other file
+        self._ask(both[False], [there for key, there in photos.items() if key in self.coming], pool)
+        self._ask(both[False], [there for key, there in photos.items() if key not in self.coming], pool)
+        if both[True]:
+            self._sidecars(both[True], list(sidecars.values()), pool)
 
-    def _other_folder(self, folder, group, by_name, listed):
-        """A folder that is gone, and one that holds files of its names, all of them written into."""
-        group = [row for row in group if row.key not in self.found]
-        places = {}
-        for row in group:
-            for there in by_name.get(_even_name(os.path.basename(row.source_path).casefold()), ()):
-                if (there[0].casefold() == os.path.basename(row.source_path).casefold() and self._free(there)
-                        and not self.own(os.path.normcase(there[1]))):
-                    places.setdefault(os.path.normcase(os.path.dirname(there[1])), []).append((row, there))
-        half, doubtful = (len(group) + 1) // 2, []
-        order = sorted((not self._alike(folder, to), -len(pairs), to) for to, pairs in places.items())
-        for other, count, to in order[:200]:
-            if other and -count < half:
+    def _outside(self, beside):
+        """{folder: (files, ...)} of the folders beside the listed ones that no line covers (a new year)."""
+        listed = {}
+        stack = [folder for folder, _files, _note in beside]
+        seen = set()
+        while stack:
+            path = stack.pop()
+            files = []
+            if self._tell():
+                self.blind.append(path)
+                break
+            try:
+                with os.scandir(_io(path)) as entries:
+                    for entry in entries:
+                        place = os.path.join(path, entry.name)
+                        if entry.is_symlink() or entry.is_junction():
+                            continue
+                        if entry.is_dir(follow_symlinks=False):
+                            stack.append(place)
+                        else:
+                            stat = entry.stat(follow_symlinks=False)
+                            files.append((entry.name, place, stat.st_size, stat.st_mtime_ns))
+            except OSError as exc:
+                self.log.log(f"NOT READ {path}: {exc}; what is gone from its place may lie there")
+                self.blind.append(path)
+            key = os.path.normcase(path)
+            if key in seen:
                 continue
-            photos = [(row, there) for row, there in places[to] if not self.is_settings(row)]
-            sample = sorted(photos or places[to], key=lambda pair: -pair[1][2])[:3]
-            answers = [(self.same(row, there, True), os.path.splitext(there[0])[1].casefold() in self.raws
-                        and row.key not in self.converted) for row, there in sample]
-            sizes = {there[2] for row, there in photos if there[2] == _source_facts(row, self.converted)[1]}
-            if (len(sizes) > 1          # the same names with the same sizes, each of its own: no chance
-                    or (any if photos else all)(same for same, _raw in answers)
-                    or not other and not any(same is False and raw for same, raw in answers)):
-                self._leads(sample[0][0], sample[0][1][1])
-                self._sweep(group, to, listed)
-            elif all(same is None for same, _raw in answers) and -count >= 3:
-                doubtful.append((sample[0], to))
-        for (row, there), to in doubtful if folder not in self.went else ():
-            self._leads(row, there[1])
-            self._sweep(group, to, listed)
+            seen.add(key)
+            listed[key] = files, (), ()
+        return listed
 
-    def _changed(self, group, facts, by_name):
-        """One file that a program wrote into, and that lies elsewhere under its name."""
-        for row in group:
-            if row.key in self.found:
+    def _decide(self, item):
+        """The answer for one photo. `proof` is "" only when nothing was left open."""
+        ending = _one_ending(item.folded)
+        if item.state == "there" or item.state == "apart":
+            why = None
+            for row in item.rows:
+                self.found[row.key] = item.path
+            self._group(item, item.path, item.why)
+        elif item.state == "coming":
+            why = ""
+        elif item.state == "doubt":
+            why = item.why + (f": {item.path}" if item.path else "")
+        elif self.late:
+            why = self._no_time()
+        elif self.unread.get(ending):
+            why = f"a file that could be it cannot be read: {self.unread[ending][0]}"
+        elif self.blind:
+            why = f"a folder it may lie in cannot be read: {self.blind[0]}"
+        else:
+            why = ""
+        if why is not None:
+            for row in item.rows:
+                self.proof[row.key] = why
+
+    def _group(self, item, path, why):
+        name, now = os.path.basename(item.row.source_path), os.path.basename(path)
+        self.groups.setdefault((os.path.dirname(item.row.source_path), os.path.dirname(path), why), []).append(
+            name if name.casefold() == now.casefold() else f"{name} = {now}")
+
+    def _by_name(self, items, listed, guessed):
+        """A photo that was saved anew (a JPEG or TIFF edited or turned, not a RAW) has other bytes: it is known by its
+        name in the folder its neighbours went to, beside a photo it lay beside before, or in a folder that has the
+        old one's name within its own. This only keeps a copy."""
+        went, beside = {}, {}
+        for item in items:
+            path = item.path if item.state == "there" else None
+            if path and not self.is_settings(item):
+                beside.setdefault(os.path.splitext(os.path.normcase(item.row.source_path))[0],
+                                  os.path.splitext(path)[0])
+                went.setdefault(os.path.dirname(os.path.normcase(item.row.source_path)), set()).add(
+                    os.path.normcase(os.path.dirname(path)))
+        for row_folder, folders in list(went.items()):      # with a folder went those below it
+            for item in items:
+                folder = os.path.dirname(os.path.normcase(item.row.source_path))
+                if folder.startswith(row_folder + os.sep) and self.is_gone(row_folder):
+                    went.setdefault(folder, set()).update(to + folder[len(row_folder):] for to in folders)
+        above = {}
+        for place in listed:
+            above.setdefault(os.path.dirname(place), []).append(place)
+        for item in items:
+            ending = os.path.splitext(item.folded)[1]
+            if ending in self.raws or self.proof.get(item.row.key) != "" or item.state is not None:
                 continue
-            folded, size, _date = facts[row.key]
-            for there in self._nearest(row, [there for there in by_name.get(_even_name(folded), ())
-                                             if 0 < abs(there[2] - size) <= _PIECE_AROUND]):
-                if self._free(there) and self.same(row, there, True):
-                    self._note(row, there, "the same name and picture, another size", True)
+            folder = os.path.dirname(os.path.normcase(item.row.source_path))
+            places = set(went.get(folder, ()))
+            if not places and self.is_gone(folder):
+                places.update(self._alike(folder, above))
+            asked = [(place, item.folded) for place in sorted(places)]
+            stem = beside.get(os.path.splitext(os.path.normcase(item.row.source_path))[0])
+            if stem:
+                asked.insert(0, (os.path.normcase(os.path.dirname(stem)), os.path.basename(stem).casefold() + ending))
+            if item.row.key in guessed:
+                path = guessed[item.row.key]
+                asked.insert(0, (os.path.normcase(os.path.dirname(path)), os.path.basename(path).casefold()))
+            for place, name in asked:
+                there = next((there for there in listed.get(place, ((),))[0] if there[0].casefold() == name), None)
+                key = os.path.normcase(there[1]) if there is not None else None
+                if key and key not in self.taken and not self.own(key) and not self.is_poor(there[1], item.row):
+                    for row in item.rows:
+                        self.found[row.key] = there[1]
+                        self.proof.pop(row.key, None)
+                    self._group(item, there[1], "the same name, other bytes: edited?")
                     break
 
-    def _other_names(self, folder, group, facts, by_size, listed, inside):
-        """Another name and another date: a file of the same size, or one that holds the same picture."""
-        near = {folder, os.path.dirname(folder), *self.went.get(folder, ()), *inside.get(folder, ())}
-        if self.is_gone(folder):
-            near.update(place for place in inside.get(os.path.dirname(folder), ()) if self._alike(folder, place))
-        for row in group:
-            if row.key in self.found:
-                continue
-            folded, size, _date = facts[row.key]
-            ending = _one_ending(folded)
-            close = [there for place in near for there in listed.get(place, ((),))[0]
-                     if _one_ending(there[0].casefold()) == ending and abs(there[2] - size) <= _PIECE_AROUND]
-            seen = {there[1] for there in close}
-            far = [there for step in (-1, 0, 1) for there in by_size.get((ending, size // _PIECE_AROUND + step), ())
-                   if there[1] not in seen and abs(there[2] - size) <= (_PIECE_AROUND if size > _PIECE_AROUND else 0)]
-            most = max(0, min(self.far, max(50, _ASK_FAR_MAX // len(group))))
-            if len(far) > most:                 # those of its size, then the nearest
-                far = heapq.nsmallest(most, far, key=lambda there, size=size, old=folder + os.sep: (
-                    there[2] != size, -len(os.path.commonprefix((old, os.path.normcase(there[1]))))))
-            perhaps = None
-            for there in self._nearest(row, close) + self._nearest(row, far):
-                if not self._free(there) or there[0].casefold() == folded and there[2] == size:
-                    continue                    # one of its name and size was asked already
-                self.far -= there[1] not in seen
-                same = self.same(row, there, False)
-                if same:
-                    perhaps = there, True
-                    break
-                if same is None and there[2] == size and perhaps is None:
-                    perhaps = there, False
-            if perhaps is not None:
-                self._note(row, perhaps[0], "another name, the same " + (
-                    ("size" if perhaps[0][2] == size else "picture") if perhaps[1]
-                    else "size; its bytes do not tell"), perhaps[1])
-                near |= self.went.get(folder, set())        # the next ones are looked for there first
+    def _alike(self, folder, above):
+        """The folders that may be `folder`, which is gone, under a name that contains its own: `250310_A` as
+        `250310_A FINAL`, also with the folders below it."""
+        top, below = folder, ""
+        while self.is_gone(os.path.dirname(top)) and os.path.dirname(top) != top:
+            top, below = os.path.dirname(top), os.sep + os.path.basename(top) + below
+        name = re.sub(r"[\W_]+", "", os.path.basename(top))
+        for place in above.get(os.path.dirname(top), ()):
+            other = re.sub(r"[\W_]+", "", os.path.basename(place))
+            short, long = sorted((name, other), key=len)
+            at = long.find(short)
+            if len(short) >= 3 and at >= 0 and not (short[-1].isdigit() and long[at + len(short):][:1].isdigit()) and (
+                    not (short[0].isdigit() and long[:at][-1:].isdigit())):
+                yield place + below
 
-    def outside(self, beside):
-        """The same in the folders beside the listed ones that no line covers (Plan.beside: a new year). One
-        that cannot be read keeps the copies of a folder that is gone, or empty now: it may lie there. A very large one, which was not
-        counted to its end either, is read only for those."""
-        rows = self.rest()
-        whole = [row for row in rows if not self.here.get(self.folder(row), ((),))[0]] if beside else []
-        small = [folder for folder, files, note in beside if files is not None and note != " or more"]
-        large = [folder for folder, files, note in beside if files is not None and note == " or more"]
-        for wanted, folders in (rows, small), (whole, large):
-            left = [row for row in wanted if row.key not in self.found]
-            if left and folders:
-                self._outside(left, folders, {row.key for row in whole})
-
-    def _outside(self, rows, folders, whole):
-        listed, unread = {}, []
-        for folder in folders:
-            stack = [folder]
-            while stack:
-                path = stack.pop()
-                files = []
-                try:
-                    with os.scandir(_io(path)) as entries:
-                        for entry in entries:
-                            place = os.path.join(path, entry.name)
-                            if entry.is_symlink() or entry.is_junction():
-                                continue
-                            if entry.is_dir(follow_symlinks=False):
-                                stack.append(place)
-                            else:
-                                stat = entry.stat(follow_symlinks=False)
-                                files.append((entry.name, place, stat.st_size, stat.st_mtime_ns))
-                except OSError as exc:
-                    self.log.log(f"NOT READ {path}: {exc}; what is gone from its place may lie there")
-                    unread.append(path)
-                listed[os.path.normcase(path)] = files, (), ()
-        every, self.rows = self.rows, rows
-        self.search(listed)
-        self.rows = every
-        for row in rows if unread else ():
-            if row.key not in self.found and row.key in whole:
-                self._note(row, (os.path.basename(row.source_path), os.path.join(unread[0], ""), 0, 0),
-                           "a folder that cannot be read", False)
-
-    def say(self):
+    def _say(self, items):
         for (old, new, why), names in self.groups.items():
-            self.log.log(f"NOT GONE {old}: {_num(len(names))} files may lie in {new} now ({why}): "
+            self.log.log(f"NOT GONE {old}: {_num(len(names))} files lie in {new} now ({why}): "
                          + "; ".join(names[:5]) + (" ..." if len(names) > 5 else ""))
-        if self.asked:
-            self.log.log(f"ASKED {_num(self.asked)} files whether they are photos that are gone from their place: "
+        open_ = {}
+        for item in items:
+            why = self.proof.get(item.row.key)
+            if why:
+                open_.setdefault((os.path.dirname(item.row.source_path), why), []).append(
+                    os.path.basename(item.row.source_path))
+        for (old, why), names in open_.items():
+            self.log.log(f"STAYS {old}: {_num(len(names))} files are not at their place, and whether they are gone is "
+                         f"not proven ({why}): " + "; ".join(names[:5]) + (" ..." if len(names) > 5 else ""))
+        if self.count:
+            self.log.log(f"ASKED {_num(self.count)} files whether they are photos that are gone from their place: "
                          f"{time.monotonic() - self.started:.1f} s")
 
 
@@ -8012,7 +8362,8 @@ def _even_name(folded):
     return os.path.splitext(folded)[0] + _one_ending(folded)
 
 
-def _renamed_places(rows, converted, planned, every_row, statuses, args, log=None, asked=None):
+def _renamed_places(rows, converted, planned, every_row, statuses, args, log=None, asked=None,
+                    proof=None):
     """{row.key: path}: the backup files whose source is gone from its place while the photo lies
     elsewhere in this run's folders, where this run does not take it: a file of the same name, size and
     date (a shoot renamed and exported from: its other photos), or one of the same size, ending and
@@ -8025,7 +8376,8 @@ def _renamed_places(rows, converted, planned, every_row, statuses, args, log=Non
     when its photo changed and waits for an answer: what lies there now is in the backup only
     under its old name. Of two places, one among the rejects of another shoot, or that no line takes,
     counts only when there is no other. What none of this tells is asked for its bytes (`log`: _Elsewhere;
-    `asked`, a set, gets the keys found that way)."""
+    `asked`, a set, gets the keys found that way; `proof`, a dict, {row.key: "" when it is proven gone, else why
+    it is not}: without that no copy leaves)."""
     named, alike = {}, {}
     for row in rows:
         folded, size, mtime_ns = _source_facts(row, converted)
@@ -8084,7 +8436,7 @@ def _renamed_places(rows, converted, planned, every_row, statuses, args, log=Non
                     for row in near:
                         note(other_name, poor_name, row, path)
         # a file that changed as well (a sidecar, saved again) is known by the folder the others went to
-        went = {}
+        went, guessed = {}, {}
         for row in rows:
             if row.key in found:
                 went.setdefault(os.path.dirname(row.source_path), set()).add(os.path.dirname(found[row.key]))
@@ -8094,21 +8446,36 @@ def _renamed_places(rows, converted, planned, every_row, statuses, args, log=Non
                 for other, path, _size, _mtime_ns in listed.get(os.path.normcase(folder), ((),))[0]:
                     if other.casefold() == name and os.path.normcase(path) not in taken:
                         found[row.key] = path
+                        guessed[row.key] = path     # only by its name: it is asked too
     better = {key: other_name[key] for key in poor if key in other_name and key not in poor_name}
     places = {**other_name, **found, **better}
-    if named and listed and log is not None and len(places) < len(rows):
+    if named and listed and log is not None:
         def own(path, size=None, date=None):
             """Whether the backup has a copy of this very file (without a size: any copy from this place)."""
             copies = held.get(path, ())
             return bool(copies) if size is None else path not in others and any(
                 held_size == size and abs(held_date - date) <= _NAME_DATE_NS for held_size, held_date in copies)
-        elsewhere = _Elsewhere(rows, places, found.values(), converted, taken, own, is_poor, args, log)
-        elsewhere.search(listed)
-        elsewhere.outside(planned.beside)
-        elsewhere.say()
-        places.update(elsewhere.found)
-        if asked is not None:
-            asked.update(elsewhere.found)
+        for key in guessed:
+            del places[key]
+        apart = {row.key for row in rows if row.key in places and is_poor(places[row.key], row)}
+        ask = [row for row in rows if row.key not in places or row.key in apart]
+        if ask:
+            coming = {os.path.normcase(status.planned.src) for status in statuses
+                      if status.status in (ST_NEW, ST_CHANGED) and _will_copy(status, args)}
+            elsewhere = _Elsewhere(ask, every_row, converted, taken, coming, own, is_poor, args, log)
+            elsewhere.run(listed, planned.beside, guessed, [error.partition("ERROR scan ")[2] for error in planned.errors
+                                                   if error.startswith("ERROR scan ")]
+                          + list(getattr(args, "gone_lines", None) or ()))
+            for row in ask:
+                if row.key in elsewhere.found:
+                    places[row.key] = elsewhere.found[row.key]
+                elif elsewhere.proof.get(row.key):
+                    places.pop(row.key, None)       # seen among rejects, and perhaps elsewhere as well
+            if asked is not None:
+                asked.update(elsewhere.found)
+            if proof is not None:
+                proof.update(elsewhere.proof)
+                proof.answers = elsewhere.answers
     if listed is not None:
         listed.clear()
     return places
@@ -8298,8 +8665,19 @@ def _write_said(catalog, what, args, counts):
         catalog.commit()
 
 
+def _orphan_reason(reason, row, renamed, proof):
+    """The one gate before the mirror's trash and orphans\\ (v0.14.3): a source that is not at its place is
+    `source_missing` only when it is proven that its photo lies nowhere else (`proof`, _Elsewhere); `renamed` when
+    it was found; else `unproven`: not asked, not readable, not to be told apart. That copy stays."""
+    if reason != "source_missing":
+        return reason
+    if row.key in renamed:
+        return "renamed"
+    return reason if proof.get(row.key) == "" else "unproven"
+
+
 def _find_orphans(rows, statuses, prefixes, used_keys, sources=None, states=None, renamed=None,
-                  gone=()):
+                  gone=(), proof=None):
     """Catalogued files under the verified prefixes that are neither planned
     now nor consumed by a move. Returns [(reason, row), ...]. A row whose
     source is not under a source of this run (`sources`: another disk that
@@ -8310,7 +8688,8 @@ def _find_orphans(rows, statuses, prefixes, used_keys, sources=None, states=None
     as JXL, and a TIFF copy its JXL replaces, count as planned (extra_keys).
     `renamed` (_renamed_places): one that is gone from its place and lies at another one
     that this run does not take is `renamed`, not gone, as long as it is there. `gone`
-    (_gone_prefixes): the backup of a listed folder that is not there is `line_gone`."""
+    (_gone_prefixes): the backup of a listed folder that is not there is `line_gone`. `proof`: _orphan_reason;
+    None: not asked yet."""
     planned_keys = {status.planned.rel.casefold() for status in statuses}
     planned_keys.update(key for status in statuses for key in status.extra_keys)
     orphans = []
@@ -8330,9 +8709,10 @@ def _find_orphans(rows, statuses, prefixes, used_keys, sources=None, states=None
                 if states is not None:
                     states[row.source_path] = state
             reason = ORPHAN_REASONS[state]
-            if (state == SOURCE_MISSING and renamed and row.key in renamed
-                    and _source_state(renamed[row.key]) == SOURCE_PRESENT):
-                reason = "renamed"
+            if proof is not None:
+                reason = _orphan_reason(reason, row, renamed or {}, proof)
+                if reason == "renamed" and _source_state(renamed[row.key]) != SOURCE_PRESENT:
+                    reason = "unproven"         # it was there a moment ago
         orphans.append((reason, row))
     return orphans
 
@@ -10800,6 +11180,7 @@ def _convert_all(args, statuses, dest, stamp, catalog, log, keep_old_file=None, 
     failures = []       # (status, why): what may count towards CONVERT_GIVE_UP_AFTER (M2)
     timing = collections.Counter()      # seconds, for the TIMING line (P0)
     serve_said = []                     # JXL-PHOTO SERVE NOT USED is said once
+    looks = {}                          # what the photos kept as JXL look like (_look_at_photo)
 
     def submit_more():
         for queue in queues:
@@ -10874,6 +11255,9 @@ def _convert_all(args, statuses, dest, stamp, catalog, log, keep_old_file=None, 
                 info[conversion.kind] = info.get(conversion.kind, 0) + 1
                 info["bytes_in"] += conversion.source_size
                 info["bytes_out"] += sum(item[2] for item in conversion.files)
+                _look_at_photo(status.planned.src, conversion, looks)
+                if len(looks) >= 200:
+                    _keep_looks(dest, looks)
                 catalog.forget_not_converted(status.planned.rel[:-len(".jxl")].casefold())
                 if conversion.notes:
                     # what jxl-photo's answer named without a mark decided nothing, but
@@ -11021,6 +11405,7 @@ def _convert_all(args, statuses, dest, stamp, catalog, log, keep_old_file=None, 
         _say_stopping(log)
         log.log("INTERRUPTED while converting to JXL")
     finally:
+        _keep_looks(dest, looks)
         if ended:
             for pool in (jpeg_pool, tiff_pool):
                 pool.shutdown(wait=True, cancel_futures=True)
@@ -12585,16 +12970,14 @@ def _run_backup(args, log, stamp, plan_fn=None, mirror=None, plan_extra=None):
     # reuses the answers of the first, one question per orphan instead of two.
     # With --move-orphans every source is asked again, right before the copy.
     orphan_states = {}
-    renamed, asked_places = {}, set()
+    renamed, asked_places, proof = {}, set(), _Proof()
     tentative_orphans = (_find_orphans(rows, statuses, prefixes, tentative_used, planned.sources,
                                        orphan_states, gone=gone_prefixes)
                          if rows and resume is None else [])
     renamed = _renamed_places([row for reason, row in tentative_orphans
                                if reason == "source_missing"], converted, planned, rows, statuses, args,
-                              log, asked_places)
-    if renamed:
-        tentative_orphans = [("renamed" if reason == "source_missing" and row.key in renamed
-                              else reason, row) for reason, row in tentative_orphans]
+                              log, asked_places, proof)
+    tentative_orphans = [(_orphan_reason(reason, row, renamed, proof), row) for reason, row in tentative_orphans]
     extra_lines = []
     lists = [(os.path.basename(log_paths["plan"]), "every planned file and what happens to it")]
     gone_again = [status for status in statuses if status.status == ST_NEW
@@ -12786,6 +13169,10 @@ def _run_backup(args, log, stamp, plan_fn=None, mirror=None, plan_extra=None):
             orphan_lines.append(_summary_row(
                 "renamed or moved on the source, not selected there", len(renamed),
                 sum(rows_by_key[key].size for key in renamed), "not gone: never moved to orphans\\"))
+        unproven = [row for reason, row in tentative_orphans if reason == "unproven"]
+        if unproven:
+            orphan_lines.append(_summary_row("not at their place, not proven gone", len(unproven),
+                                             sum(row.size for row in unproven), "they stay: STAYS in the log"))
         line_gone = [row for reason, row in tentative_orphans if reason == "line_gone"]
         if line_gone:
             orphan_lines.append(_summary_row("of a listed folder that is gone: not touched",
@@ -12828,7 +13215,7 @@ def _run_backup(args, log, stamp, plan_fn=None, mirror=None, plan_extra=None):
     mirror_lines = []
     if mirror is not None:
         mirror.renamed, mirror.gone_prefixes, mirror.takes = renamed, gone_prefixes, takes
-        mirror.asked_places = asked_places
+        mirror.asked_places, mirror.proof = asked_places, proof
         mirror.said, mirror.notices, mirror.converted = said["stays"], behind_lines, converted
         mirror_lines, freed = mirror.review(planned, statuses, rows, prefixes, tentative_orphans,
                                             tentative_used, listings, dest, log, possible,
@@ -13254,6 +13641,7 @@ def _run_backup(args, log, stamp, plan_fn=None, mirror=None, plan_extra=None):
                 quiet.notes.pop(key, None)
                 catalog.forget_notes(key, status.recorded_sha256)
         catalog.commit()
+        proof.keep()
         if resume is None:              # the run that planned has said it
             _note_came(catalog, statuses, candidates, rows_by_key, converted, came, tentative_orphans,
                        renamed, takes, mirror.follows if mirror is not None else None)
@@ -13284,7 +13672,7 @@ def _run_backup(args, log, stamp, plan_fn=None, mirror=None, plan_extra=None):
         if resume is None:
             orphans = _find_orphans(catalog.all_rows(), statuses, prefixes, set(),
                                     planned.sources, None if fresh else orphan_states, renamed,
-                                    gone_prefixes)
+                                    gone_prefixes, proof)
             log.csv("_orphans.csv", ["reason", "rel", "size", "source_path", "copied_at"],
                     _orphan_csv_rows(orphans))
         else:
